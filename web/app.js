@@ -326,7 +326,7 @@ addEventListener('keydown', (e) => {
 // ------------------------------------------------------------ stories
 const PRESETS = [
   ['YouTube video', 'widescreen, 3 minutes'], ['Reel / Short', 'vertical reel, 30 seconds, fast cuts'],
-  ['Highlights', 'best shots first, 45 seconds'], ['Drone only', 'drone only'], ['Calm', 'slow, chill music'], ['No music', 'no music'],
+  ['Highlights', 'best shots first, 45 seconds'], ['Drone only', 'drone only'], ['Calm', 'slow, chill music'], ['On the beat', 'cut on the beat'], ['Follow the energy', 'follow the energy of the music'], ['Every bar', 'cut every bar'], ['No music', 'no music'],
 ];
 const POST_LINKS = { 'YouTube video': ['Open YouTube upload', 'https://www.youtube.com/upload'], 'YouTube Short': ['Open YouTube upload', 'https://www.youtube.com/upload'], 'Instagram Reel': ['Open Instagram', 'https://www.instagram.com/'], 'Instagram feed video': ['Open Instagram', 'https://www.instagram.com/'] };
 let readTimer = 0;
@@ -525,6 +525,8 @@ render.settings = () => {
       ${sw('swAuto', c.auto_drive_stories, 'Build stories when a drive is plugged in', 'While this app is running, a newly connected drive is indexed where it sits, every clip is scored and a story is cut for each shoot. The drive is only read: nothing on it is copied, moved, renamed or deleted.')}
       <div class="field"><label for="storyRoot">Stories folder: where finished videos are saved (on this PC, never on the footage drive)</label><div class="row-in"><input class="input mono" id="storyRoot" value="${esc(c.stories_root)}"><button class="btn" data-browse="storyRoot">Browse…</button></div></div>
       ${sw('swMusic', c.story_music, 'Add music to stories', 'Uses a song from your music library, cuts on its beats and keeps the camera sound quietly underneath.')}
+      <div class="field"><label for="musicSync">How cuts follow the music</label><select class="input" id="musicSync" style="max-width:520px">
+        ${[['off', 'Off: cut where the clips say, ignore the beat'], ['loose', 'Loose: nudge cuts onto nearby beats'], ['tight', 'On the beat: every cut lands on a beat'], ['energy', 'Follow the energy: on the beat, quicker where the song is louder']].map(([k, n]) => `<option value="${k}" ${c.music_sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
         <div class="field"><label for="storySec">Story length (seconds)</label><input class="input" id="storySec" type="number" min="10" max="900" step="5" value="${c.story_seconds ?? 90}" style="max-width:120px"></div>
         <div class="field"><label for="sceneGap">New scene after a break of (minutes)</label><input class="input" id="sceneGap" type="number" min="1" max="240" step="1" value="${c.scene_gap_minutes ?? 20}" style="max-width:120px"></div>
@@ -540,7 +542,7 @@ render.settings = () => {
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };

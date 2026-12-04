@@ -111,15 +111,56 @@ def _scene_label(scene: list[dict]) -> str:
 def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None) -> dict | None:
     with db.session() as con:
         if track_id:
-            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats FROM tracks WHERE id=?",
+            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe FROM tracks WHERE id=?",
                                       (track_id,)).fetchone())
-        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, vibe FROM tracks WHERE status='analyzed'"))
+        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
     ts = [t for t in ts if t["vibe"] == vibe] or ts
     if not ts:
         return None
     long_enough = [t for t in ts if t["duration"] >= duration]
     return min(long_enough, key=lambda t: t["duration"]) if long_enough else max(ts, key=lambda t: t["duration"])
+
+
+SYNC_NOTES = {"loose": "cuts nudged onto nearby beats", "tight": "every cut on a beat",
+              "energy": "every cut on a beat, quicker where the song is louder"}
+
+
+def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None) -> int:
+    """Set segment lengths so the cuts between them follow the song. Returns how many cuts landed on a beat.
+
+    sync:
+      "loose"   keep the planned lengths, moving each cut to the nearest beat when the clip allows
+      "tight"   every shot lasts a whole number of beats, as close to its planned length as possible
+      "energy"  like tight, but shots get shorter where the song is louder and longer where it is quiet
+    every: hold each shot for exactly this many beats (overrides the length choice of tight/energy).
+    A clip that is too short for the grid keeps its own length and the next cut picks the beat up again.
+    """
+    beats = track.get("beats") or []
+    if sync not in SYNC_NOTES or len(beats) < 4:
+        return 0
+    energy = track.get("energy") or []
+    period = (beats[-1] - beats[0]) / (len(beats) - 1)
+    t, landed = 0.0, 0
+    for s in segs[:-1]:
+        room = s["win"][1] - s["win"][0]
+        want = s["length"]
+        if sync == "energy" and energy and not every:
+            e = energy[min(int(t), len(energy) - 1)]
+            want = min(room, hi - (hi - lo) * e)
+        if every:
+            want = every * period
+        goal = t + want
+        if goal > beats[-1] + period:  # past the end of the song: nothing left to follow
+            t += s["length"]
+            continue
+        near = sorted(beats, key=lambda b: abs(b - goal))[: 1 if sync == "loose" and not every else 6]
+        fit = next((b - t for b in near if min(lo, room) - 0.06 <= b - t <= room + 1e-6), None)
+        if fit is not None:
+            s["length"] = fit
+            landed += 1
+        t += s["length"]
+    return landed
 
 
 def _segment(c: dict, base: float = BASE_SEG) -> dict:
@@ -194,7 +235,7 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
     if (mode or cfg["story_mode"]) == "mine" and not mine:
         notes.append("No editing style has been learned yet, so the recommended cut was used")
     lo, base, hi = PACE[d.get("pace", "normal")]
-    snap = True
+    sync = d.get("sync") or cfg["music_sync"]
     if mine:
         if "pace" not in d:  # hold shots as long as you usually do
             base = float(min(10.0, max(0.8, mine["shot"]["usual"])))
@@ -204,7 +245,8 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
         d.setdefault("seconds", mine["seconds"])
         if mine.get("vibe"):
             d.setdefault("vibe", mine["vibe"])
-        snap = mine["on_beat"] is None or mine["cuts_to_beat"]
+        if "sync" not in d and mine["on_beat"] is not None:  # follow the music only if you do
+            sync = "tight" if mine["cuts_to_beat"] else "off"
         notes.append("Cut in your style: " + ", ".join(mine["summary"][:2]))
     target = float(target or d.get("seconds") or cfg["story_seconds"])
     if music is None and "music" in d:
@@ -285,14 +327,17 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
     track = None
     if cfg["story_music"] if music is None else music:
         track = pick_track(total, track_id, d.get("vibe"))
-    if track and track.get("beats") and snap:  # nudge each cut onto the nearest beat when the clip allows it
-        beats, t = track["beats"], 0.0
-        for s in flat()[:-1]:
-            beat = min(beats, key=lambda b: abs(b - (t + s["length"])))
-            fit = beat - t
-            if lo <= fit <= s["win"][1] - s["win"][0]:
-                s["length"] = fit
-            t += s["length"]
+    if d.get("every"):  # "every 4 beats" only makes sense exactly on the grid
+        sync = "tight"
+    if track and len(flat()) > 1:
+        # Start the song on its first beat, so the opening frame and the beat grid line up.
+        beats = track.get("beats") or []
+        track["offset"] = beats[0] if beats and beats[0] < 3 and sync in SYNC_NOTES else 0.0
+        track["beats"] = [round(b - track["offset"], 3) for b in beats]
+        track["energy"] = (track.get("energy") or [])[int(track["offset"]):]
+        landed = cut_to_music(flat(), track, sync, lo, hi, d.get("every"))
+        if sync in SYNC_NOTES and (d.get("sync") or d.get("every")):
+            notes.append(f"Music: {SYNC_NOTES[sync]} ({landed} of {len(flat()) - 1} cuts landed on a beat)")
 
     t = 0.0
     for sc in scenes:
@@ -308,10 +353,11 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
         notes.append(f"No {d['vibe']} song in the music library, so “{track['title']}” was used")
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,
-            "track": {"id": track["id"], "title": track["title"], "path": track["path"]} if track else None,
+            "track": {"id": track["id"], "title": track["title"], "path": track["path"],
+                      "offset": track.get("offset", 0.0)} if track else None,
             "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"),
                        "camera_sound": d.get("camera_sound", True)},
-            "mode": "mine" if mine else "recommended",
+            "mode": "mine" if mine else "recommended", "sync": sync if track else None,
             "prompt": request.get("prompt"), "understood": request.get("understood", []),
             "reader": request.get("reader"), "notes": notes}
 
@@ -427,7 +473,8 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
         if track:
             fade = min(2.5, total / 3)
             cmd += ["-i", track["path"], "-filter_complex",
-                    f"[0:a]volume=0.3[cam];[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{total:.3f},"
+                    f"[0:a]volume=0.3[cam];[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"atrim={track.get('offset', 0):.3f}:{track.get('offset', 0) + total:.3f},asetpts=PTS-STARTPTS,"
                     f"afade=t=in:d=0.3,afade=t=out:st={total - fade:.3f}:d={fade:.3f},volume=0.85[song];"
                     f"[cam][song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "0:v:0", "-map", "[a]"]
         cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(tmp)]

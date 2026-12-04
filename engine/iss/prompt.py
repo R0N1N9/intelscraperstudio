@@ -28,6 +28,7 @@ CHOICES = {
     "order": ("chronological", "best_first", "reverse"),
     "aspect": ("16:9", "9:16", "1:1"),
     "look": ("bw", "vivid", "warm", "cool"),
+    "sync": ("off", "loose", "tight", "energy"),
 }
 BOOLS = ("music", "camera_sound")
 LISTS = ("about", "avoid")
@@ -35,6 +36,10 @@ HOURS = {"morning": (5, 12), "afternoon": (12, 17), "evening": (16, 21), "night"
 
 # (field, value, pattern). Earlier rules win, and the text they match is used up.
 RULES: list[tuple[str, object, str]] = [
+    ("sync", "off", r"\b(?:don'?t|do not|no|without) (?:beat[ -]?sync(?:ing)?|cut(?:s|ting)? (?:on|to) the beat)\b|\bignore the beat\b|\bnot (?:on|to) the beat\b"),
+    ("sync", "energy", r"\bfollow(?:s|ing)? the (?:music|energy|song|track)\b|\b(?:with|match(?:ing)?) the energy\b|\bbuild(?:s|ing)? with the (?:music|song)\b"),
+    ("sync", "tight", r"\bon (?:the|every) beat\b|\b(?:cut|cuts|cutting|edit|edited) to the (?:beat|music)\b|\bbeat[ -]?sync(?:ed|ing)?\b|\btight to the (?:beat|music)\b"),
+    ("sync", "loose", r"\bloose(?:ly)?(?: (?:on|to|with) the (?:beat|music))?\b"),
     ("camera_sound", False, r"\b(?:no|without|mute|remove) (?:the )?(?:camera |original |clip )?(?:sound|audio)\b|\bmusic only\b"),
     ("music", False, r"\b(?:no|without) (?:any )?(?:music|song|soundtrack)\b|\bsilent\b"),
     ("photos", "none", r"\b(?:no|without) (?:photos?|pictures?|stills?)\b|\bvideos? only\b|\bonly videos?\b"),
@@ -64,6 +69,8 @@ RULES += [("vibe", "chill", r"\b(?:lo-?fi|mellow|laid[ -]back)\b"), ("vibe", "en
           ("vibe", "cinematic", r"\b(?:epic|dramatic)\b"), ("vibe", "dreamy", r"\b(?:ethereal|floaty)\b"),
           ("vibe", "nostalgic", r"\b(?:retro|vintage|throwback)\b")]
 
+_EVERY = re.compile(r"\b(?:cuts? |change (?:shots? )?)?every (other|half|\d+|two|three|four|eight)?[ -]?(beats?|bars?|measures?)\b")
+_COUNT = {None: 1, "other": 2, "two": 2, "three": 3, "four": 4, "eight": 8}
 _NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10, "half a": 0.5}
 _DUR = re.compile(r"\b(\d+(?:\.\d+)?|half a|an?|one|two|three|four|five|ten)[ -]?(seconds?|secs?|s|minutes?|mins?|m)\b")
 _CLOCK = re.compile(r"\b(\d{1,2}):([0-5]\d)\b(?!\s*(?:am|pm))")
@@ -97,6 +104,12 @@ def parse_rules(text: str) -> dict:
             n = _NUM[m.group(1)] if m.group(1) in _NUM else float(m.group(1))
             d["seconds"] = n * (60 if m.group(2).startswith("m") else 1)
             t = t[:m.start()] + " , " + t[m.end():]
+    m = _EVERY.search(t)
+    if m:
+        unit = 4 if m.group(2)[0] in "bm" and not m.group(2).startswith("beat") else 1
+        n = 0.5 if m.group(1) == "half" else _COUNT[m.group(1)] if m.group(1) in _COUNT else int(m.group(1))
+        d["every"] = max(1, round(n * unit))
+        t = t[:m.start()] + " " + t[m.end():]
     for field, value, pattern in RULES:
         if re.search(pattern, t):
             if field not in d:
@@ -135,6 +148,11 @@ def clean(d: object) -> dict:
             out["seconds"] = max(5.0, min(900.0, s))
     except (TypeError, ValueError):
         pass
+    try:
+        if d.get("every") is not None and 1 <= int(d["every"]) <= 16:
+            out["every"] = int(d["every"])
+    except (TypeError, ValueError):
+        pass
     for k, allowed in CHOICES.items():
         v = d.get(k)
         if isinstance(v, str) and v.lower().strip() in allowed:
@@ -170,11 +188,14 @@ Fields:
   aspect        "16:9" | "9:16" | "1:1"  (9:16 for Reels, Shorts, TikTok, vertical)
   look          "bw" | "vivid" | "warm" | "cool"
   camera_sound  true | false  (false to mute the clips' own audio)
+  sync          "off" | "loose" | "tight" | "energy"  (how cuts follow the song: not at all, roughly,
+                exactly on the beat, or on the beat and faster when the song is louder)
+  every         whole number of beats to hold each shot, e.g. 4 for "every bar"
   about         list of short phrases for things that must be visible, e.g. ["waves", "a dog"]
   avoid         list of short phrases for things that must not be visible"""
 
 SCHEMA = {"type": "object", "properties": {
-    "seconds": {"type": ["number", "null"]},
+    "seconds": {"type": ["number", "null"]}, "every": {"type": ["integer", "null"]},
     **{k: {"type": ["string", "null"], "enum": [*v, None]} for k, v in CHOICES.items()},
     **{k: {"type": ["boolean", "null"]} for k in BOOLS},
     **{k: {"type": "array", "items": {"type": "string"}} for k in LISTS}}}
@@ -249,6 +270,11 @@ def describe(d: dict) -> list[str]:
         out.append("no music")
     elif "vibe" in d:
         out.append(f"{d['vibe']} music")
+    if "every" in d:
+        out.append("a cut every beat" if d["every"] == 1 else f"a cut every {d['every']} beats")
+    elif "sync" in d:
+        out.append({"off": "cuts ignore the beat", "loose": "cuts loosely on the beat", "tight": "every cut on the beat",
+                    "energy": "cuts follow the song's energy"}[d["sync"]])
     if d.get("camera_sound") is False:
         out.append("camera sound muted")
     if d.get("about"):

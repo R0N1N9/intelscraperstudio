@@ -55,6 +55,14 @@ any camera that records MP4/MOV.
 
 A switch on the Stories screen chooses between **Recommended** (the tool's own cut) and **My style** (shot lengths, opener and closer, length, format, music mood, beat-cutting and colour taken from your videos). Each story is labelled with the mode it was built in, and a typed request still wins wherever it is specific. The videos are only read, and you can remove any of them from the profile. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos; the app does not fetch from YouTube itself.
 
+**Cutting to the music.** *How cuts follow the music* in Settings (or a phrase in your request) picks one of:
+- **Off**: cut where the clips say and ignore the beat.
+- **Loose** (default): keep the planned shot lengths, nudging each cut onto a nearby beat.
+- **On the beat**: every shot lasts a whole number of beats. *"cut every bar"* or *"every 2 beats"* fixes the count.
+- **Follow the energy**: on the beat, with long holds where the song is quiet and quick cuts where it is loud.
+
+The song starts on its first beat so the opening frame lines up with it, and each story notes how many cuts landed on a beat. If the tempo was read at half or double speed, fix it with the ½× / 2× buttons in the Music library and build again.
+
 **Ready to post.** Every story is saved with a thumbnail (`.jpg`) and a title, caption and hashtags (`.txt`) beside the video.
 - Hashtags come from your cameras, drone use, time of day and, with content search on, what the footage shows. The caption is written by the local language model when there is one, otherwise by a plain template.
 - Edit all of it in the app. *Open YouTube upload* / *Open Instagram* copies the caption, opens the video's folder and opens the upload page, so posting is a drag and a paste.

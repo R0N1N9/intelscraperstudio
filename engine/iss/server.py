@@ -108,12 +108,15 @@ class Settings(BaseModel):
     story_music: bool | None = None
     scene_gap_minutes: float | None = None
     story_mode: str | None = None
+    music_sync: str | None = None
 
 
 @app.put("/api/config")
 def put_config(s: Settings):
     if s.story_mode not in (None, "recommended", "mine"):
         raise HTTPException(400, "story_mode must be recommended or mine")
+    if s.music_sync not in (None, "off", "loose", "tight", "energy"):
+        raise HTTPException(400, "music_sync must be off, loose, tight or energy")
     return config.save({k: v for k, v in s.model_dump().items() if v is not None})
 
 
@@ -363,7 +366,7 @@ def list_stories():
         s["exists"] = Path(s["path"]).exists()
         plan = s.pop("plan") or {}
         s["track"] = (plan.get("track") or {}).get("title")
-        s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes", "mode")})
+        s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes", "mode", "sync")})
         s["aspect"] = (plan.get("render") or {}).get("aspect", "16:9")
         s["scenes"] = [{"label": sc["label"], "start": sc.get("start", 0), "clips": len(sc["segments"]),
                         "cover": sc["segments"][0]["clip_id"] if sc["segments"] else None}

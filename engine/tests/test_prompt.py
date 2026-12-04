@@ -217,3 +217,76 @@ def test_post_pack_without_any_model(shoot):
     assert pack["writer"] == "template" and pack["fits"] == ["YouTube video"]
     assert "Sony A7C" in pack["caption"] and "November 14, 2026" in pack["caption"]
     assert "#goldenhour" in pack["hashtags"]
+
+
+@pytest.mark.parametrize("text, want", [
+    ("cut on the beat", {"sync": "tight"}),
+    ("follow the energy of the music, 40 seconds", {"sync": "energy", "seconds": 40}),
+    ("don't cut to the beat", {"sync": "off"}),
+    ("cut every bar", {"every": 4}),
+    ("change shots every 2 beats, energetic", {"every": 2, "vibe": "energetic"}),
+    ("every half bar", {"every": 2}),
+])
+def test_rules_read_music_requests(text, want):
+    assert prompt.parse_rules(text) == want
+
+
+def fake_track(seconds=60.0, bpm=120.0):
+    period = 60 / bpm
+    beats = [round(i * period, 3) for i in range(int(seconds / period))]
+    return {"beats": beats, "energy": [0.1 if t < seconds / 2 else 1.0 for t in range(int(seconds))]}
+
+
+def fake_segs(n, length=3.3, room=8.0):
+    return [{"length": length, "win": [0.0, room]} for _ in range(n)]
+
+
+def cut_times(segs):
+    out, t = [], 0.0
+    for s in segs[:-1]:
+        t += s["length"]
+        out.append(round(t, 3))
+    return out
+
+
+def on_grid(times, period=0.5):
+    return all(abs(t / period - round(t / period)) < 1e-6 for t in times)
+
+
+def test_cuts_follow_the_music():
+    track = fake_track()
+    loose = fake_segs(8)
+    assert story.cut_to_music(loose, track, "loose", 2, 6) == 7 and on_grid(cut_times(loose))
+    assert all(abs(s["length"] - 3.3) <= 0.25 for s in loose[:-1])  # only nudged
+
+    off = fake_segs(8)
+    assert story.cut_to_music(off, track, "off", 2, 6) == 0 and not on_grid(cut_times(off))
+
+    bars = fake_segs(8)
+    story.cut_to_music(bars, track, "tight", 2, 6, every=4)
+    assert [s["length"] for s in bars[:-1]] == [2.0] * 7  # four beats at 120 BPM
+
+    energy = fake_segs(14)
+    story.cut_to_music(energy, track, "energy", 2, 6)
+    t, quiet, loud = 0.0, [], []
+    for s in energy[:-1]:
+        (quiet if t < 30 else loud).append(s["length"])
+        t += s["length"]
+    assert on_grid(cut_times(energy)) and loud and min(quiet) > max(loud)  # long holds, then quick cuts
+    assert max(loud) <= 2.5 and min(quiet) >= 5
+
+    tiny = fake_segs(4, length=1.0, room=1.2)  # clips too short for a four-beat hold still cut on a beat
+    assert story.cut_to_music(tiny, track, "tight", 1, 6, every=4) == 3 and on_grid(cut_times(tiny))
+
+
+def test_music_request_reaches_the_plan(shoot, tmp_path):
+    from conftest import synth_song
+    from iss import music
+    (tmp_path / "music").mkdir()
+    synth_song(tmp_path / "music" / "song.wav", bpm=120, seconds=40)
+    music.import_folder(tmp_path / "music")
+    plan = story.plan_story(shoot, request=prompt.interpret("cut every 4 beats"))
+    lengths = [s["length"] for sc in plan["scenes"] for s in sc["segments"]]
+    assert plan["sync"] == "tight" and all(abs(x - 2.0) < 0.08 for x in lengths[:-1]), lengths
+    assert plan["notes"][-1].startswith("Music: every cut on a beat (2 of 2")
+    assert story.plan_story(shoot, request=prompt.interpret("ignore the beat"))["sync"] == "off"

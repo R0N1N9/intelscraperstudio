@@ -38,6 +38,9 @@ def _defaults() -> dict:
         "story_seconds": 90,
         # Lay a song from the music library under each story and cut on its beats.
         "story_music": True,
+        # How cuts follow the song: "off", "loose" (nudge to nearby beats), "tight" (every cut on a
+        # beat) or "energy" (on the beat, and quicker where the song is louder).
+        "music_sync": "loose",
         # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
         "scene_gap_minutes": 20,
         # "recommended" = the tool's own cut. "mine" = follow the style learned from your finished videos.

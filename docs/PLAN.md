@@ -62,6 +62,7 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - [x] Vertical and square output, pace, looks, music mood, clip filters
 - [x] Post pack per story: thumbnail, title, caption, hashtags; editable; copy-and-open posting
 - [x] Editing style learned from finished videos (cut timing, beat-sync, length, format, colour); My style / Recommended switch
+- [x] Music sync modes: off, loose, on the beat, every N beats, follow the song's energy; song starts on its first beat
 
 Stories are a first, rule-based cut. Step 2 replaces the quick log contrast boost with real LUTs and
 adds the fuller cut-to-music engine, looks and vertical output on top of the same plan format.
