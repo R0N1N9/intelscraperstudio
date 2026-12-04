@@ -58,6 +58,10 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - [x] Optional automatic run when a drive is plugged in
 - [x] Stories screen, `index` command, tests on a synthetic drive
 
+- [x] Typed requests: built-in rules, optional local language model (Ollama), optional local content search (CLIP)
+- [x] Vertical and square output, pace, looks, music mood, clip filters
+- [x] Post pack per story: thumbnail, title, caption, hashtags; editable; copy-and-open posting
+
 Stories are a first, rule-based cut. Step 2 replaces the quick log contrast boost with real LUTs and
 adds the fuller cut-to-music engine, looks and vertical output on top of the same plan format.
 
@@ -91,6 +95,12 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Scoring thresholds** are tuned on synthetic test clips. They will need a pass on real A7C and Mavic 3 footage.
 - **Vibe estimates** are rule-based. Correcting a song's vibe in the Music library is the intended workflow.
 - **Tempo:** a very slow song (about 62 BPM or less) can still read at double speed. Use the ½× button.
+- **Requests:** the built-in rules ignore wording they don't know rather than guess. The local-model and
+  content-search paths are tested with a stand-in model server and a real CLIP run on test images, not yet on
+  real footage or a real Ollama model. Auto hashtags from picture content are suggestions to check.
+- **Vertical output** crops the centre of the frame; it does not follow the subject yet.
+- **Posting** is manual (copy caption, open upload page). Direct upload needs your own YouTube/Instagram API access.
+- **Edited photos** are not produced yet; photos only appear inside stories.
 - **Stories:** scenes need GPS to notice a change of place; without it only the time gap is used. Photos are dated
   by file time, raw photos (ARW/DNG) are skipped, and vertical clips are letterboxed rather than reframed.
 - **Big drives:** indexing is quick, but scoring decodes every clip once, so a full archive drive takes a while

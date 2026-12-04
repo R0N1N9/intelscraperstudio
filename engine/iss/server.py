@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, story
+from . import __version__, analyze, config, db, ingest, jobs, media, music, prompt, publish, story, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -274,6 +274,20 @@ class StoryIn(BaseModel):
     seconds: float | None = None
     music: bool | None = None
     track_id: int | None = None
+    prompt: str | None = None  # a typed request, e.g. "30 second vertical reel, fast cuts, no music"
+
+
+@app.get("/api/prompt/status")
+def prompt_status():
+    """Which free, local helpers are available for reading requests."""
+    return {"model": prompt.local_model(fresh=True), "vision": vision.status()}
+
+
+@app.post("/api/vision/install")
+def install_vision():
+    if not vision.status()["packages"]:
+        raise HTTPException(400, "Content search needs two small packages. Run the launcher again to install them.")
+    return jobs.submit("vision", "Setting up content search", vision.download, pool="music")
 
 
 @app.post("/api/shoots/{sid}/story")
@@ -283,11 +297,27 @@ def make_story(sid: int, body: StoryIn | None = None):
         r = con.execute("SELECT name FROM shoots WHERE id=?", (sid,)).fetchone()
     if not r:
         raise HTTPException(404, "No such shoot")
+    if body.prompt and body.prompt.strip():
+        def work(progress):  # reading the request may use the local model, so it runs in the job
+            progress(0, 0, "Reading your request")
+            request = prompt.interpret(body.prompt)
+            return story.render_story(story.plan_story(sid, body.seconds, body.music, body.track_id, request), progress)
+        return jobs.submit("story", f"Story · {r['name']}", work)
     try:
         plan = story.plan_story(sid, body.seconds, body.music, body.track_id)  # fail fast with a clear reason
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {r['name']}", lambda p: story.render_story(plan, p))
+
+
+class PromptIn(BaseModel):
+    prompt: str
+
+
+@app.post("/api/prompt/read")
+def read_prompt(body: PromptIn):
+    """Show how a request would be understood, without building anything."""
+    return prompt.interpret(body.prompt)
 
 
 @app.get("/api/shoots/{sid}/story-plan")
@@ -306,6 +336,8 @@ def list_stories():
         s["exists"] = Path(s["path"]).exists()
         plan = s.pop("plan") or {}
         s["track"] = (plan.get("track") or {}).get("title")
+        s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes")})
+        s["aspect"] = (plan.get("render") or {}).get("aspect", "16:9")
         s["scenes"] = [{"label": sc["label"], "start": sc.get("start", 0), "clips": len(sc["segments"]),
                         "cover": sc["segments"][0]["clip_id"] if sc["segments"] else None}
                        for sc in plan.get("scenes", [])]
@@ -330,6 +362,39 @@ def story_video(story_id: int):
 def reveal_story(story_id: int):
     _reveal(_story_file(story_id))
     return {"ok": True}
+
+
+@app.get("/api/stories/{story_id}/thumbnail")
+def story_thumbnail(story_id: int):
+    with db.session() as con:
+        r = db.row(con.execute("SELECT pack FROM stories WHERE id=?", (story_id,)).fetchone())
+    t = ((r or {}).get("pack") or {}).get("thumbnail")
+    if not t or not Path(t).exists():
+        raise HTTPException(404, "No thumbnail yet")
+    return FileResponse(t, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+class PackIn(BaseModel):
+    title: str | None = None
+    caption: str | None = None
+    hashtags: list[str] | None = None
+
+
+@app.patch("/api/stories/{story_id}/pack")
+def edit_pack(story_id: int, body: PackIn):
+    try:
+        return publish.edit_pack(story_id, body.title, body.caption, body.hashtags)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/stories/{story_id}/pack")
+def rebuild_pack(story_id: int):
+    """Make the thumbnail, title, caption and hashtags again (replaces your edits)."""
+    try:
+        return publish.build_pack(story_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.delete("/api/stories/{story_id}")

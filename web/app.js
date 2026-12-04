@@ -97,8 +97,8 @@ async function startIndex(path) {
   try { await api('/index', { method: 'POST', body: { path } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
-async function startStory(shootId) {
-  try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: {} }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
+async function startStory(shootId, prompt = '') {
+  try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: prompt.trim() ? { prompt } : {} }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startMusic(path) {
@@ -184,6 +184,7 @@ function summary(j) {
   const r = j.result || {};
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
+  if (j.kind === 'vision') return 'Content search is ready';
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
   return j.message;
@@ -322,19 +323,48 @@ addEventListener('keydown', (e) => {
 });
 
 // ------------------------------------------------------------ stories
+const PRESETS = [
+  ['YouTube video', 'widescreen, 3 minutes'], ['Reel / Short', 'vertical reel, 30 seconds, fast cuts'],
+  ['Highlights', 'best shots first, 45 seconds'], ['Drone only', 'drone only'], ['Calm', 'slow, chill music'], ['No music', 'no music'],
+];
+const POST_LINKS = { 'YouTube video': ['Open YouTube upload', 'https://www.youtube.com/upload'], 'YouTube Short': ['Open YouTube upload', 'https://www.youtube.com/upload'], 'Instagram Reel': ['Open Instagram', 'https://www.instagram.com/'], 'Instagram feed video': ['Open Instagram', 'https://www.instagram.com/'] };
+let readTimer = 0;
+
+function packPanel(s) {
+  const p = s.pack;
+  if (!p) return '';
+  const links = [...new Map((p.fits || []).map((f) => POST_LINKS[f]).filter(Boolean).map((l) => [l[1], l])).values()];
+  return `<div class="pack" data-pack="${s.id}">
+    <div class="row-sw"><span class="eyebrow">Ready to post</span><span class="scenes">${(p.fits || []).map((f) => `<span class="chip good">${esc(f)}</span>`).join('')}</span></div>
+    <div class="pack-grid">
+      ${p.thumbnail ? `<img class="pack-thumb r${s.aspect.replace(':', 'x')}" src="/api/stories/${s.id}/thumbnail?v=${s.id}" alt="Thumbnail" loading="lazy">` : ''}
+      <div class="stack" style="gap:8px;min-width:0;flex:1">
+        <div class="field"><label>Title</label><input class="input" data-f="title" value="${esc(p.title)}" maxlength="100"></div>
+        <div class="field"><label>Caption</label><textarea class="input" data-f="caption" rows="2">${esc(p.caption)}</textarea></div>
+        <div class="field"><label>Hashtags</label><input class="input mono" data-f="hashtags" value="${esc((p.hashtags || []).join(' '))}" style="font-size:12px"></div>
+      </div>
+    </div>
+    <div class="row-sw"><span class="dim" style="font-size:11.5px">Written by ${esc(p.writer === 'template' ? 'a simple template' : p.writer)} · saved beside the video as .jpg and .txt</span>
+      <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn sm" data-save>Save</button><button class="btn sm" data-copy>Copy caption</button>${links.map((l) => `<a class="btn sm primary" href="${l[1]}" target="_blank" rel="noopener" data-post>${l[0]}</a>`).join('')}</span></div>
+  </div>`;
+}
+
 render.stories = () => {
   const v = $('#v-stories');
   const made = state.stories;
   const busy = new Set(state.jobs.filter((j) => j.kind === 'story' && (j.status === 'running' || j.status === 'queued')).map((j) => j.title));
-  const shootName = (id) => state.shoots.find((s) => s.id === id)?.name;
+  const ps = state.promptStatus;
   const cards = made.map((s) => `
     <div class="panel story">
-      <div class="frame">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
+      <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
       <div class="body">
         <div class="row-sw"><b>${esc(s.title)}</b><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></div>
         <div class="dim" style="font-size:12px">${plural(s.clips, 'clip')} · ${plural(s.scenes.length, 'scene')}${s.track ? ` · ♪ ${esc(s.track)}` : ''}</div>
+        ${s.prompt ? `<div class="asked"><span class="dim">You asked:</span> “${esc(s.prompt)}”<div class="scenes" style="margin-top:6px">${(s.understood || []).map((u) => `<span class="chip amber">${esc(u)}</span>`).join('') || '<span class="dim">Nothing in that request was recognised, so the usual cut was made.</span>'}</div></div>` : ''}
+        ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-reveal="${s.id}">Show file</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+        ${s.exists ? packPanel(s) : ''}
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
@@ -345,19 +375,54 @@ render.stories = () => {
       <div class="ico">${ICON.film}</div>
       <div class="txt"><b>${esc(s.name)}</b><small>${fmtDate(s.started_at)} · ${plural(s.keep, 'keeper')}${s.review ? ` · ${plural(s.review, 'close call')}` : ''}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}${s.pending ? ` · ${s.pending} still analyzing` : ''}${n ? ` · ${plural(n, 'story', 'stories')} made` : ''}</small></div>
       <a class="btn ghost sm" href="#review/${s.id}">Review clips</a>
-      <button class="btn ${n ? '' : 'primary'}" data-story="${s.id}" ${usable && !s.pending && !working ? '' : 'disabled'}>${working ? 'Cutting…' : n ? 'Build again' : 'Build story'}</button>
+      <button class="btn" data-story="${s.id}" ${usable && !s.pending && !working ? '' : 'disabled'}>${working ? 'Cutting…' : n ? 'Build again' : 'Build story'}</button>
     </div>`;
   }).join('');
+  const helpers = !ps ? '' : `
+    <span>${ps.model ? `Requests are read by <b>${esc(ps.model)}</b>, running on this PC.` : 'Requests are read by built-in rules. For free-form wording, install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and one model; it is free and runs on this PC.'}</span>
+    <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : 'Content search needs an update: run the launcher again.'}</span>`;
   v.innerHTML = `
     <div class="head"><div class="t"><span class="eyebrow">${plural(made.length, 'story', 'stories')}</span><h1>Stories</h1></div>
       <span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></div>
-    <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, each clip gives its best moment, and a scene opens on its aerial shot when there is one. Change a keep or reject in Review clips, then build again.</span></div>
-    ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then build a story from a shoot below.</span></div>`}
-    ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build from a shoot</h2></div>${rows}</div>` : ''}`;
+    ${state.shoots.length ? `<div class="panel pad stack ask">
+      <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+      <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
+      <div class="scenes">${PRESETS.map(([n, t]) => `<button class="chip" data-preset="${esc(t)}">+ ${n}</button>`).join('')}</div>
+      <div class="row-sw"><div class="scenes" id="askRead"></div><button class="btn primary" id="askGo" style="flex:none">Build this edit</button></div>
+      <div class="dim stack" style="font-size:12px;gap:4px">${helpers}</div>
+    </div>` : ''}
+    <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every story comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
+    ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
+    ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build the standard cut</h2></div>${rows}</div>` : ''}`;
+
+  const text = $('#askText', v);
+  if (text) {
+    const read = async () => {
+      state.askText = text.value;
+      const el = $('#askRead'); if (!el) return;
+      if (!text.value.trim()) { el.innerHTML = '<span class="dim" style="font-size:12px">Leave it empty for the standard cut.</span>'; return; }
+      try { const r = await api('/prompt/read', { method: 'POST', body: { prompt: text.value } }); if ($('#askRead')) $('#askRead').innerHTML = r.understood.map((u) => `<span class="chip amber">${esc(u)}</span>`).join('') || '<span class="dim" style="font-size:12px">Nothing recognised yet. Try a length, pace, format, music mood or “drone only”.</span>'; } catch { /* engine busy */ }
+    };
+    text.oninput = () => { clearTimeout(readTimer); readTimer = setTimeout(read, state.promptStatus?.model ? 900 : 250); };
+    read();
+    $('#askShoot', v).onchange = (e) => (state.askShoot = +e.target.value);
+    $$('[data-preset]', v).forEach((b) => (b.onclick = () => { text.value = [text.value.trim().replace(/[,.]$/, ''), b.dataset.preset].filter(Boolean).join(', '); read(); text.focus(); }));
+    $('#askGo', v).onclick = () => startStory(+$('#askShoot', v).value, text.value);
+    if ($('#visionOn', v)) $('#visionOn', v).onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); toast('Downloading the image model. This happens once.'); pollJobs(true); } catch (err) { toast(err.message); } };
+  }
   $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story); }));
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
   $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in your Stories folder.'); }));
+  $$('[data-pack]', v).forEach((el) => {
+    const id = el.dataset.pack;
+    const val = (f) => $(`[data-f="${f}"]`, el).value;
+    const save = async () => { const p = await api(`/stories/${id}/pack`, { method: 'PATCH', body: { title: val('title'), caption: val('caption'), hashtags: val('hashtags').split(/[\s,]+/).filter(Boolean) } }); const s = state.stories.find((x) => x.id === +id); if (s) s.pack = p; $('[data-f="hashtags"]', el).value = p.hashtags.join(' '); return p; };
+    const copy = async () => { const p = await save(); const txt = `${p.caption}\n\n${p.hashtags.join(' ')}`; try { await navigator.clipboard.writeText(txt); return true; } catch { return false; } };
+    $('[data-save]', el).onclick = () => save().then(() => toast('Saved. The .txt file beside the video was updated.')).catch((e) => toast(e.message));
+    $('[data-copy]', el).onclick = async () => toast((await copy()) ? 'Caption and hashtags copied' : 'Could not copy. Select the text and copy it by hand.');
+    $$('[data-post]', el).forEach((a) => (a.onclick = async () => { const ok = await copy().catch(() => false); api(`/stories/${id}/reveal`, { method: 'POST' }).catch(() => {}); toast(ok ? 'Caption copied and the video folder is open. Drop the file into the upload page.' : 'The video folder is open. Drop the file into the upload page.'); }));
+  });
 };
 
 // ------------------------------------------------------------ music
@@ -482,6 +547,7 @@ async function refreshShoots() {
 async function refreshTracks() { state.tracks = await api('/music'); }
 async function refreshStories() {
   state.stories = await api('/stories');
+  state.promptStatus = await api('/prompt/status').catch(() => state.promptStatus);
   $('#navStories').hidden = !state.stories.length; $('#navStories').textContent = state.stories.length;
 }
 

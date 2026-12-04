@@ -42,6 +42,17 @@ any camera that records MP4/MOV.
 - Stories are saved to the Stories folder on your PC. The app refuses to write them onto the drive the footage came from.
 - Change a keep or reject in Review clips and press *Build again* to recut.
 
+**Describe the edit.** Type what you want on the Stories screen, for example
+*"45 second vertical reel, fast cuts, drone only, energetic music"*. Nothing here uses a paid service or sends footage anywhere.
+- **Built-in rules** (always on) understand length, pace, vertical / square / widescreen, music mood or no music, drone only or no drone, photos, time of day, best-first or reverse order, black and white / vivid / warm / cool, and muting camera sound. The chips under the box show how your request was read before you build.
+- **A local language model** takes over for free-form wording when [Ollama](https://ollama.com) is running with any chat model. Its answer is checked field by field, and the rules fill in whatever it leaves out. Set `prompt_model` in `config.json` to choose a model.
+- **Content search** lets you ask for what is in the shot (*"the waves"*, *"no people"*). It is one 155 MB download of an open image model (CLIP ViT-B/32, MIT licence) that runs on your CPU and looks only at the thumbnails already made.
+
+**Ready to post.** Every story is saved with a thumbnail (`.jpg`) and a title, caption and hashtags (`.txt`) beside the video.
+- Hashtags come from your cameras, drone use, time of day and, with content search on, what the footage shows. The caption is written by the local language model when there is one, otherwise by a plain template.
+- Edit all of it in the app. *Open YouTube upload* / *Open Instagram* copies the caption, opens the video's folder and opens the upload page, so posting is a drag and a paste.
+- The app never posts for you. Uploading through the YouTube and Instagram APIs is step 3.
+
 **Metadata.** Reads camera model, S-Log3 / D-Log M color profile, GPS, ISO, shutter, aperture,
 altitude and record time. Sources are the Sony XML and DJI SRT sidecar files the cameras write
 next to each clip.

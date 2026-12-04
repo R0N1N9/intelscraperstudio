@@ -84,12 +84,17 @@ CREATE TABLE IF NOT EXISTS stories (
     plan TEXT,                -- JSON: the scenes and segments that were cut together
     created_at TEXT DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS embeds (
+    clip_id INTEGER PRIMARY KEY REFERENCES clips(id),
+    vec BLOB                  -- image embedding for content search (float32)
+);
 """
 
 # Columns added after the first release; older catalogs get them on start-up.
-MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT"}}
+MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT"},
+              "stories": {"pack": "TEXT"}}  # pack = JSON: thumbnail, title, caption, hashtags
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack"}
 
 
 def db_path():

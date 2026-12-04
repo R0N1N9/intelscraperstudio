@@ -23,11 +23,16 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import analyze, config, db, ingest, media
+from . import analyze, config, db, ingest, media, prompt, vision
 
 W, H, FPS = 1920, 1080, 30
 MIN_SEG, BASE_SEG, MAX_SEG = 2.0, 4.0, 6.0
 PHOTO_SEG, PHOTO_MAX = 2.5, 4.0
+# Shortest, usual and longest hold per clip, by pace.
+PACE = {"fast": (1.2, 2.2, 3.5), "normal": (MIN_SEG, BASE_SEG, MAX_SEG), "slow": (3.0, 6.0, 8.0)}
+SIZES = {"16:9": (W, H), "9:16": (1080, 1920), "1:1": (1080, 1080)}
+LOOKS = {"bw": "hue=s=0", "vivid": "eq=saturation=1.3:contrast=1.05",
+         "warm": "colorbalance=rs=0.08:gs=0.02:bs=-0.08", "cool": "colorbalance=rs=-0.07:bs=0.08"}
 SCENE_FADE = 0.35
 SCENE_MOVE_M = 500
 # Photo formats FFmpeg can read directly. Raw files (ARW, DNG) are left out of stories for now.
@@ -103,27 +108,56 @@ def _scene_label(scene: list[dict]) -> str:
 
 # ---------------------------------------------------------------- planning
 
-def pick_track(duration: float, track_id: int | None = None) -> dict | None:
+def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None) -> dict | None:
     with db.session() as con:
         if track_id:
             return db.row(con.execute("SELECT id, title, path, duration, bpm, beats FROM tracks WHERE id=?",
                                       (track_id,)).fetchone())
-        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats FROM tracks WHERE status='analyzed'"))
+        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, vibe FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
+    ts = [t for t in ts if t["vibe"] == vibe] or ts
     if not ts:
         return None
     long_enough = [t for t in ts if t["duration"] >= duration]
     return min(long_enough, key=lambda t: t["duration"]) if long_enough else max(ts, key=lambda t: t["duration"])
 
 
-def _segment(c: dict) -> dict:
+def _segment(c: dict, base: float = BASE_SEG) -> dict:
     if c["kind"] == "photo":
         return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
                 "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False}
     a, b = float(c["best_start"] or 0), float(c["best_end"])
     return {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
-            "win": [a, b], "length": min(BASE_SEG, b - a), "log": media.is_log(c["color_profile"]),
+            "win": [a, b], "length": min(base, b - a), "log": media.is_log(c["color_profile"]),
             "aerial": _aerial(c)}
+
+
+def _in_hours(c: dict, part: str) -> bool:
+    a, b = prompt.HOURS[part]
+    h = ingest.to_dt(c["recorded_at"]).astimezone().hour
+    return a <= h < b if a < b else (h >= a or h < b)
+
+
+def _apply_request(usable: list[dict], d: dict, notes: list[str]) -> list[dict]:
+    """Narrow the clips to what a typed request asked for."""
+    if d.get("photos") == "none":
+        usable = [c for c in usable if c["kind"] == "video"]
+    elif d.get("photos") == "only":
+        usable = [c for c in usable if c["kind"] == "photo"]
+    if d.get("only") == "aerial":
+        usable = [c for c in usable if _aerial(c)]
+    elif d.get("only") == "ground":
+        usable = [c for c in usable if not _aerial(c)]
+    if d.get("time_of_day"):
+        usable = [c for c in usable if _in_hours(c, d["time_of_day"])]
+    if usable and (d.get("about") or d.get("avoid")):
+        if vision.ready():
+            usable, said = vision.select(usable, d.get("about", []), d.get("avoid", []))
+            notes += said
+        else:
+            words = ", ".join(d.get("about", []) + d.get("avoid", []))
+            notes.append(f"Content search is not turned on, so “{words}” was not used to choose clips")
+    return usable
 
 
 def _thin_photos(clips: list[dict]) -> list[dict]:
@@ -145,16 +179,25 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
 
 
 def plan_story(shoot_id: int, target: float | None = None, music: bool | None = None,
-               track_id: int | None = None) -> dict:
-    """Decide what goes into a shoot's story and in which order. Reads the catalog only."""
+               track_id: int | None = None, request: dict | None = None) -> dict:
+    """Decide what goes into a shoot's story and in which order. Reads the catalog only.
+
+    `request` is the result of prompt.interpret(): settings read from a typed request.
+    """
     cfg = config.load()
-    target = float(target or cfg["story_seconds"])
+    request = request or {}
+    d = request.get("directives", {})
+    notes = list(request.get("notes", []))
+    target = float(target or d.get("seconds") or cfg["story_seconds"])
+    if music is None and "music" in d:
+        music = d["music"]
+    lo, base, hi = PACE[d.get("pace", "normal")]
     with db.session() as con:
         shoot = db.row(con.execute("SELECT * FROM shoots WHERE id=?", (shoot_id,)).fetchone())
         clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? ORDER BY recorded_at, id", (shoot_id,)))
     if not shoot:
         raise ValueError("No such shoot")
-    usable = _thin_photos([c for c in clips if _usable(c)])
+    usable = [c for c in clips if _usable(c)]
     if not usable:
         waiting = sum(1 for c in clips if c["status"] in ("imported", "analyzing"))
         missing = sum(1 for c in clips if not Path(c["path"]).exists())
@@ -162,23 +205,37 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
             raise ValueError("The drive with this shoot's footage is not connected.")
         raise ValueError("Clips in this shoot are still being analyzed." if waiting else
                          "Every clip in this shoot was rejected. Keep a few in Review clips first.")
+    if d:
+        usable = _apply_request(usable, d, notes)
+        if not usable:
+            raise ValueError("Nothing in this shoot matches that request" +
+                             (f" ({', '.join(request.get('understood', []))})." if request.get("understood") else "."))
 
+    usable = _thin_photos(usable)
+    arranged = d.get("order") in ("best_first", "reverse")
     scenes = []
     for group in split_scenes(usable, cfg["scene_gap_minutes"]):
-        segs = [_segment(c) for c in group]
+        segs = [_segment(c, base) for c in group]
         aerials = [s for s in segs if s["aerial"]]
-        if aerials and len(segs) > 1:  # open the scene on its establishing shot
+        if aerials and len(segs) > 1 and not arranged:  # open the scene on its establishing shot
             lead = max(aerials, key=lambda s: s["score"])
             segs.remove(lead)
             segs.insert(0, lead)
         scenes.append({"label": _scene_label(group), "segments": segs})
+    if d.get("order") == "best_first":
+        best = sorted((s for sc in scenes for s in sc["segments"]), key=lambda s: -s["score"])
+        scenes = [{"label": "Highlights", "segments": best}]
+    elif d.get("order") == "reverse":
+        scenes.reverse()
+        for sc in scenes:
+            sc["segments"].reverse()
     last = scenes[-1]["segments"]
     videos = [s for s in last[1:] if s["kind"] == "video"]
-    if videos:  # end on the strongest clip and let it breathe
+    if videos and not arranged:  # end on the strongest clip and let it breathe
         closer = max(videos, key=lambda s: s["score"])
         last.remove(closer)
         last.append(closer)
-        closer["length"] = min(MAX_SEG, closer["win"][1] - closer["win"][0])
+        closer["length"] = min(hi, closer["win"][1] - closer["win"][0])
 
     def flat() -> list[dict]:
         return [s for sc in scenes for s in sc["segments"]]
@@ -187,7 +244,7 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
     if total > target:  # shorter holds first, then drop the weakest clips (never a whole scene)
         k = target / total
         for s in flat():
-            s["length"] = max(min(MIN_SEG, s["length"]), s["length"] * k)
+            s["length"] = max(min(lo, s["length"]), s["length"] * k)
         while sum(s["length"] for s in flat()) > target * 1.1:  # a little over beats losing a clip
             spare = [(s, sc) for sc in scenes if len(sc["segments"]) > 1 for s in sc["segments"][1:]
                      if s is not last[-1]]
@@ -199,13 +256,13 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
     total = sum(s["length"] for s in flat())
     track = None
     if cfg["story_music"] if music is None else music:
-        track = pick_track(total, track_id)
+        track = pick_track(total, track_id, d.get("vibe"))
     if track and track.get("beats"):  # nudge each cut onto the nearest beat when the clip allows it
         beats, t = track["beats"], 0.0
         for s in flat()[:-1]:
             beat = min(beats, key=lambda b: abs(b - (t + s["length"])))
             fit = beat - t
-            if MIN_SEG <= fit <= s["win"][1] - s["win"][0]:
+            if lo <= fit <= s["win"][1] - s["win"][0]:
                 s["length"] = fit
             t += s["length"]
 
@@ -217,9 +274,17 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
             s["length"] = round(s["length"], 3)
             s["start"] = 0.0 if s["kind"] == "photo" else round(max(a, min(b - s["length"], (a + b - s["length"]) / 2)), 3)
             t += s["length"]
+    if d.get("music") is not False and (d.get("vibe") or d.get("music")) and not track:
+        notes.append("No song was added: the music library is empty")
+    elif track and d.get("vibe") and track.get("vibe") != d["vibe"]:
+        notes.append(f"No {d['vibe']} song in the music library, so “{track['title']}” was used")
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,
-            "track": {"id": track["id"], "title": track["title"], "path": track["path"]} if track else None}
+            "track": {"id": track["id"], "title": track["title"], "path": track["path"]} if track else None,
+            "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"),
+                       "camera_sound": d.get("camera_sound", True)},
+            "prompt": request.get("prompt"), "understood": request.get("understood", []),
+            "reader": request.get("reader"), "notes": notes}
 
 
 # ---------------------------------------------------------------- rendering
@@ -237,9 +302,14 @@ def _has_audio(path: str) -> bool:
         return False
 
 
-def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float) -> None:
+def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look: dict | None = None) -> None:
     n = seg["length"]
-    fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    look = look or {}
+    W, H = SIZES[look.get("aspect") or "16:9"]
+    if (W, H) == SIZES["16:9"]:  # keep the whole frame; odd shapes get bars
+        fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    else:  # vertical and square fill the frame from the centre of the shot
+        fit = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
     silence = ["-f", "lavfi", "-t", f"{n:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
     if seg["kind"] == "photo":
         frames = max(1, round(n * FPS))
@@ -257,12 +327,15 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float) -> No
         if not _has_audio(seg["path"]):
             inputs += silence
             audio = "1:a:0"
+    if look.get("look") in LOOKS:
+        vf.append(LOOKS[look["look"]])
     if fade_in:
         vf.append(f"fade=t=in:st=0:d={fade_in}")
     if fade_out:
         vf.append(f"fade=t=out:st={max(0.0, n - fade_out):.3f}:d={fade_out}")
     vf.append("format=yuv420p")
-    af = (f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,"
+    af = ("volume=0," if look.get("camera_sound") is False else "") + (
+          f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,"
           f"afade=t=out:st={max(0.0, n - 0.08):.3f}:d=0.08,apad")
     media.run([media.tool("ffmpeg"), "-v", "error", "-y", *inputs, "-map", "0:v:0", "-map", audio,
                "-vf", ",".join(vf), "-af", af, "-t", f"{n:.3f}", *_encoder(), "-video_track_timescale", "30000",
@@ -281,7 +354,8 @@ def _output_path(plan: dict, sources: set[str]) -> Path:
                              "Choose a folder on this PC in Settings so the drive stays untouched.")
     root.mkdir(parents=True, exist_ok=True)
     day = ingest.to_dt(plan["started_at"]).astimezone()
-    return ingest._free_name(root / f"{day:%Y-%m-%d} {_safe_name(plan['title'])}.mp4")
+    shape = {"9:16": " vertical", "1:1": " square"}.get((plan.get("render") or {}).get("aspect"), "")
+    return ingest._free_name(root / f"{day:%Y-%m-%d} {_safe_name(plan['title'])}{shape}.mp4")
 
 
 def render_story(plan: dict, progress: Progress = _noop) -> dict:
@@ -304,7 +378,8 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
             fade_out = 0.9 if i == len(segs) - 1 else SCENE_FADE if last_of_scene else 0
             part = work / f"{i:04d}.mkv"
             try:
-                _render_segment(s, part, min(fade_in, s["length"] / 2), min(fade_out, s["length"] / 2))
+                _render_segment(s, part, min(fade_in, s["length"] / 2), min(fade_out, s["length"] / 2),
+                                plan.get("render"))
                 parts.append(part)
             except Exception as e:  # one unreadable file should not sink the whole story
                 s["skipped"] = str(e)[:200]
@@ -334,9 +409,17 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
         sid = con.execute("INSERT INTO stories(shoot_id, title, path, duration, track_id, plan) VALUES (?,?,?,?,?,?)",
                           (plan["shoot_id"], plan["title"], str(out), plan["duration"],
                            track["id"] if track else None, db.dumps(plan))).lastrowid
+    pack = None
+    try:  # thumbnail, title, caption and hashtags; a problem here never costs you the video
+        from . import publish
+        progress(len(segs), len(segs) + 1, "Writing the thumbnail and caption")
+        pack = publish.build_pack(sid)
+    except Exception as e:
+        plan.setdefault("notes", []).append(f"The post pack could not be made: {str(e)[:120]}")
     progress(len(segs) + 1, len(segs) + 1, f"Story saved: {out.name}")
     return {"id": sid, "shoot_id": plan["shoot_id"], "title": plan["title"], "path": str(out),
-            "duration": plan["duration"], "clips": len(parts), "scenes": len(plan["scenes"]), "skipped": skipped}
+            "duration": plan["duration"], "clips": len(parts), "scenes": len(plan["scenes"]), "skipped": skipped,
+            "understood": plan.get("understood", []), "notes": plan.get("notes", []), "pack": pack}
 
 
 def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:

@@ -139,6 +139,17 @@ kbd{font-family:var(--mono);font-size:11px;background:var(--raise);border:1px so
 .story .scenes{display:flex;gap:6px;flex-wrap:wrap}
 .story .scenes .chip{cursor:pointer}
 .story .scenes .chip:hover{color:var(--fg)}
+.scenes{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+button.chip{cursor:pointer} button.chip:hover{color:var(--fg)}
+textarea.input{resize:vertical;font:inherit;line-height:1.45}
+.ask .head{align-items:center}
+.asked{font-size:12.5px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 10px}
+.frame.r9x16{aspect-ratio:9/16;max-height:520px;margin:0 auto} .frame.r1x1{aspect-ratio:1}
+.pack{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+.pack-grid{display:flex;gap:12px;align-items:flex-start}
+.pack-thumb{width:150px;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-sm);flex:none;background:var(--raise)}
+.pack-thumb.r9x16{width:84px;aspect-ratio:9/16} .pack-thumb.r1x1{width:110px;aspect-ratio:1}
+a.btn{text-decoration:none}
 
 /* review */
 .split{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
