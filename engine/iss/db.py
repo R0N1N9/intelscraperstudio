@@ -88,13 +88,21 @@ CREATE TABLE IF NOT EXISTS embeds (
     clip_id INTEGER PRIMARY KEY REFERENCES clips(id),
     vec BLOB                  -- image embedding for content search (float32)
 );
+CREATE TABLE IF NOT EXISTS style_videos (
+    id INTEGER PRIMARY KEY,
+    path TEXT UNIQUE,         -- a finished edit of yours that was studied
+    title TEXT,
+    mtime REAL,
+    stats TEXT,               -- JSON: shot lengths, cuts, picture and music measurements
+    error TEXT
+);
 """
 
 # Columns added after the first release; older catalogs get them on start-up.
 MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT"},
               "stories": {"pack": "TEXT"}}  # pack = JSON: thumbnail, title, caption, hashtags
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats"}
 
 
 def db_path():

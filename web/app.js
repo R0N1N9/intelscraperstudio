@@ -185,6 +185,7 @@ function summary(j) {
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'vision') return 'Content search is ready';
+  if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
   return j.message;
@@ -349,6 +350,20 @@ function packPanel(s) {
   </div>`;
 }
 
+function stylePanel() {
+  const st = state.style;
+  if (!st) return '';
+  const p = st.profile;
+  const mine = st.mode === 'mine' && p;
+  return `<div class="panel pad stack" id="stylePanel">
+    <div class="head"><div class="t"><h2>Editing style</h2><span class="dim" style="font-size:12.5px">${mine ? 'New stories follow how you cut your own videos.' : 'New stories use the tool’s recommended cut.'} A typed request still wins where it is specific.</span></div>
+      <div class="seg" id="modeSeg"><button data-m="recommended" class="${mine ? '' : 'on'}">Recommended</button><button data-m="mine" class="${mine ? 'on' : ''}" ${p ? '' : 'disabled title="Learn your style first"'}>My style</button></div></div>
+    ${p ? `<div class="scenes"><span class="dim" style="font-size:12px">Learned from ${plural(p.videos, 'video')} · ${p.shots_measured} shots:</span>${p.summary.map((x) => `<span class="chip ${mine ? 'amber' : ''}">${esc(x)}</span>`).join('')}</div>` : '<span class="dim" style="font-size:12.5px">Point this at a folder of videos you have already finished. It measures how long you hold shots, how you open and close, whether your cuts keep time with the music, your usual length and format, and your colour. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos.</span>'}
+    <div class="row-sw"><button class="btn" id="learnStyle">${ICON.folder}${p ? 'Study more finished videos…' : 'Learn from my finished videos…'}</button>
+      ${st.videos.length ? `<details class="studied"><summary class="dim">${plural(st.videos.length, 'video')} studied</summary>${st.videos.map((x) => `<div class="row-sw"><span><b style="font-weight:500">${esc(x.title)}</b> <span class="dim mono" style="font-size:11.5px">${x.error ? 'could not be read' : `${fmtDur(x.duration)} · ${x.cuts} cuts · ${x.shot_seconds} s shots${x.on_beat != null ? ` · ${Math.round(x.on_beat * 100)}% in time` : ''}`}</span></span><button class="btn ghost sm" data-unlearn="${x.id}" title="Stops counting this video. The file is not touched.">Remove</button></div>`).join('')}</details>` : ''}</div>
+  </div>`;
+}
+
 render.stories = () => {
   const v = $('#v-stories');
   const made = state.stories;
@@ -358,7 +373,7 @@ render.stories = () => {
     <div class="panel story">
       <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
       <div class="body">
-        <div class="row-sw"><b>${esc(s.title)}</b><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></div>
+        <div class="row-sw"><b>${esc(s.title)}</b><span style="display:flex;gap:8px;align-items:center"><span class="chip ${s.mode === 'mine' ? 'amber' : ''}">${s.mode === 'mine' ? 'My style' : 'Recommended'}</span><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></span></div>
         <div class="dim" style="font-size:12px">${plural(s.clips, 'clip')} · ${plural(s.scenes.length, 'scene')}${s.track ? ` · ♪ ${esc(s.track)}` : ''}</div>
         ${s.prompt ? `<div class="asked"><span class="dim">You asked:</span> “${esc(s.prompt)}”<div class="scenes" style="margin-top:6px">${(s.understood || []).map((u) => `<span class="chip amber">${esc(u)}</span>`).join('') || '<span class="dim">Nothing in that request was recognised, so the usual cut was made.</span>'}</div></div>` : ''}
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
@@ -391,6 +406,7 @@ render.stories = () => {
       <div class="row-sw"><div class="scenes" id="askRead"></div><button class="btn primary" id="askGo" style="flex:none">Build this edit</button></div>
       <div class="dim stack" style="font-size:12px;gap:4px">${helpers}</div>
     </div>` : ''}
+    ${stylePanel()}
     <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every story comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
     ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
     ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build the standard cut</h2></div>${rows}</div>` : ''}`;
@@ -410,6 +426,9 @@ render.stories = () => {
     $('#askGo', v).onclick = () => startStory(+$('#askShoot', v).value, text.value);
     if ($('#visionOn', v)) $('#visionOn', v).onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); toast('Downloading the image model. This happens once.'); pollJobs(true); } catch (err) { toast(err.message); } };
   }
+  $$('#modeSeg button', v).forEach((b) => (b.onclick = async () => { await api('/config', { method: 'PUT', body: { story_mode: b.dataset.m } }); state.style.mode = b.dataset.m; render.stories(); toast(b.dataset.m === 'mine' ? 'New stories will follow your style' : 'New stories will use the recommended cut'); }));
+  if ($('#learnStyle', v)) $('#learnStyle', v).onclick = async () => { const p = await pickFolder('Learn from my finished videos', 'Choose the folder with videos you have already edited. They are only read.'); if (!p) return; try { await api('/style/learn', { method: 'POST', body: { path: p } }); toast('Studying your videos: cuts, pacing, music and colour'); pollJobs(true); } catch (e) { toast(e.message); } };
+  $$('[data-unlearn]', v).forEach((b) => (b.onclick = async () => { await api(`/style/videos/${b.dataset.unlearn}`, { method: 'DELETE' }); state.style = await api('/style'); render.stories(); }));
   $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story); }));
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
@@ -548,6 +567,7 @@ async function refreshTracks() { state.tracks = await api('/music'); }
 async function refreshStories() {
   state.stories = await api('/stories');
   state.promptStatus = await api('/prompt/status').catch(() => state.promptStatus);
+  state.style = await api('/style').catch(() => state.style);
   $('#navStories').hidden = !state.stories.length; $('#navStories').textContent = state.stories.length;
 }
 

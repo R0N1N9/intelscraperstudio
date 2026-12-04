@@ -48,6 +48,13 @@ any camera that records MP4/MOV.
 - **A local language model** takes over for free-form wording when [Ollama](https://ollama.com) is running with any chat model. Its answer is checked field by field, and the rules fill in whatever it leaves out. Set `prompt_model` in `config.json` to choose a model.
 - **Content search** lets you ask for what is in the shot (*"the waves"*, *"no people"*). It is one 155 MB download of an open image model (CLIP ViT-B/32, MIT licence) that runs on your CPU and looks only at the thumbnails already made.
 
+**Your editing style.** Point the Stories screen at a folder of videos you have already finished and it studies how you cut:
+- how long you hold a shot, how you open and close, and how many cuts a minute;
+- whether your cuts keep time with the music, and the mood of the music you use;
+- your usual length and format, and how saturated and contrasty your finished picture is.
+
+A switch on the Stories screen chooses between **Recommended** (the tool's own cut) and **My style** (shot lengths, opener and closer, length, format, music mood, beat-cutting and colour taken from your videos). Each story is labelled with the mode it was built in, and a typed request still wins wherever it is specific. The videos are only read, and you can remove any of them from the profile. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos; the app does not fetch from YouTube itself.
+
 **Ready to post.** Every story is saved with a thumbnail (`.jpg`) and a title, caption and hashtags (`.txt`) beside the video.
 - Hashtags come from your cameras, drone use, time of day and, with content search on, what the footage shows. The caption is written by the local language model when there is one, otherwise by a plain template.
 - Edit all of it in the app. *Open YouTube upload* / *Open Instagram* copies the caption, opens the video's folder and opens the upload page, so posting is a drag and a paste.

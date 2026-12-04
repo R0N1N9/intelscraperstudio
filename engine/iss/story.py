@@ -23,7 +23,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import analyze, config, db, ingest, media, prompt, vision
+from . import analyze, config, db, ingest, media, prompt, style, vision
 
 W, H, FPS = 1920, 1080, 30
 MIN_SEG, BASE_SEG, MAX_SEG = 2.0, 4.0, 6.0
@@ -179,19 +179,36 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
 
 
 def plan_story(shoot_id: int, target: float | None = None, music: bool | None = None,
-               track_id: int | None = None, request: dict | None = None) -> dict:
+               track_id: int | None = None, request: dict | None = None, mode: str | None = None) -> dict:
     """Decide what goes into a shoot's story and in which order. Reads the catalog only.
 
     `request` is the result of prompt.interpret(): settings read from a typed request.
+    `mode` is "recommended" (the tool's own cut) or "mine" (your learned style); a typed
+    request still wins over either wherever it says something specific.
     """
     cfg = config.load()
     request = request or {}
-    d = request.get("directives", {})
+    d = dict(request.get("directives", {}))
     notes = list(request.get("notes", []))
+    mine = style.profile() if (mode or cfg["story_mode"]) == "mine" else None
+    if (mode or cfg["story_mode"]) == "mine" and not mine:
+        notes.append("No editing style has been learned yet, so the recommended cut was used")
+    lo, base, hi = PACE[d.get("pace", "normal")]
+    snap = True
+    if mine:
+        if "pace" not in d:  # hold shots as long as you usually do
+            base = float(min(10.0, max(0.8, mine["shot"]["usual"])))
+            lo = float(min(base, max(0.6, mine["shot"]["short"])))
+            hi = float(min(12.0, max(base, mine["shot"]["long"], mine["closer"])))
+        d.setdefault("aspect", mine["aspect"])
+        d.setdefault("seconds", mine["seconds"])
+        if mine.get("vibe"):
+            d.setdefault("vibe", mine["vibe"])
+        snap = mine["on_beat"] is None or mine["cuts_to_beat"]
+        notes.append("Cut in your style: " + ", ".join(mine["summary"][:2]))
     target = float(target or d.get("seconds") or cfg["story_seconds"])
     if music is None and "music" in d:
         music = d["music"]
-    lo, base, hi = PACE[d.get("pace", "normal")]
     with db.session() as con:
         shoot = db.row(con.execute("SELECT * FROM shoots WHERE id=?", (shoot_id,)).fetchone())
         clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? ORDER BY recorded_at, id", (shoot_id,)))
@@ -235,7 +252,18 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
         closer = max(videos, key=lambda s: s["score"])
         last.remove(closer)
         last.append(closer)
-        closer["length"] = min(hi, closer["win"][1] - closer["win"][0])
+        closer["length"] = min(mine["closer"] if mine and "pace" not in d else hi, closer["win"][1] - closer["win"][0])
+    if mine and "pace" not in d and not arranged:
+        opener = scenes[0]["segments"][0]
+        if opener["kind"] == "video" and opener is not last[-1]:
+            opener["length"] = max(lo, min(mine["opener"], opener["win"][1] - opener["win"][0]))
+    if mine and "look" not in d:  # move each clip's colour toward your finished look
+        with db.session() as con:
+            thumbs = {r["id"]: r["thumb"] if r["kind"] == "video" else r["path"]
+                      for r in con.execute("SELECT id, kind, thumb, path FROM clips WHERE shoot_id=?", (shoot_id,))}
+        for sc in scenes:
+            for s in sc["segments"]:
+                s["grade"] = style.grade_for(thumbs.get(s["clip_id"]), mine)
 
     def flat() -> list[dict]:
         return [s for sc in scenes for s in sc["segments"]]
@@ -257,7 +285,7 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
     track = None
     if cfg["story_music"] if music is None else music:
         track = pick_track(total, track_id, d.get("vibe"))
-    if track and track.get("beats"):  # nudge each cut onto the nearest beat when the clip allows it
+    if track and track.get("beats") and snap:  # nudge each cut onto the nearest beat when the clip allows it
         beats, t = track["beats"], 0.0
         for s in flat()[:-1]:
             beat = min(beats, key=lambda b: abs(b - (t + s["length"])))
@@ -283,6 +311,7 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
             "track": {"id": track["id"], "title": track["title"], "path": track["path"]} if track else None,
             "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"),
                        "camera_sound": d.get("camera_sound", True)},
+            "mode": "mine" if mine else "recommended",
             "prompt": request.get("prompt"), "understood": request.get("understood", []),
             "reader": request.get("reader"), "notes": notes}
 
@@ -329,6 +358,8 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
             audio = "1:a:0"
     if look.get("look") in LOOKS:
         vf.append(LOOKS[look["look"]])
+    elif seg.get("grade"):
+        vf.append(seg["grade"])
     if fade_in:
         vf.append(f"fade=t=in:st=0:d={fade_in}")
     if fade_out:

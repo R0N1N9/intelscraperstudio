@@ -40,6 +40,8 @@ def _defaults() -> dict:
         "story_music": True,
         # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
         "scene_gap_minutes": 20,
+        # "recommended" = the tool's own cut. "mine" = follow the style learned from your finished videos.
+        "story_mode": "recommended",
         # Free-form edit requests can be read by a language model running on this PC through
         # Ollama (https://ollama.com). Empty model = use whichever one is installed.
         "ollama_url": "http://127.0.0.1:11434",

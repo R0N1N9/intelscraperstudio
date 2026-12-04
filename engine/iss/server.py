@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, prompt, publish, story, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, prompt, publish, story, style, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -107,10 +107,13 @@ class Settings(BaseModel):
     story_seconds: float | None = None
     story_music: bool | None = None
     scene_gap_minutes: float | None = None
+    story_mode: str | None = None
 
 
 @app.put("/api/config")
 def put_config(s: Settings):
+    if s.story_mode not in (None, "recommended", "mine"):
+        raise HTTPException(400, "story_mode must be recommended or mine")
     return config.save({k: v for k, v in s.model_dump().items() if v is not None})
 
 
@@ -274,6 +277,7 @@ class StoryIn(BaseModel):
     seconds: float | None = None
     music: bool | None = None
     track_id: int | None = None
+    mode: str | None = None    # "recommended" or "mine"; default is the saved setting
     prompt: str | None = None  # a typed request, e.g. "30 second vertical reel, fast cuts, no music"
 
 
@@ -301,13 +305,36 @@ def make_story(sid: int, body: StoryIn | None = None):
         def work(progress):  # reading the request may use the local model, so it runs in the job
             progress(0, 0, "Reading your request")
             request = prompt.interpret(body.prompt)
-            return story.render_story(story.plan_story(sid, body.seconds, body.music, body.track_id, request), progress)
+            return story.render_story(
+                story.plan_story(sid, body.seconds, body.music, body.track_id, request, body.mode), progress)
         return jobs.submit("story", f"Story · {r['name']}", work)
     try:
-        plan = story.plan_story(sid, body.seconds, body.music, body.track_id)  # fail fast with a clear reason
+        plan = story.plan_story(sid, body.seconds, body.music, body.track_id, mode=body.mode)  # fail fast
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {r['name']}", lambda p: story.render_story(plan, p))
+
+
+@app.get("/api/style")
+def get_style():
+    return {"profile": style.profile(), "videos": style.videos(), "mode": config.load()["story_mode"]}
+
+
+@app.post("/api/style/learn")
+def learn_style(body: PathIn):
+    """Study finished videos (a folder or one file) to learn how you edit."""
+    if not Path(body.path).exists():
+        raise HTTPException(400, f"Not found: {body.path}")
+    return jobs.submit("style", f"Studying {Path(body.path).name or body.path}",
+                       lambda p: style.learn(body.path, p), pool="music")
+
+
+@app.delete("/api/style/videos/{vid}")
+def forget_style_video(vid: int):
+    """Stop counting a video toward your style. The file is not touched."""
+    with db.session() as con:
+        con.execute("DELETE FROM style_videos WHERE id=?", (vid,))
+    return {"ok": True}
 
 
 class PromptIn(BaseModel):
@@ -336,7 +363,7 @@ def list_stories():
         s["exists"] = Path(s["path"]).exists()
         plan = s.pop("plan") or {}
         s["track"] = (plan.get("track") or {}).get("title")
-        s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes")})
+        s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes", "mode")})
         s["aspect"] = (plan.get("render") or {}).get("aspect", "16:9")
         s["scenes"] = [{"label": sc["label"], "start": sc.get("start", 0), "clips": len(sc["segments"]),
                         "cover": sc["segments"][0]["clip_id"] if sc["segments"] else None}

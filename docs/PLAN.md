@@ -61,6 +61,7 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - [x] Typed requests: built-in rules, optional local language model (Ollama), optional local content search (CLIP)
 - [x] Vertical and square output, pace, looks, music mood, clip filters
 - [x] Post pack per story: thumbnail, title, caption, hashtags; editable; copy-and-open posting
+- [x] Editing style learned from finished videos (cut timing, beat-sync, length, format, colour); My style / Recommended switch
 
 Stories are a first, rule-based cut. Step 2 replaces the quick log contrast boost with real LUTs and
 adds the fuller cut-to-music engine, looks and vertical output on top of the same plan format.
@@ -98,6 +99,9 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Requests:** the built-in rules ignore wording they don't know rather than guess. The local-model and
   content-search paths are tested with a stand-in model server and a real CLIP run on test images, not yet on
   real footage or a real Ollama model. Auto hashtags from picture content are suggestions to check.
+- **My style** copies what can be measured from the finished file: timing, format, music mood and overall colour.
+  It does not learn which kinds of shots you pick, your transitions, titles, speed ramps or sound design. Cut detection
+  sees hard cuts; dissolves are mostly missed. Tested on synthetic edits with known cut timing, not on real uploads.
 - **Vertical output** crops the centre of the frame; it does not follow the subject yet.
 - **Posting** is manual (copy caption, open upload page). Direct upload needs your own YouTube/Instagram API access.
 - **Edited photos** are not produced yet; photos only appear inside stories.

@@ -150,6 +150,10 @@ textarea.input{resize:vertical;font:inherit;line-height:1.45}
 .pack-thumb{width:150px;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-sm);flex:none;background:var(--raise)}
 .pack-thumb.r9x16{width:84px;aspect-ratio:9/16} .pack-thumb.r1x1{width:110px;aspect-ratio:1}
 a.btn{text-decoration:none}
+.seg button:disabled{opacity:.45;cursor:not-allowed}
+.studied{font-size:12.5px;flex:1;min-width:0}
+.studied summary{cursor:pointer;text-align:right}
+.studied .row-sw{padding:6px 0;border-top:1px solid var(--line)}
 
 /* review */
 .split{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
