@@ -1,7 +1,12 @@
-"""Finding camera cards and importing footage into the library.
+"""Finding camera cards and drives, and bringing footage into the catalog.
+
+Two ways in:
+  * import_source copies a card into the library (and backup) and verifies every copy.
+  * index_source catalogs a drive where it sits. Nothing is copied and nothing is written
+    to the drive; the catalog just remembers where each file is.
 
 Safety rules:
-  * Files on the card are only ever read, never moved, renamed or deleted.
+  * Files on the card or drive are only ever read, never moved, renamed or deleted.
   * Every copy is hashed while writing and (by default) re-read to verify it.
   * Already-imported files are skipped, so importing the same card twice is harmless.
 """
@@ -101,14 +106,57 @@ def describe_source(root: Path) -> dict:
     }
 
 
+def _is_internal(root: Path) -> bool:
+    """True for volumes that hold this PC's own files rather than plugged-in footage."""
+    try:
+        res = root.resolve()
+        if sys.platform.startswith("win"):
+            import ctypes
+            if ctypes.windll.kernel32.GetDriveTypeW(str(root)) not in (2, 3):  # removable or fixed only
+                return True
+            if str(root)[:2].upper() == os.environ.get("SystemDrive", "C:").upper():
+                return True
+        elif res == Path("/"):
+            return True
+        cfg = config.load()
+        mine = [Path.home(), config.app_dir(), Path(cfg["library_root"]), Path(cfg["stories_root"])]
+        if cfg.get("backup_root"):
+            mine.append(Path(cfg["backup_root"]))
+        return any(m.resolve().is_relative_to(res) for m in mine)
+    except OSError:
+        return True
+
+
+def external_drives() -> list[Path]:
+    """Plugged-in volumes that are not camera cards. Listing them reads nothing from them."""
+    out = []
+    for r in _volume_roots():
+        try:
+            # A real mounted volume, not just a folder that happens to sit under /mnt or /media.
+            if os.path.ismount(r) and not is_camera_card(r) and not _is_internal(r):
+                out.append(r)
+        except OSError:
+            continue
+    return out
+
+
+def describe_drive(root: Path) -> dict:
+    with db.session() as con:
+        n, size = con.execute("SELECT COUNT(*), COALESCE(SUM(src_size),0) FROM clips WHERE linked=1 AND source_root=?",
+                              (str(root),)).fetchone()
+    return {"kind": "drive", "path": str(root), "label": _volume_label(root), "camera": "External drive",
+            "indexed": n, "indexed_bytes": size}
+
+
 def find_sources() -> list[dict]:
     out = []
     for r in _volume_roots():
         if is_camera_card(r):
             try:
-                out.append(describe_source(r))
+                out.append({"kind": "card", **describe_source(r)})
             except OSError:
                 continue
+    out += [describe_drive(r) for r in external_drives()]
     return out
 
 
@@ -186,6 +234,20 @@ def _camera_folder(camera: str) -> str:
     return "".join(c for c in camera if c.isalnum() or c in " -_").strip() or "Camera"
 
 
+def _insert_clip(con, shoot_id: int, digest: str, name: str, size: int, path: Path, backup: Path | None,
+                 info: dict, linked: bool = False, source_root: Path | None = None):
+    return con.execute(
+        """INSERT INTO clips(shoot_id, hash, src_name, src_size, path, backup_path, kind, camera,
+           color_profile, duration, width, height, fps, codec, bit_depth, recorded_at, lat, lon, meta, status,
+           linked, source_root)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (shoot_id, digest, name, size, str(path), str(backup) if backup else None, info["kind"],
+         info["camera"], info.get("color_profile"), info.get("duration"), info.get("width"),
+         info.get("height"), info.get("fps"), info.get("codec"), info.get("bit_depth"),
+         info["recorded_at"], info.get("lat"), info.get("lon"), db.dumps(info.get("meta", {})),
+         "imported" if info["kind"] == "video" else "analyzed", int(linked), str(source_root) if source_root else None))
+
+
 # ---------------------------------------------------------------- import
 
 def import_source(source: str | Path, progress: Progress = _noop) -> dict:
@@ -243,17 +305,85 @@ def import_source(source: str | Path, progress: Progress = _noop) -> dict:
                 shutil.copy2(sc, d.with_name(d.stem + sc.name[len(f.stem):]))
         copied_bytes += size
         with db.session() as con:
-            cur = con.execute(
-                """INSERT INTO clips(shoot_id, hash, src_name, src_size, path, backup_path, kind, camera,
-                   color_profile, duration, width, height, fps, codec, bit_depth, recorded_at, lat, lon, meta, status)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (shoot_id, digest, f.name, size, str(dest), str(dests[1]) if backup else None, info["kind"],
-                 info["camera"], info.get("color_profile"), info.get("duration"), info.get("width"),
-                 info.get("height"), info.get("fps"), info.get("codec"), info.get("bit_depth"),
-                 info["recorded_at"], info.get("lat"), info.get("lon"), db.dumps(info.get("meta", {})),
-                 "imported" if info["kind"] == "video" else "analyzed"))
+            cur = _insert_clip(con, shoot_id, digest, f.name, size, dest, dests[1] if backup else None, info)
             new_ids.append(cur.lastrowid)
     with db.session() as con:  # a shoot created only for duplicates would be empty
         con.execute("DELETE FROM shoots WHERE id NOT IN (SELECT DISTINCT shoot_id FROM clips WHERE shoot_id IS NOT NULL)")
     progress(len(infos), len(infos), f"Imported {len(new_ids)} files")
     return {"imported": len(new_ids), "skipped": skipped, "bytes": copied_bytes, "clip_ids": new_ids}
+
+
+# ---------------------------------------------------------------- index in place
+
+FP_BYTES = 256 * 1024
+
+
+def fingerprint(p: Path, size: int) -> str:
+    """Identify a file from its size plus its first and last 256 KB, so a whole drive can be
+    indexed without reading every byte. The "q" prefix keeps it apart from full-file hashes."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(str(size).encode())
+    with open(p, "rb") as f:
+        h.update(f.read(FP_BYTES))
+        if size > 2 * FP_BYTES:
+            f.seek(-FP_BYTES, os.SEEK_END)
+            h.update(f.read(FP_BYTES))
+    return "q" + h.hexdigest()
+
+
+def index_source(source: str | Path, progress: Progress = _noop) -> dict:
+    """Catalog the media on a drive or folder where it sits. Read-only: nothing is copied,
+    and no file or folder on the source is created, changed, renamed or deleted."""
+    cfg = config.load()
+    root = Path(source)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Folder not found: {root}")
+    progress(0, 0, f"Looking through {root}")
+    files = scan_media(root)
+    with db.session() as con:
+        known: dict[tuple, list[dict]] = {}
+        for r in con.execute("SELECT id, hash, path, linked, src_name, src_size FROM clips"):
+            known.setdefault((r["src_name"], r["src_size"]), []).append(dict(r))
+
+    todo: list[tuple[Path, int, str]] = []
+    skipped = relinked = 0
+    for i, f in enumerate(files):
+        if i % 200 == 0:
+            progress(i, len(files), f"Checking {len(files)} media files")
+        size = f.stat().st_size
+        same = known.get((f.name, size), [])
+        if same and not any(r["linked"] for r in same):
+            skipped += 1  # a copy of this file was already imported into the library
+            continue
+        fp = fingerprint(f, size)
+        hit = next((r for r in same if r["hash"] == fp), None)
+        if hit:
+            skipped += 1
+            if hit["path"] != str(f) and not Path(hit["path"]).exists():
+                # Same drive under a new letter or mount point, or the file was moved: follow it.
+                with db.session() as con:
+                    con.execute("UPDATE clips SET path=?, source_root=? WHERE id=?", (str(f), str(root), hit["id"]))
+                hit["path"] = str(f)
+                relinked += 1
+            continue
+        todo.append((f, size, fp))
+
+    infos = []
+    for i, (f, size, fp) in enumerate(todo):
+        progress(i, len(todo), f"Reading {f.name} ({i + 1} of {len(todo)})")
+        infos.append((f, size, fp, media.inspect(f)))
+    infos.sort(key=lambda x: to_dt(x[3]["recorded_at"]))
+
+    new_ids: list[int] = []
+    for f, size, fp, info in infos:
+        with db.session() as con:
+            if con.execute("SELECT 1 FROM clips WHERE hash=?", (fp,)).fetchone():
+                skipped += 1  # the same file sits in two folders on the drive
+                continue
+            shoot_id = _assign_shoot(con, info["recorded_at"], info.get("lat"), info.get("lon"), cfg["shoot_gap_hours"])
+            new_ids.append(_insert_clip(con, shoot_id, fp, f.name, size, f, None, info, True, root).lastrowid)
+    with db.session() as con:
+        con.execute("DELETE FROM shoots WHERE id NOT IN (SELECT DISTINCT shoot_id FROM clips WHERE shoot_id IS NOT NULL)")
+    progress(len(infos), len(infos), f"Indexed {len(new_ids)} files in place")
+    return {"indexed": len(new_ids), "skipped": skipped, "relinked": relinked,
+            "bytes": sum(x[1] for x in infos), "clip_ids": new_ids}

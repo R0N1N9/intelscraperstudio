@@ -28,6 +28,20 @@ any camera that records MP4/MOV.
 - Never changes, renames or deletes anything on the card.
 - Groups clips into shoots by time, so one evening of A7C and drone footage becomes one shoot.
 
+**Drives, indexed in place**
+- Plug in an SSD and it shows up on the Studio screen next to camera cards.
+- *Index & build stories* catalogs every photo and video where it sits. Nothing is copied, and nothing on the drive is created, changed, renamed or deleted: thumbnails, previews and the catalog live in the app folder on your PC.
+- Files are recognised by size plus their first and last 256 KB, so a large drive is indexed without reading every byte. If the drive comes back under a new letter, or you move files around on it, the catalog follows them.
+- Turn on *Build stories when a drive is plugged in* in Settings and the whole thing runs with no clicks while the app is open. It is off by default so a backup drive isn't crawled by surprise.
+
+**Stories.** One finished video per shoot, cut automatically:
+- A shoot is one stretch of time. Inside it, a break of 20 minutes or a move of about 500 m (from GPS) starts a new scene.
+- Rejected clips and weaker duplicate takes are left out. Each remaining clip gives its best moment; JPG/TIFF/HEIC photos are held for a few seconds with a slow push-in.
+- Scenes run in the order you shot them. A scene opens on its aerial shot when there is one, and the story ends on the strongest clip of the last scene.
+- Everything is conformed to 1080p30, log footage gets the same quick contrast boost as the previews, scenes dip through black, and a song from your music library sits underneath with cuts nudged onto its beats.
+- Stories are saved to the Stories folder on your PC. The app refuses to write them onto the drive the footage came from.
+- Change a keep or reject in Review clips and press *Build again* to recut.
+
 **Metadata.** Reads camera model, S-Log3 / D-Log M color profile, GPS, ISO, shutter, aperture,
 altitude and record time. Sources are the Sony XML and DJI SRT sidecar files the cameras write
 next to each clip.
@@ -89,8 +103,14 @@ python -m iss import "E:\"
 ```
 
 ```bash
+python -m iss index "F:\"
+```
+
+```bash
 python -m iss music "C:\Users\you\Music\Edit songs"
 ```
+
+`index` catalogs a drive in place, scores the clips and builds the stories; add `--no-stories` to stop after scoring.
 
 ## Run it on macOS / Linux
 
@@ -109,6 +129,8 @@ The first run creates `.venv` and installs `requirements.txt`. The app then serv
 |---|---|
 | Imported footage (+ sidecars) | Library folder → `YYYY/YYYY-MM-DD/<camera>/` |
 | Backup copy | Backup folder, same layout |
+| Footage indexed in place | Stays on its drive, exactly as it was |
+| Story videos | Stories folder (default `Videos/intelscraperstudio/Stories`) |
 | Catalog, thumbnails, preview files | `%USERPROFILE%\.intelscraperstudio\` (`~/.intelscraperstudio/` on macOS/Linux; override with `ISS_HOME`) |
 | Settings | `%USERPROFILE%\.intelscraperstudio\config.json` |
 

@@ -9,6 +9,7 @@ import shutil
 import string
 import subprocess
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,14 +18,41 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music
+from . import __version__, analyze, config, db, ingest, jobs, media, music, story
 
 WEB = Path(__file__).resolve().parents[2] / "web"
+
+def start_drive_job(root: Path, stories: bool = True) -> dict:
+    return jobs.submit("index", f"Indexing {root.name or root}", lambda p: story.drive_pipeline(root, p, stories))
+
+
+def drive_tick(seen: set[str]) -> list[dict]:
+    """One pass of the drive watcher: start the pipeline for drives that just appeared."""
+    now = {str(r) for r in ingest.external_drives()}
+    started = []
+    if config.load().get("auto_drive_stories"):
+        started = [start_drive_job(Path(r)) for r in sorted(now - seen)]
+    seen.clear()
+    seen.update(now)
+    return started
+
+
+def _watch_drives(stop: threading.Event) -> None:
+    seen = {str(r) for r in ingest.external_drives()}  # drives present at start-up are left alone
+    while not stop.wait(5):
+        try:
+            drive_tick(seen)
+        except Exception:
+            pass
+
 
 @asynccontextmanager
 async def _lifespan(_app):
     db.init()
+    stop = threading.Event()
+    threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
     yield
+    stop.set()
 
 
 app = FastAPI(title="intelscraperstudio", version=__version__, lifespan=_lifespan)
@@ -63,6 +91,7 @@ def status():
         counts = dict(con.execute("SELECT COUNT(*) AS clips, COALESCE(SUM(src_size),0) AS bytes FROM clips").fetchone())
         counts["shoots"] = con.execute("SELECT COUNT(*) FROM shoots").fetchone()[0]
         counts["tracks"] = con.execute("SELECT COUNT(*) FROM tracks WHERE status='analyzed'").fetchone()[0]
+        counts["stories"] = con.execute("SELECT COUNT(*) FROM stories").fetchone()[0]
     return {"version": __version__, "platform": sys.platform, "gpu": _gpu(), "disk": disk, "counts": counts,
             "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "config": cfg}
 
@@ -73,6 +102,11 @@ class Settings(BaseModel):
     verify_copies: bool | None = None
     make_proxies: bool | None = None
     shoot_gap_hours: float | None = None
+    stories_root: str | None = None
+    auto_drive_stories: bool | None = None
+    story_seconds: float | None = None
+    story_music: bool | None = None
+    scene_gap_minutes: float | None = None
 
 
 @app.put("/api/config")
@@ -136,6 +170,20 @@ def start_import(body: PathIn):
     return jobs.submit("import", f"Importing {src.name or src}", work)
 
 
+class IndexIn(BaseModel):
+    path: str
+    stories: bool = True
+
+
+@app.post("/api/index")
+def start_index(body: IndexIn):
+    """Catalog a drive or folder where it sits (nothing copied, nothing written to it)."""
+    src = Path(body.path)
+    if not src.is_dir():
+        raise HTTPException(400, f"Folder not found: {body.path}")
+    return start_drive_job(src, body.stories)
+
+
 @app.post("/api/music/import")
 def start_music(body: PathIn):
     src = Path(body.path)
@@ -184,6 +232,7 @@ def list_shoots():
             s["minutes"] = round(sum(c["duration"] or 0 for c in vids) / 60, 1)
             best = max((c for c in vids if c["thumb"]), key=lambda c: c["score"] or 0, default=None)
             s["cover"] = best["id"] if best else None
+            s["linked"] = con.execute("SELECT COUNT(*) FROM clips WHERE shoot_id=? AND linked=1", (s["id"],)).fetchone()[0]
     return shoots
 
 
@@ -221,6 +270,76 @@ def set_verdict(cid: int, body: VerdictIn):
     return {"ok": True}
 
 
+class StoryIn(BaseModel):
+    seconds: float | None = None
+    music: bool | None = None
+    track_id: int | None = None
+
+
+@app.post("/api/shoots/{sid}/story")
+def make_story(sid: int, body: StoryIn | None = None):
+    body = body or StoryIn()
+    with db.session() as con:
+        r = con.execute("SELECT name FROM shoots WHERE id=?", (sid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "No such shoot")
+    try:
+        plan = story.plan_story(sid, body.seconds, body.music, body.track_id)  # fail fast with a clear reason
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {r['name']}", lambda p: story.render_story(plan, p))
+
+
+@app.get("/api/shoots/{sid}/story-plan")
+def story_plan(sid: int):
+    try:
+        return story.plan_story(sid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/stories")
+def list_stories():
+    with db.session() as con:
+        out = db.rows(con.execute("SELECT * FROM stories ORDER BY id DESC"))
+    for s in out:
+        s["exists"] = Path(s["path"]).exists()
+        plan = s.pop("plan") or {}
+        s["track"] = (plan.get("track") or {}).get("title")
+        s["scenes"] = [{"label": sc["label"], "start": sc.get("start", 0), "clips": len(sc["segments"]),
+                        "cover": sc["segments"][0]["clip_id"] if sc["segments"] else None}
+                       for sc in plan.get("scenes", [])]
+        s["clips"] = sum(sc["clips"] for sc in s["scenes"])
+    return out
+
+
+def _story_file(story_id: int) -> Path:
+    with db.session() as con:
+        r = con.execute("SELECT path FROM stories WHERE id=?", (story_id,)).fetchone()
+    if not r or not Path(r[0]).exists():
+        raise HTTPException(404, "Story file not found")
+    return Path(r[0])
+
+
+@app.get("/api/stories/{story_id}/video")
+def story_video(story_id: int):
+    return FileResponse(_story_file(story_id), media_type="video/mp4")
+
+
+@app.post("/api/stories/{story_id}/reveal")
+def reveal_story(story_id: int):
+    _reveal(_story_file(story_id))
+    return {"ok": True}
+
+
+@app.delete("/api/stories/{story_id}")
+def forget_story(story_id: int):
+    """Remove a story from the list. The video file stays in the Stories folder."""
+    with db.session() as con:
+        con.execute("DELETE FROM stories WHERE id=?", (story_id,))
+    return {"ok": True}
+
+
 def _clip_file(cid: int, field: str) -> Path:
     with db.session() as con:
         r = con.execute(f"SELECT {field} FROM clips WHERE id=?", (cid,)).fetchone()
@@ -245,14 +364,17 @@ def video(cid: int):
 @app.post("/api/clips/{cid}/reveal")
 def reveal(cid: int):
     """Show the original file in Explorer / Finder."""
-    p = _clip_file(cid, "path")
+    _reveal(_clip_file(cid, "path"))
+    return {"ok": True}
+
+
+def _reveal(p: Path) -> None:
     if sys.platform.startswith("win"):
         subprocess.Popen(["explorer", "/select,", str(p)])
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(p)])
     else:
         subprocess.Popen(["xdg-open", str(p.parent)])
-    return {"ok": True}
 
 
 # ---------------------------------------------------------------- music

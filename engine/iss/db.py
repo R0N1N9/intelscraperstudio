@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS clips (
     thumb TEXT,
     proxy TEXT,
     dhash TEXT,
-    similar_to INTEGER
+    similar_to INTEGER,
+    linked INTEGER DEFAULT 0, -- 1 = indexed where it sits (external drive); the file was never copied
+    source_root TEXT          -- the drive or folder a linked file was indexed from
 );
 CREATE INDEX IF NOT EXISTS clips_shoot ON clips(shoot_id);
 CREATE INDEX IF NOT EXISTS clips_src ON clips(src_name, src_size);
@@ -72,9 +74,22 @@ CREATE TABLE IF NOT EXISTS tracks (
     status TEXT DEFAULT 'new',  -- new | analyzed | error
     error TEXT
 );
+CREATE TABLE IF NOT EXISTS stories (
+    id INTEGER PRIMARY KEY,
+    shoot_id INTEGER REFERENCES shoots(id),
+    title TEXT,
+    path TEXT,
+    duration REAL,
+    track_id INTEGER,
+    plan TEXT,                -- JSON: the scenes and segments that were cut together
+    created_at TEXT DEFAULT (datetime('now'))
+);
 """
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features"}
+# Columns added after the first release; older catalogs get them on start-up.
+MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT"}}
+
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan"}
 
 
 def db_path():
@@ -102,6 +117,11 @@ def session():
 def init() -> None:
     with session() as con:
         con.executescript(SCHEMA)
+        for table, cols in MIGRATIONS.items():
+            have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+            for name, decl in cols.items():
+                if name not in have:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 def row(r: sqlite3.Row | None) -> dict | None:

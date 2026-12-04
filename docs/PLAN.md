@@ -48,6 +48,19 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - [x] Settings: library and backup folders, verify copies, previews, shoot gap
 - [x] Test suite on synthetic cards and songs
 
+### 1b. Drives and stories: done
+
+- [x] External drives detected; indexed in place with no copying and no writes to the drive
+- [x] Fast fingerprints (size + head + tail), re-linking when a drive letter or folder changes
+- [x] Scenes inside a shoot from breaks in time and GPS distance
+- [x] Story per shoot: best moments of kept clips, aerial opener, strongest clip last, photos with a push-in
+- [x] 1080p30 render with scene fades, optional song with cuts on beats, camera sound underneath
+- [x] Optional automatic run when a drive is plugged in
+- [x] Stories screen, `index` command, tests on a synthetic drive
+
+Stories are a first, rule-based cut. Step 2 replaces the quick log contrast boost with real LUTs and
+adds the fuller cut-to-music engine, looks and vertical output on top of the same plan format.
+
 ### 2. Cutting room: next
 
 - [ ] Log to Rec.709 conversion: Sony S-Log3/S-Gamut3.Cine LUT, DJI D-Log M LUT
@@ -78,4 +91,9 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - **Scoring thresholds** are tuned on synthetic test clips. They will need a pass on real A7C and Mavic 3 footage.
 - **Vibe estimates** are rule-based. Correcting a song's vibe in the Music library is the intended workflow.
 - **Tempo:** a very slow song (about 62 BPM or less) can still read at double speed. Use the ½× button.
+- **Stories:** scenes need GPS to notice a change of place; without it only the time gap is used. Photos are dated
+  by file time, raw photos (ARW/DNG) are skipped, and vertical clips are letterboxed rather than reframed.
+- **Big drives:** indexing is quick, but scoring decodes every clip once, so a full archive drive takes a while
+  the first time. It resumes where it stopped. Turn off preview files in Settings to save time and disk.
+- **Plug-in automation** only runs while the app is open, and on Windows an internal second disk also appears as a drive.
 - **Timestamps:** DJI clips store local clock time without a timezone, so the PC's timezone is used to place them on the timeline.

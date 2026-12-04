@@ -9,10 +9,12 @@ const ICON = {
   drone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="5" cy="5" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M7 7l2 2M17 7l-2 2M7 17l2-2M17 17l-2-2"/></svg>',
   folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
+  drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 14h4M16.5 14h.01"/></svg>',
+  film: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z"/></svg>',
 };
 
-const state = { status: null, shoots: [], tracks: [], jobs: [], sources: [], shootId: null, clips: [], sel: 0, filter: 'all', vibe: 'all', playing: null };
+const state = { status: null, shoots: [], tracks: [], stories: [], jobs: [], sources: [], shootId: null, clips: [], sel: 0, filter: 'all', vibe: 'all', playing: null };
 
 // ------------------------------------------------------------ helpers
 async function api(path, opts = {}) {
@@ -33,7 +35,7 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'review', 'music', 'settings'];
+const VIEWS = ['studio', 'review', 'stories', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   if (v === 'soon') return;
@@ -91,6 +93,14 @@ async function startImport(path) {
   try { await api('/import', { method: 'POST', body: { path } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
+async function startIndex(path) {
+  try { await api('/index', { method: 'POST', body: { path } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  catch (e) { toast(e.message); }
+}
+async function startStory(shootId) {
+  try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: {} }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
+  catch (e) { toast(e.message); }
+}
 async function startMusic(path) {
   try { await api('/music/import', { method: 'POST', body: { path } }); toast('Listening to your music: tempo, sections and mood'); pollJobs(true); }
   catch (e) { toast(e.message); }
@@ -103,7 +113,13 @@ render.studio = () => {
   const s = state.status;
   const analyzed = state.tracks.filter((t) => t.status === 'analyzed');
   const folders = s?.config?.music_folders || [];
-  const sources = state.sources.map((src) => `
+  const auto = s?.config?.auto_drive_stories;
+  const sources = state.sources.map((src) => src.kind === 'drive' ? `
+    <div class="card-detect">
+      <div class="ico">${ICON.drive}</div>
+      <div class="txt"><b>External drive · ${esc(src.label)}</b><small>${src.indexed ? `${src.indexed} files indexed · ${fmtBytes(src.indexed_bytes)}` : 'Not indexed yet'} · read in place, nothing is copied or changed · <span class="mono">${esc(src.path)}</span></small></div>
+      <button class="btn ${src.indexed ? '' : 'primary'}" data-index="${esc(src.path)}">${src.indexed ? 'Check for new files' : 'Index &amp; build stories'}</button>
+    </div>` : `
     <div class="card-detect">
       <div class="ico">${camIcon(src.camera)}</div>
       <div class="txt"><b>${esc(src.camera)} · ${esc(src.label)}</b><small>${src.new_files ? `${src.new_files} new files · ${fmtBytes(src.new_bytes)}` : 'Everything on this card is already imported'} · <span class="mono">${esc(src.path)}</span></small></div>
@@ -116,9 +132,10 @@ render.studio = () => {
       <span class="muted" style="font-size:13px">Import footage and music. Nothing is posted anywhere without your approval.</span></div>
     <div class="studio-top">
       <div class="panel pad stack">
-        <div class="head"><h2>Import</h2><span class="chip good"><span class="dot" style="margin-right:0"></span>Watching for cards</span></div>
+        <div class="head"><h2>Import</h2><span class="chip good"><span class="dot" style="margin-right:0"></span>Watching for cards and drives</span></div>
         ${sources}
-        <div><button class="btn" data-pick-footage>${ICON.folder}Import a folder of clips…</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-pick-footage>${ICON.folder}Import a folder of clips…</button><button class="btn" data-pick-index>${ICON.drive}Index a drive in place…</button></div>
+        <span class="dim" style="font-size:12.5px">${auto ? 'Drives you plug in are indexed and turned into stories automatically.' : 'Want this to happen the moment a drive is plugged in? Turn it on in <a href="#settings">Settings</a>.'}</span>
         <div class="sep"></div>
         <div class="card-detect">
           <div class="ico">${ICON.music}</div>
@@ -134,6 +151,8 @@ render.studio = () => {
       ${state.shoots.length ? `<div class="shoots">${state.shoots.map(shootCard).join('')}</div>` : `<div class="empty"><b>No shoots yet</b><span>Import a card or a folder of clips. intelscraperstudio copies and backs them up, then scores every clip.</span></div>`}
     </div>`;
   $$('[data-import]', v).forEach((b) => (b.onclick = () => startImport(b.dataset.import)));
+  $$('[data-index]', v).forEach((b) => (b.onclick = () => startIndex(b.dataset.index)));
+  $('[data-pick-index]', v).onclick = async () => { const p = await pickFolder('Index a drive in place', 'Choose a drive or folder. Files stay where they are; nothing on it is changed.'); if (p) startIndex(p); };
   $('[data-pick-footage]', v).onclick = async () => { const p = await pickFolder('Import a folder of clips', 'Choose a card, or any folder. Subfolders are included.'); if (p) startImport(p); };
   $('[data-pick-music]', v).onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
   $$('[data-shoot]', v).forEach((b) => (b.onclick = () => (location.hash = 'review/' + b.dataset.shoot)));
@@ -142,7 +161,7 @@ render.studio = () => {
 
 function shootCard(s) {
   return `<button class="panel shoot" data-shoot="${s.id}">
-    <div class="frame">${s.cover ? `<img src="/api/clips/${s.cover}/thumb" alt="" loading="lazy">` : '<div class="ph">Analyzing…</div>'}<span class="badge b-br">${plural(s.clips, 'clip')}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}</span></div>
+    <div class="frame">${s.cover ? `<img src="/api/clips/${s.cover}/thumb" alt="" loading="lazy">` : '<div class="ph">Analyzing…</div>'}${s.linked ? '<span class="badge b-tl">On drive</span>' : ''}<span class="badge b-br">${plural(s.clips, 'clip')}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}</span></div>
     <div class="body">
       <b>${esc(s.name)}</b>
       <div class="dim" style="font-size:12px">${fmtDate(s.started_at)} · ${esc(s.cameras.join(' · '))} · ${s.minutes} min</div>
@@ -164,6 +183,8 @@ function drawJobs() {
 function summary(j) {
   const r = j.result || {};
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
+  if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
+  if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
   return j.message;
 }
@@ -300,6 +321,45 @@ addEventListener('keydown', (e) => {
   else if (e.code === 'Space' && e.target.tagName !== 'VIDEO') { e.preventDefault(); const c = visible()[state.sel]; if (c) playBest(c); }
 });
 
+// ------------------------------------------------------------ stories
+render.stories = () => {
+  const v = $('#v-stories');
+  const made = state.stories;
+  const busy = new Set(state.jobs.filter((j) => j.kind === 'story' && (j.status === 'running' || j.status === 'queued')).map((j) => j.title));
+  const shootName = (id) => state.shoots.find((s) => s.id === id)?.name;
+  const cards = made.map((s) => `
+    <div class="panel story">
+      <div class="frame">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
+      <div class="body">
+        <div class="row-sw"><b>${esc(s.title)}</b><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></div>
+        <div class="dim" style="font-size:12px">${plural(s.clips, 'clip')} · ${plural(s.scenes.length, 'scene')}${s.track ? ` · ♪ ${esc(s.track)}` : ''}</div>
+        <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-reveal="${s.id}">Show file</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+      </div>
+    </div>`).join('');
+  const rows = state.shoots.map((s) => {
+    const n = made.filter((x) => x.shoot_id === s.id).length;
+    const usable = s.keep + s.review + s.photos;
+    const working = busy.has(`Story · ${s.name}`);
+    return `<div class="card-detect">
+      <div class="ico">${ICON.film}</div>
+      <div class="txt"><b>${esc(s.name)}</b><small>${fmtDate(s.started_at)} · ${plural(s.keep, 'keeper')}${s.review ? ` · ${plural(s.review, 'close call')}` : ''}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}${s.pending ? ` · ${s.pending} still analyzing` : ''}${n ? ` · ${plural(n, 'story', 'stories')} made` : ''}</small></div>
+      <a class="btn ghost sm" href="#review/${s.id}">Review clips</a>
+      <button class="btn ${n ? '' : 'primary'}" data-story="${s.id}" ${usable && !s.pending && !working ? '' : 'disabled'}>${working ? 'Cutting…' : n ? 'Build again' : 'Build story'}</button>
+    </div>`;
+  }).join('');
+  v.innerHTML = `
+    <div class="head"><div class="t"><span class="eyebrow">${plural(made.length, 'story', 'stories')}</span><h1>Stories</h1></div>
+      <span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></div>
+    <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, each clip gives its best moment, and a scene opens on its aerial shot when there is one. Change a keep or reject in Review clips, then build again.</span></div>
+    ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then build a story from a shoot below.</span></div>`}
+    ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build from a shoot</h2></div>${rows}</div>` : ''}`;
+  $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story); }));
+  $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
+  $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
+  $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in your Stories folder.'); }));
+};
+
 // ------------------------------------------------------------ music
 const audio = new Audio();
 let playingTrack = null;
@@ -376,6 +436,15 @@ render.settings = () => {
       ${sw('swVerify', c.verify_copies, 'Verify every copy', 'Re-reads each copied file and compares it with the card. Slower, but you can trust the backup.')}
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available.')}
       <div class="field"><label for="gap">Start a new shoot after a break of (hours)</label><input class="input" id="gap" type="number" min="1" max="72" step="1" value="${c.shoot_gap_hours ?? 6}" style="max-width:120px"></div>
+      <div class="sep"></div>
+      <h2>Drives and stories</h2>
+      ${sw('swAuto', c.auto_drive_stories, 'Build stories when a drive is plugged in', 'While this app is running, a newly connected drive is indexed where it sits, every clip is scored and a story is cut for each shoot. The drive is only read: nothing on it is copied, moved, renamed or deleted.')}
+      <div class="field"><label for="storyRoot">Stories folder: where finished videos are saved (on this PC, never on the footage drive)</label><div class="row-in"><input class="input mono" id="storyRoot" value="${esc(c.stories_root)}"><button class="btn" data-browse="storyRoot">Browse…</button></div></div>
+      ${sw('swMusic', c.story_music, 'Add music to stories', 'Uses a song from your music library, cuts on its beats and keeps the camera sound quietly underneath.')}
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <div class="field"><label for="storySec">Story length (seconds)</label><input class="input" id="storySec" type="number" min="10" max="900" step="5" value="${c.story_seconds ?? 90}" style="max-width:120px"></div>
+        <div class="field"><label for="sceneGap">New scene after a break of (minutes)</label><input class="input" id="sceneGap" type="number" min="1" max="240" step="1" value="${c.scene_gap_minutes ?? 20}" style="max-width:120px"></div>
+      </div>
       <div><button class="btn primary" id="saveSettings">Save settings</button></div>
     </div>
     <div class="panel pad stack" style="max-width:760px"><h2>System</h2>
@@ -387,7 +456,7 @@ render.settings = () => {
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };
@@ -411,6 +480,10 @@ async function refreshShoots() {
   $('#navReview').hidden = !pending; $('#navReview').textContent = pending;
 }
 async function refreshTracks() { state.tracks = await api('/music'); }
+async function refreshStories() {
+  state.stories = await api('/stories');
+  $('#navStories').hidden = !state.stories.length; $('#navStories').textContent = state.stories.length;
+}
 
 let lastRunning = new Set();
 let jobTimer = 0;
@@ -421,7 +494,7 @@ async function pollJobs(soon = false) {
     const running = new Set(state.jobs.filter((j) => j.status === 'running' || j.status === 'queued').map((j) => j.id));
     const finished = [...lastRunning].filter((id) => !running.has(id));
     if (finished.length) {
-      await Promise.all([refreshShoots(), refreshTracks(), refreshStatus()]);
+      await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
       finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
       if (current() !== 'review') render[current()](); else render.review();
     } else if (running.size && current() === 'studio') {
@@ -438,7 +511,7 @@ async function pollSources() {
     const before = JSON.stringify(state.sources);
     state.sources = await api('/sources');
     if (JSON.stringify(state.sources) !== before && current() === 'studio') {
-      if (state.sources.length > JSON.parse(before || '[]').length) toast(`Card detected: ${state.sources.at(-1).camera}`);
+      if (state.sources.length > JSON.parse(before || '[]').length) { const n = state.sources.at(-1); toast(n.kind === 'drive' ? `Drive connected: ${n.label}` : `Card detected: ${n.camera}`); }
       render.studio();
     }
   } catch { /* engine restarting */ }
@@ -476,7 +549,7 @@ function drawTopo() {
 (async function boot() {
   drawTopo();
   let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(drawTopo, 300); });
-  await Promise.all([refreshStatus(), refreshShoots().catch(() => {}), refreshTracks().catch(() => {})]);
+  await Promise.all([refreshStatus(), refreshShoots().catch(() => {}), refreshTracks().catch(() => {}), refreshStories().catch(() => {})]);
   route();
   pollJobs(); pollSources();
   setInterval(refreshStatus, 5000);

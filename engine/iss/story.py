@@ -1,0 +1,382 @@
+"""Stories: cut the best moments of a shoot into one video that reads start to finish.
+
+How a story is put together:
+  * A shoot (one stretch of time) is split into scenes: a long break or a change of place
+    starts a new one.
+  * Rejected clips and weaker duplicate takes are left out. Each remaining clip contributes
+    its best moment; photos are held for a few seconds with a slow push-in.
+  * Scenes run in the order they happened. A scene opens on its aerial shot when it has one,
+    and the story closes on the strongest clip of the last scene.
+  * Every piece is conformed to the same frame size, frame rate and look, scenes dip through
+    black, and a song from the music library can sit underneath with cuts on its beats.
+
+Source files are only read. The finished video goes to the Stories folder on this PC.
+"""
+from __future__ import annotations
+
+import math
+import os
+import shutil
+import sys
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from typing import Callable
+
+from . import analyze, config, db, ingest, media
+
+W, H, FPS = 1920, 1080, 30
+MIN_SEG, BASE_SEG, MAX_SEG = 2.0, 4.0, 6.0
+PHOTO_SEG, PHOTO_MAX = 2.5, 4.0
+SCENE_FADE = 0.35
+SCENE_MOVE_M = 500
+# Photo formats FFmpeg can read directly. Raw files (ARW, DNG) are left out of stories for now.
+PHOTO_OK = {".jpg", ".jpeg", ".tif", ".tiff", ".heic", ".hif"}
+
+Progress = Callable[[int, int, str], None]
+
+
+def _noop(done: int, total: int, msg: str) -> None:
+    pass
+
+
+# ---------------------------------------------------------------- scenes
+
+def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 6371000 * 2 * math.asin(math.sqrt(a))
+
+
+def split_scenes(clips: list[dict], gap_minutes: float = 20, move_m: float = SCENE_MOVE_M) -> list[list[dict]]:
+    """Group clips (already in time order) into scenes by breaks in time and changes of place."""
+    scenes: list[list[dict]] = []
+    prev = None
+    for c in clips:
+        new = prev is None
+        if prev is not None:
+            gap = ingest.to_dt(c["recorded_at"]) - ingest.to_dt(prev["recorded_at"])
+            gap -= timedelta(seconds=prev.get("duration") or 0)
+            if gap > timedelta(minutes=gap_minutes):
+                new = True
+            elif None not in (c.get("lat"), c.get("lon"), prev.get("lat"), prev.get("lon")):
+                new = distance_m(prev["lat"], prev["lon"], c["lat"], c["lon"]) > move_m
+        if new:
+            scenes.append([])
+        scenes[-1].append(c)
+        prev = c
+    return scenes
+
+
+def _final(c: dict) -> str | None:
+    return c.get("user_verdict") or c.get("verdict")
+
+
+def _aerial(c: dict) -> bool:
+    try:
+        high = float((c.get("meta") or {}).get("altitude_m") or 0) > 10
+    except (TypeError, ValueError):
+        high = False
+    return c["kind"] == "video" and ("dji" in (c.get("camera") or "").lower() or high)
+
+
+def _usable(c: dict) -> bool:
+    if not c.get("path") or not Path(c["path"]).exists():
+        return False
+    if c["kind"] == "photo":
+        return Path(c["path"]).suffix.lower() in PHOTO_OK and c.get("user_verdict") != "reject"
+    if c.get("status") != "analyzed" or not c.get("best_end"):
+        return False
+    if c.get("user_verdict") == "keep":
+        return True
+    return _final(c) != "reject" and c.get("similar_to") is None
+
+
+def _scene_label(scene: list[dict]) -> str:
+    t = ingest.to_dt(scene[0]["recorded_at"]).astimezone()
+    label = t.strftime("%I:%M %p").lstrip("0")
+    gps = next((c for c in scene if c.get("lat") is not None and c.get("lon") is not None), None)
+    if gps:
+        label += f" · {abs(gps['lat']):.3f}°{'N' if gps['lat'] >= 0 else 'S'} {abs(gps['lon']):.3f}°{'E' if gps['lon'] >= 0 else 'W'}"
+    return label
+
+
+# ---------------------------------------------------------------- planning
+
+def pick_track(duration: float, track_id: int | None = None) -> dict | None:
+    with db.session() as con:
+        if track_id:
+            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats FROM tracks WHERE id=?",
+                                      (track_id,)).fetchone())
+        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats FROM tracks WHERE status='analyzed'"))
+    ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
+    if not ts:
+        return None
+    long_enough = [t for t in ts if t["duration"] >= duration]
+    return min(long_enough, key=lambda t: t["duration"]) if long_enough else max(ts, key=lambda t: t["duration"])
+
+
+def _segment(c: dict) -> dict:
+    if c["kind"] == "photo":
+        return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
+                "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False}
+    a, b = float(c["best_start"] or 0), float(c["best_end"])
+    return {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
+            "win": [a, b], "length": min(BASE_SEG, b - a), "log": media.is_log(c["color_profile"]),
+            "aerial": _aerial(c)}
+
+
+def _thin_photos(clips: list[dict]) -> list[dict]:
+    """Drop burst frames, and keep photos from outnumbering video clips."""
+    out, last = [], None
+    for c in clips:
+        if c["kind"] == "photo":
+            t = ingest.to_dt(c["recorded_at"])
+            if last is not None and (t - last).total_seconds() < 2:
+                continue
+            last = t
+        out.append(c)
+    videos = sum(1 for c in out if c["kind"] == "video")
+    photos = [c for c in out if c["kind"] == "photo"]
+    if videos and len(photos) > videos:
+        keep = {id(photos[round(i * (len(photos) - 1) / max(videos - 1, 1))]) for i in range(videos)}
+        out = [c for c in out if c["kind"] == "video" or id(c) in keep]
+    return out
+
+
+def plan_story(shoot_id: int, target: float | None = None, music: bool | None = None,
+               track_id: int | None = None) -> dict:
+    """Decide what goes into a shoot's story and in which order. Reads the catalog only."""
+    cfg = config.load()
+    target = float(target or cfg["story_seconds"])
+    with db.session() as con:
+        shoot = db.row(con.execute("SELECT * FROM shoots WHERE id=?", (shoot_id,)).fetchone())
+        clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? ORDER BY recorded_at, id", (shoot_id,)))
+    if not shoot:
+        raise ValueError("No such shoot")
+    usable = _thin_photos([c for c in clips if _usable(c)])
+    if not usable:
+        waiting = sum(1 for c in clips if c["status"] in ("imported", "analyzing"))
+        missing = sum(1 for c in clips if not Path(c["path"]).exists())
+        if missing == len(clips):
+            raise ValueError("The drive with this shoot's footage is not connected.")
+        raise ValueError("Clips in this shoot are still being analyzed." if waiting else
+                         "Every clip in this shoot was rejected. Keep a few in Review clips first.")
+
+    scenes = []
+    for group in split_scenes(usable, cfg["scene_gap_minutes"]):
+        segs = [_segment(c) for c in group]
+        aerials = [s for s in segs if s["aerial"]]
+        if aerials and len(segs) > 1:  # open the scene on its establishing shot
+            lead = max(aerials, key=lambda s: s["score"])
+            segs.remove(lead)
+            segs.insert(0, lead)
+        scenes.append({"label": _scene_label(group), "segments": segs})
+    last = scenes[-1]["segments"]
+    videos = [s for s in last[1:] if s["kind"] == "video"]
+    if videos:  # end on the strongest clip and let it breathe
+        closer = max(videos, key=lambda s: s["score"])
+        last.remove(closer)
+        last.append(closer)
+        closer["length"] = min(MAX_SEG, closer["win"][1] - closer["win"][0])
+
+    def flat() -> list[dict]:
+        return [s for sc in scenes for s in sc["segments"]]
+
+    total = sum(s["length"] for s in flat())
+    if total > target:  # shorter holds first, then drop the weakest clips (never a whole scene)
+        k = target / total
+        for s in flat():
+            s["length"] = max(min(MIN_SEG, s["length"]), s["length"] * k)
+        while sum(s["length"] for s in flat()) > target * 1.1:  # a little over beats losing a clip
+            spare = [(s, sc) for sc in scenes if len(sc["segments"]) > 1 for s in sc["segments"][1:]
+                     if s is not last[-1]]
+            if not spare:
+                break
+            s, sc = min(spare, key=lambda x: x[0]["score"])
+            sc["segments"].remove(s)
+
+    total = sum(s["length"] for s in flat())
+    track = None
+    if cfg["story_music"] if music is None else music:
+        track = pick_track(total, track_id)
+    if track and track.get("beats"):  # nudge each cut onto the nearest beat when the clip allows it
+        beats, t = track["beats"], 0.0
+        for s in flat()[:-1]:
+            beat = min(beats, key=lambda b: abs(b - (t + s["length"])))
+            fit = beat - t
+            if MIN_SEG <= fit <= s["win"][1] - s["win"][0]:
+                s["length"] = fit
+            t += s["length"]
+
+    t = 0.0
+    for sc in scenes:
+        sc["start"] = round(t, 2)
+        for s in sc["segments"]:
+            a, b = s.pop("win")
+            s["length"] = round(s["length"], 3)
+            s["start"] = 0.0 if s["kind"] == "photo" else round(max(a, min(b - s["length"], (a + b - s["length"]) / 2)), 3)
+            t += s["length"]
+    return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
+            "duration": round(t, 2), "scenes": scenes,
+            "track": {"id": track["id"], "title": track["title"], "path": track["path"]} if track else None}
+
+
+# ---------------------------------------------------------------- rendering
+
+def _encoder() -> list[str]:
+    if "h264_nvenc" in analyze.h264_encoder():
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"]
+    return ["-c:v", "libx264", "-preset", "fast", "-crf", "19"]
+
+
+def _has_audio(path: str) -> bool:
+    try:
+        return any(s.get("codec_type") == "audio" for s in media.ffprobe(Path(path)).get("streams", []))
+    except Exception:
+        return False
+
+
+def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float) -> None:
+    n = seg["length"]
+    fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    silence = ["-f", "lavfi", "-t", f"{n:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+    if seg["kind"] == "photo":
+        frames = max(1, round(n * FPS))
+        inputs = ["-loop", "1", "-framerate", str(FPS), "-t", f"{n:.3f}", "-i", seg["path"], *silence]
+        vf = [fit, f"scale={W * 2}:{H * 2}",
+              f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}"]
+        audio = "1:a:0"
+    else:
+        hw = ["-hwaccel", "auto"] if sys.platform.startswith("win") else []
+        inputs = [*hw, "-ss", f"{seg['start']:.3f}", "-t", f"{n:.3f}", "-i", seg["path"]]
+        vf = [fit, f"fps={FPS}"]
+        if seg["log"]:
+            vf.append(analyze.LOG_PREVIEW)  # same quick normalise the previews use, until real LUTs land
+        audio = "0:a:0"
+        if not _has_audio(seg["path"]):
+            inputs += silence
+            audio = "1:a:0"
+    if fade_in:
+        vf.append(f"fade=t=in:st=0:d={fade_in}")
+    if fade_out:
+        vf.append(f"fade=t=out:st={max(0.0, n - fade_out):.3f}:d={fade_out}")
+    vf.append("format=yuv420p")
+    af = (f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,"
+          f"afade=t=out:st={max(0.0, n - 0.08):.3f}:d=0.08,apad")
+    media.run([media.tool("ffmpeg"), "-v", "error", "-y", *inputs, "-map", "0:v:0", "-map", audio,
+               "-vf", ",".join(vf), "-af", af, "-t", f"{n:.3f}", *_encoder(), "-video_track_timescale", "30000",
+               "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(out)], timeout=max(300, n * 120))
+
+
+def _safe_name(s: str) -> str:
+    return " ".join("".join(ch if ch.isalnum() or ch in " -_.," else " " for ch in s).split())[:80] or "Story"
+
+
+def _output_path(plan: dict, sources: set[str]) -> Path:
+    root = Path(config.load()["stories_root"])
+    for src in sources:
+        if root.resolve().is_relative_to(Path(src).resolve()):
+            raise ValueError("The Stories folder is on the drive the footage came from. "
+                             "Choose a folder on this PC in Settings so the drive stays untouched.")
+    root.mkdir(parents=True, exist_ok=True)
+    day = ingest.to_dt(plan["started_at"]).astimezone()
+    return ingest._free_name(root / f"{day:%Y-%m-%d} {_safe_name(plan['title'])}.mp4")
+
+
+def render_story(plan: dict, progress: Progress = _noop) -> dict:
+    """Cut the plan into one MP4 in the Stories folder. Returns the saved story row."""
+    with db.session() as con:
+        sources = {r[0] for r in con.execute(
+            "SELECT DISTINCT source_root FROM clips WHERE shoot_id=? AND source_root IS NOT NULL", (plan["shoot_id"],))}
+    out = _output_path(plan, sources)
+    work = config.cache_dir("render") / uuid.uuid4().hex[:10]
+    work.mkdir(parents=True)
+    try:
+        segs = [(si, s) for si, sc in enumerate(plan["scenes"]) for s in sc["segments"]]
+        parts: list[Path] = []
+        skipped: list[str] = []
+        for i, (si, s) in enumerate(segs):
+            progress(i, len(segs) + 1, f"Cutting {s['name']} ({i + 1} of {len(segs)})")
+            first_of_scene = i == 0 or segs[i - 1][0] != si
+            last_of_scene = i == len(segs) - 1 or segs[i + 1][0] != si
+            fade_in = 0.6 if i == 0 else SCENE_FADE if first_of_scene else 0
+            fade_out = 0.9 if i == len(segs) - 1 else SCENE_FADE if last_of_scene else 0
+            part = work / f"{i:04d}.mkv"
+            try:
+                _render_segment(s, part, min(fade_in, s["length"] / 2), min(fade_out, s["length"] / 2))
+                parts.append(part)
+            except Exception as e:  # one unreadable file should not sink the whole story
+                s["skipped"] = str(e)[:200]
+                skipped.append(s["name"])
+        if not parts:
+            raise RuntimeError("None of the clips could be read. Is the drive still connected?")
+        total = sum(s["length"] for _, s in segs if "skipped" not in s)
+        listing = work / "parts.txt"
+        listing.write_text("".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in parts), encoding="utf-8")
+        progress(len(segs), len(segs) + 1, "Joining the story")
+        tmp = out.with_suffix(".part.mp4")
+        cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
+        track = plan.get("track")
+        if track:
+            fade = min(2.5, total / 3)
+            cmd += ["-i", track["path"], "-filter_complex",
+                    f"[0:a]volume=0.3[cam];[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{total:.3f},"
+                    f"afade=t=in:d=0.3,afade=t=out:st={total - fade:.3f}:d={fade:.3f},volume=0.85[song];"
+                    f"[cam][song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "0:v:0", "-map", "[a]"]
+        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(tmp)]
+        media.run(cmd, timeout=max(600, total * 20))
+        os.replace(tmp, out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    plan["duration"] = round(total, 2)
+    with db.session() as con:
+        sid = con.execute("INSERT INTO stories(shoot_id, title, path, duration, track_id, plan) VALUES (?,?,?,?,?,?)",
+                          (plan["shoot_id"], plan["title"], str(out), plan["duration"],
+                           track["id"] if track else None, db.dumps(plan))).lastrowid
+    progress(len(segs) + 1, len(segs) + 1, f"Story saved: {out.name}")
+    return {"id": sid, "shoot_id": plan["shoot_id"], "title": plan["title"], "path": str(out),
+            "duration": plan["duration"], "clips": len(parts), "scenes": len(plan["scenes"]), "skipped": skipped}
+
+
+def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:
+    return render_story(plan_story(shoot_id, **options), progress)
+
+
+# ---------------------------------------------------------------- plug in and go
+
+def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool = True) -> dict:
+    """Index a drive in place, score what's new, and cut a story for every shoot that changed."""
+    root = Path(source)
+    res = ingest.index_source(root, progress)
+    with db.session() as con:  # includes clips left unscored by an interrupted earlier run
+        pending = [r[0] for r in con.execute(
+            "SELECT id FROM clips WHERE linked=1 AND source_root=? AND kind='video' AND status IN ('imported','analyzing')",
+            (str(root),))]
+    res["analysis"] = analyze.analyze_many(pending, progress)
+    res["stories"], res["story_notes"] = [], []
+    if not stories:
+        return res
+    with db.session() as con:
+        touched = set()
+        if res["clip_ids"]:
+            marks = ",".join("?" * len(res["clip_ids"]))
+            touched = {r[0] for r in con.execute(f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({marks})", res["clip_ids"])}
+        touched |= {r[0] for r in con.execute(
+            "SELECT DISTINCT shoot_id FROM clips WHERE linked=1 AND source_root=? "
+            "AND shoot_id NOT IN (SELECT shoot_id FROM stories)", (str(root),))}
+        order = [r[0] for r in con.execute("SELECT id FROM shoots ORDER BY started_at")]
+    todo = [s for s in order if s in touched]
+    for i, sid in enumerate(todo):
+        def sub(done: int, total: int, msg: str, i=i) -> None:
+            progress(done, total, f"Story {i + 1} of {len(todo)} · {msg}")
+        try:
+            plan = plan_story(sid)
+            if sum(len(sc["segments"]) for sc in plan["scenes"]) < 2:
+                res["story_notes"].append(f"{plan['title']}: only one usable clip, no story made")
+                continue
+            res["stories"].append(render_story(plan, sub))
+        except ValueError as e:
+            res["story_notes"].append(str(e))
+    progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
+    return res

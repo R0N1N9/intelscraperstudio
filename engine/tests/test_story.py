@@ -1,0 +1,176 @@
+import json
+import subprocess
+import time
+from pathlib import Path
+
+from conftest import ff, synth_song
+from iss import analyze, config, db, ingest, story
+
+
+def snapshot(root: Path) -> dict:
+    return {str(p.relative_to(root)): (p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(root.rglob("*"))}
+
+
+def probe(path: str) -> dict:
+    out = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path],
+                         capture_output=True, check=True).stdout
+    return json.loads(out)
+
+
+def clip(minute: float, lat=None, lon=None, duration=5.0) -> dict:
+    h, m = divmod(int(minute), 60)
+    return {"recorded_at": f"2026-11-14T{10 + h:02d}:{m:02d}:00+00:00", "lat": lat, "lon": lon, "duration": duration}
+
+
+def test_scenes_split_on_time_and_place():
+    here, far = (36.371, -121.902), (36.400, -121.902)  # about 3 km apart
+    clips = [clip(0, *here), clip(5, *here), clip(10, *far), clip(12), clip(60), clip(61, *far)]
+    scenes = story.split_scenes(clips, gap_minutes=20)
+    assert [len(s) for s in scenes] == [2, 2, 2]
+    assert story.distance_m(*here, *far) > 3000
+
+
+def test_index_in_place_leaves_the_drive_untouched(cards, home):
+    drive = cards["sony"].parent  # both cards, as folders on one "drive"
+    before = snapshot(drive)
+    res = ingest.index_source(drive)
+    assert res["indexed"] == 7
+    with db.session() as con:
+        clips = db.rows(con.execute("SELECT * FROM clips"))
+        assert con.execute("SELECT COUNT(*) FROM shoots").fetchone()[0] == 1
+    assert all(c["linked"] and c["path"].startswith(str(drive)) and c["hash"].startswith("q") for c in clips)
+    assert not Path(config.load()["library_root"]).exists()  # nothing was copied
+    again = ingest.index_source(drive)
+    assert again["indexed"] == 0 and again["skipped"] == 7
+    analyze.analyze_many(res["clip_ids"])
+    assert snapshot(drive) == before  # no thumbnails, previews or sidecars written next to the footage
+
+
+def test_index_follows_a_drive_that_moved(cards, home, tmp_path):
+    import shutil
+    a, b = tmp_path / "E", tmp_path / "F"
+    shutil.copytree(cards["dji"], a)
+    assert ingest.index_source(a)["indexed"] == 2
+    a.rename(b)  # same drive, new letter
+    res = ingest.index_source(b)
+    assert res["indexed"] == 0 and res["relinked"] == 2
+    with db.session() as con:
+        assert all(r["path"].startswith(str(b)) for r in con.execute("SELECT path FROM clips"))
+
+
+def test_story_from_a_drive(cards, home, tmp_path):
+    drive = cards["sony"].parent
+    before = snapshot(drive)
+    music_dir = tmp_path / "music"
+    music_dir.mkdir()
+    synth_song(music_dir / "song.wav", bpm=120, seconds=40)
+    from iss import music
+    music.import_folder(music_dir)
+
+    res = story.drive_pipeline(drive)
+    assert res["indexed"] == 7 and len(res["stories"]) == 1, res["story_notes"]
+    made = res["stories"][0]
+    out = Path(made["path"])
+    assert out.exists() and Path(config.load()["stories_root"]) in out.parents
+    assert snapshot(drive) == before
+
+    with db.session() as con:
+        row = db.row(con.execute("SELECT * FROM stories").fetchone())
+    plan = row["plan"]
+    names = [s["name"] for sc in plan["scenes"] for s in sc["segments"]]
+    assert names[0].startswith("DJI_")  # opens on the aerial
+    assert not {"C0002.MP4", "C0003.MP4", "C0004.MP4"} & set(names)  # shaky, blurry, accidental
+    assert len({"C0001.MP4", "C0005.MP4"} & set(names)) == 1  # one of the duplicate takes
+    assert plan["track"]["title"]
+
+    info = probe(str(out))
+    v = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (v["width"], v["height"]) == (1920, 1080)
+    assert any(s["codec_type"] == "audio" for s in info["streams"])
+    assert abs(float(info["format"]["duration"]) - made["duration"]) < 0.3
+    assert abs(made["duration"] - sum(s["length"] for sc in plan["scenes"] for s in sc["segments"])) < 0.05
+
+    # Running again makes no duplicate story.
+    assert story.drive_pipeline(drive)["stories"] == []
+
+
+def test_story_fits_target_and_includes_photos(cards, home, tmp_path):
+    import shutil
+    drive = tmp_path / "SSD"
+    shutil.copytree(cards["dji"], drive / "trip" / "drone")
+    ff(["-f", "lavfi", "-i", "testsrc2=s=1200x1600", "-frames:v", "1", str(drive / "trip" / "IMG_0001.JPG")])
+    import os
+    from datetime import datetime
+    shot = datetime.fromisoformat("2026-11-14T18:26:00-08:00").timestamp()  # between the two drone clips
+    os.utime(drive / "trip" / "IMG_0001.JPG", (shot, shot))
+    res = story.drive_pipeline(drive, stories=False)
+    assert res["indexed"] == 3 and res["stories"] == []
+    with db.session() as con:
+        sid = con.execute("SELECT id FROM shoots").fetchone()[0]
+    plan = story.plan_story(sid, target=6, music=False)
+    kinds = [s["kind"] for sc in plan["scenes"] for s in sc["segments"]]
+    assert "photo" in kinds and plan["duration"] <= 6.6
+    made = story.render_story(plan)
+    assert made["skipped"] == [] and abs(float(probe(made["path"])["format"]["duration"]) - made["duration"]) < 0.3
+
+
+def test_stories_never_land_on_the_source_drive(cards, home, tmp_path):
+    import pytest
+    import shutil
+    drive = tmp_path / "SSD"
+    shutil.copytree(cards["dji"], drive / "DCIM")
+    story.drive_pipeline(drive, stories=False)
+    config.save({"stories_root": str(drive / "Stories")})
+    with db.session() as con:
+        sid = con.execute("SELECT id FROM shoots").fetchone()[0]
+    with pytest.raises(ValueError, match="stays untouched"):
+        story.build_story(sid, music=False)
+    assert not (drive / "Stories").exists()
+
+
+def test_story_api_and_auto_on_plug_in(cards, home, tmp_path, monkeypatch):
+    import shutil
+    from fastapi.testclient import TestClient
+    from iss import server
+    drive = tmp_path / "SSD"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "Mavic")
+
+    def wait(client, jid):
+        for _ in range(600):
+            j = client.get(f"/api/jobs/{jid}").json()
+            if j["status"] in ("done", "error"):
+                return j
+            time.sleep(0.3)
+        raise TimeoutError(jid)
+
+    plugged: list[Path] = []
+    monkeypatch.setattr(ingest, "external_drives", lambda: list(plugged))
+    with TestClient(server.app) as client:
+        seen: set[str] = set()
+        plugged.append(drive)
+        assert server.drive_tick(seen) == []  # off by default: a new drive is only listed
+        src = client.get("/api/sources").json()
+        assert src[-1]["kind"] == "drive" and src[-1]["indexed"] == 0
+
+        client.put("/api/config", json={"auto_drive_stories": True, "story_music": False})
+        seen.clear()
+        started = server.drive_tick(seen)
+        assert len(started) == 1 and server.drive_tick(seen) == []  # once per plug-in
+        j = wait(client, started[0]["id"])
+        assert j["status"] == "done", j["error"]
+        assert j["result"]["indexed"] == 7 and len(j["result"]["stories"]) == 1
+
+        stories = client.get("/api/stories").json()
+        assert stories[0]["exists"] and stories[0]["scenes"] and stories[0]["clips"] >= 2
+        assert client.get(f"/api/stories/{stories[0]['id']}/video").status_code == 200
+        assert client.get("/api/sources").json()[-1]["indexed"] == 7
+
+        sid = stories[0]["shoot_id"]
+        assert client.get(f"/api/shoots/{sid}/story-plan").json()["scenes"]
+        j = wait(client, client.post(f"/api/shoots/{sid}/story", json={"seconds": 8}).json()["id"])
+        assert j["status"] == "done", j["error"]
+        assert j["result"]["duration"] <= 8.6
+        assert client.post("/api/shoots/999/story").status_code == 404
+        assert client.delete(f"/api/stories/{stories[0]['id']}").json()["ok"]
+        assert Path(stories[0]["path"]).exists()  # forgetting a story keeps the file

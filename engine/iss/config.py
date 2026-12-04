@@ -30,6 +30,16 @@ def _defaults() -> dict:
         "music_folders": [],
         # Clips recorded more than this many hours apart start a new shoot.
         "shoot_gap_hours": 6,
+        # Where finished story videos are written. Never on the drive the footage came from.
+        "stories_root": str(videos / "Stories"),
+        # When an external drive is plugged in: index it in place and build stories, no clicks.
+        "auto_drive_stories": False,
+        # Target length of a story video, in seconds.
+        "story_seconds": 90,
+        # Lay a song from the music library under each story and cut on its beats.
+        "story_music": True,
+        # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
+        "scene_gap_minutes": 20,
     }
 
 
