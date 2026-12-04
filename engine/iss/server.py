@@ -14,11 +14,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, prompt, publish, story, style, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, photo, prompt, publish, story, style, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -103,6 +103,7 @@ class Settings(BaseModel):
     make_proxies: bool | None = None
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
+    photos_root: str | None = None
     auto_drive_stories: bool | None = None
     story_seconds: float | None = None
     story_music: bool | None = None
@@ -201,7 +202,7 @@ def start_music(body: PathIn):
 @app.post("/api/shoots/{sid}/analyze")
 def reanalyze(sid: int):
     with db.session() as con:
-        ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE shoot_id=? AND kind='video'", (sid,))]
+        ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE shoot_id=?", (sid,))]
     return jobs.submit("analyze", "Re-analyzing shoot", lambda p: {"analysis": analyze.analyze_many(ids, p)})
 
 
@@ -230,13 +231,16 @@ def list_shoots():
             vids = [c for c in cs if c["kind"] == "video"]
             s["clips"] = len(vids)
             s["photos"] = len(cs) - len(vids)
+            pics = [c for c in cs if c["kind"] == "photo"]
+            s["photo_keep"] = sum(1 for c in pics if _eff(c) == "keep")
+            s["photo_review"] = sum(1 for c in pics if _eff(c) == "review")
             s["cameras"] = sorted({c["camera"] for c in cs})
             s["keep"] = sum(1 for c in vids if _eff(c) == "keep")
             s["review"] = sum(1 for c in vids if _eff(c) == "review")
             s["reject"] = sum(1 for c in vids if _eff(c) == "reject")
-            s["pending"] = sum(1 for c in vids if c["status"] in ("imported", "analyzing"))
+            s["pending"] = sum(1 for c in cs if c["status"] in ("imported", "analyzing"))
             s["minutes"] = round(sum(c["duration"] or 0 for c in vids) / 60, 1)
-            best = max((c for c in vids if c["thumb"]), key=lambda c: c["score"] or 0, default=None)
+            best = max((c for c in (vids or pics) if c["thumb"]), key=lambda c: c["score"] or 0, default=None)
             s["cover"] = best["id"] if best else None
             s["linked"] = con.execute("SELECT COUNT(*) FROM clips WHERE shoot_id=? AND linked=1", (s["id"],)).fetchone()[0]
     return shoots
@@ -470,6 +474,72 @@ def _reveal(p: Path) -> None:
         subprocess.Popen(["open", "-R", str(p)])
     else:
         subprocess.Popen(["xdg-open", str(p.parent)])
+
+
+# ---------------------------------------------------------------- photos
+
+@app.get("/api/photos/{cid}/preview")
+def photo_preview(cid: int, auto: bool | None = None, exposure: float | None = None, contrast: float | None = None,
+                  saturation: float | None = None, warmth: float | None = None, bw: bool | None = None,
+                  crop: str | None = None):
+    """The photo at screen size. With no settings given, the saved edit is shown."""
+    given = {k: v for k, v in dict(auto=auto, exposure=exposure, contrast=contrast, saturation=saturation,
+                                   warmth=warmth, bw=bw, crop=crop).items() if v is not None}
+    try:
+        data = photo.preview_jpeg(cid, given or None)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+class EditIn(BaseModel):
+    auto: bool = True
+    exposure: float = 0
+    contrast: float = 0
+    saturation: float = 0
+    warmth: float = 0
+    bw: bool = False
+    crop: str = "original"
+
+
+@app.put("/api/photos/{cid}/edit")
+def photo_edit(cid: int, body: EditIn):
+    try:
+        return photo.save_edit(cid, body.model_dump())
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+class ExportIn(BaseModel):
+    size: str = "full"  # full | web | instagram
+
+
+@app.post("/api/photos/{cid}/export")
+def photo_export(cid: int, body: ExportIn | None = None):
+    """Save the edited photo as a new JPEG in the Photos folder. The original is not changed."""
+    try:
+        return photo.export(cid, (body or ExportIn()).size)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/photos/{cid}/reveal")
+def photo_reveal(cid: int):
+    with db.session() as con:
+        r = db.row(con.execute("SELECT exported FROM clips WHERE id=?", (cid,)).fetchone())
+    path = ((r or {}).get("exported") or {}).get("path")
+    if not path or not Path(path).exists():
+        raise HTTPException(404, "Not exported yet")
+    _reveal(Path(path))
+    return {"ok": True}
+
+
+@app.post("/api/shoots/{sid}/photos/export")
+def photos_export(sid: int, body: ExportIn | None = None):
+    size = (body or ExportIn()).size
+    if size not in photo.SIZES:
+        raise HTTPException(400, f"size must be one of {sorted(photo.SIZES)}")
+    return jobs.submit("photos", "Exporting kept photos", lambda p: photo.export_keepers(sid, size, p))
 
 
 # ---------------------------------------------------------------- music

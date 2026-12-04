@@ -32,6 +32,8 @@ def _defaults() -> dict:
         "shoot_gap_hours": 6,
         # Where finished story videos are written. Never on the drive the footage came from.
         "stories_root": str(videos / "Stories"),
+        # Where edited photos are exported. Also never on the drive the photos came from.
+        "photos_root": str(Path.home() / "Pictures" / "intelscraperstudio"),
         # When an external drive is plugged in: index it in place and build stories, no clicks.
         "auto_drive_stories": False,
         # Target length of a story video, in seconds.

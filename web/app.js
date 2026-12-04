@@ -35,12 +35,13 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'review', 'stories', 'music', 'settings'];
+const VIEWS = ['studio', 'review', 'photos', 'stories', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   if (v === 'soon') return;
   const view = VIEWS.includes(v) ? v : 'studio';
   if (view === 'review' && arg) state.shootId = +arg;
+  if (view === 'photos' && arg) state.photoShoot = +arg;
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === view));
   render[view]();
@@ -185,6 +186,7 @@ function summary(j) {
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'vision') return 'Content search is ready';
+  if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
@@ -321,6 +323,134 @@ addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowRight') { state.sel = Math.min(visible().length - 1, state.sel + 1); drawClips(); }
   else if (e.key === 'ArrowLeft') { state.sel = Math.max(0, state.sel - 1); drawClips(); }
   else if (e.code === 'Space' && e.target.tagName !== 'VIDEO') { e.preventDefault(); const c = visible()[state.sel]; if (c) playBest(c); }
+});
+
+// ------------------------------------------------------------ photos
+const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original' };
+const CROPS = [['original', 'Original'], ['4:5', '4:5 Instagram portrait'], ['1:1', '1:1 square'], ['3:2', '3:2'], ['16:9', '16:9 wide'], ['9:16', '9:16 story']];
+const pVisible = () => state.photos.filter((c) => state.pfilter === 'all' || c.final === state.pfilter);
+let previewTimer = 0;
+
+render.photos = async () => {
+  const v = $('#v-photos');
+  const shoots = state.shoots.filter((s) => s.photos);
+  if (!shoots.length) {
+    v.innerHTML = `<div class="head"><div class="t"><h1>Photos</h1></div></div><div class="empty"><b>No photos yet</b><span>Index a drive or import a card from the Studio screen. Photos are scored, bursts are grouped, and you can edit and export the keepers here.</span><a class="btn primary" href="#studio">Go to Studio</a></div>`;
+    return;
+  }
+  const shoot = shoots.find((s) => s.id === state.photoShoot) || shoots[0];
+  state.photoShoot = shoot.id;
+  state.pfilter ||= 'all';
+  state.photos = (await api(`/shoots/${shoot.id}/clips`)).filter((c) => c.kind === 'photo');
+  const n = (f) => state.photos.filter((c) => c.final === f).length;
+  state.psel = Math.min(state.psel || 0, Math.max(0, pVisible().length - 1));
+  v.innerHTML = `
+    <div class="head">
+      <div class="t"><span class="eyebrow">${fmtDate(shoot.started_at)} · ${plural(state.photos.length, 'photo')}</span><h1>Photos</h1></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <select class="input" id="pShoot" aria-label="Shoot" style="width:auto">${shoots.map((s) => `<option value="${s.id}" ${s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+        <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
+        <button class="btn" id="pExportAll" ${n('keep') ? '' : 'disabled'}>Export ${plural(n('keep'), 'keeper')}</button>
+      </div>
+    </div>
+    <div class="ai-note">${ICON.spark}<span>Each photo was scored on focus and light. In a burst, only the best frame is kept automatically. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
+      <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span></span></div>
+    <div class="split photo-split"><div class="clips" id="photoGrid"></div><aside class="panel pad detail" id="photoDetail"></aside></div>`;
+  $('#pShoot').onchange = (e) => { state.psel = 0; location.hash = 'photos/' + e.target.value; };
+  $$('#pFilters button').forEach((b) => (b.onclick = () => { state.pfilter = b.dataset.f; state.psel = 0; render.photos(); }));
+  $('#pExportAll').onclick = async () => { try { await api(`/shoots/${shoot.id}/photos/export`, { method: 'POST', body: { size: 'full' } }); toast('Exporting your keepers with their edits'); pollJobs(true); } catch (e) { toast(e.message); } };
+  drawPhotos();
+};
+
+function drawPhotos() {
+  const list = pVisible();
+  $('#photoGrid').innerHTML = list.map((c, i) => {
+    const mark = c.final === 'keep' ? '✓' : c.final === 'reject' ? '✕' : '?';
+    return `<button class="clip ${i === state.psel ? 'sel' : ''} ${c.final === 'reject' ? 'rejected' : ''}" data-i="${i}">
+      ${c.status === 'analyzed' ? `<span class="verdict ${c.final} ${c.user_verdict ? 'mine' : ''}">${mark}</span>` : ''}
+      <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Cannot be read' : 'Analyzing…'}</div>`}${c.exported ? '<span class="badge b-bl">Exported</span>' : ''}${c.similar_to ? '<span class="badge b-tl">Burst</span>' : ''}</div>
+      <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
+      <div class="why">${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
+  }).join('') || '<p class="muted">No photos in this group.</p>';
+  $$('#photoGrid .clip').forEach((b) => (b.onclick = () => { state.psel = +b.dataset.i; drawPhotos(); }));
+  drawPhotoDetail();
+}
+
+function drawPhotoDetail() {
+  const el = $('#photoDetail');
+  const c = pVisible()[state.psel];
+  if (!c) { el.innerHTML = '<p class="muted">Select a photo.</p>'; return; }
+  if (c.status !== 'analyzed') { el.innerHTML = `<b class="mono">${esc(c.src_name)}</b><p class="muted" style="font-size:13px">${esc(c.error || 'Still being analyzed.')}</p>`; return; }
+  const e = { ...EDIT0, ...(c.edit || {}) };
+  const m = c.metrics || {};
+  const slider = (k, label) => `<div class="bar-row"><span class="muted">${label}</span><input type="range" min="-1" max="1" step="0.05" value="${e[k]}" data-k="${k}" aria-label="${label}"><span class="mono dim" data-o="${k}">${(+e[k]).toFixed(2)}</span></div>`;
+  const x = c.exported;
+  el.innerHTML = `
+    <div class="photo-view"><img id="pImg" alt="${esc(c.src_name)}" src="/api/photos/${c.id}/preview?t=${Date.now()}"><button class="btn sm" id="pCompare" title="Hold to see the original">Hold for original</button></div>
+    <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px">${esc(c.camera)} · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
+    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}</p>` : ''}
+    <div style="display:flex;gap:8px"><button class="btn" style="flex:1;justify-content:center" id="pX">✕ Reject <kbd>X</kbd></button><button class="btn primary" style="flex:1;justify-content:center" id="pK">✓ Keep <kbd>K</kbd></button></div>
+    <div class="sep"></div>
+    <div class="row-sw"><span class="eyebrow">Edit</span><button class="btn ghost sm" id="pReset">Reset</button></div>
+    <div class="row-sw"><span><b style="font-weight:500">Auto enhance</b><br><span class="dim" style="font-size:12px">Gentle white balance, tonal range and clarity</span></span><button class="switch" role="switch" id="pAuto" aria-checked="${e.auto}" aria-label="Auto enhance"></button></div>
+    <div class="bars">${slider('exposure', 'Exposure')}${slider('contrast', 'Contrast')}${slider('saturation', 'Colour')}${slider('warmth', 'Warmth')}</div>
+    <div class="row-sw"><b style="font-weight:500">Black and white</b><button class="switch" role="switch" id="pBw" aria-checked="${e.bw}" aria-label="Black and white"></button></div>
+    <div class="field"><label for="pCrop">Crop (from the centre)</label><select class="input" id="pCrop">${CROPS.map(([k, l]) => `<option value="${k}" ${e.crop === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <div class="sep"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-export="full">Export full size</button><button class="btn" data-export="instagram">Export for Instagram</button></div>
+    <div id="pOut">${x ? exportedBlock(x) : ''}</div>`;
+  const read = () => ({ auto: $('#pAuto').getAttribute('aria-checked') === 'true', bw: $('#pBw').getAttribute('aria-checked') === 'true', crop: $('#pCrop').value, ...Object.fromEntries($$('#photoDetail [data-k]').map((i) => [i.dataset.k, +i.value])) });
+  const show = (ed) => { $('#pImg').src = `/api/photos/${c.id}/preview?` + new URLSearchParams(ed); };
+  const changed = () => {
+    const ed = read();
+    $$('#photoDetail [data-k]').forEach((i) => ($(`[data-o="${i.dataset.k}"]`).textContent = (+i.value).toFixed(2)));
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(async () => { show(ed); c.edit = await api(`/photos/${c.id}/edit`, { method: 'PUT', body: ed }).catch(() => c.edit); }, 140);
+  };
+  $$('#photoDetail [data-k]').forEach((i) => (i.oninput = changed));
+  $$('#pAuto, #pBw').forEach((b) => (b.onclick = () => { b.setAttribute('aria-checked', b.getAttribute('aria-checked') !== 'true'); changed(); }));
+  $('#pCrop').onchange = changed;
+  $('#pReset').onclick = async () => { c.edit = await api(`/photos/${c.id}/edit`, { method: 'PUT', body: EDIT0 }); drawPhotoDetail(); };
+  const cmp = $('#pCompare');
+  cmp.onpointerdown = () => show({ ...EDIT0, auto: false, crop: read().crop });
+  cmp.onpointerup = cmp.onpointerleave = () => show(read());
+  $('#pK').onclick = () => setPhotoVerdict('keep');
+  $('#pX').onclick = () => setPhotoVerdict('reject');
+  $$('[data-export]', el).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/photos/${c.id}/edit`, { method: 'PUT', body: read() }); c.exported = await api(`/photos/${c.id}/export`, { method: 'POST', body: { size: b.dataset.export } }); $('#pOut').innerHTML = exportedBlock(c.exported); wireExported(c); toast('Exported. Your original is unchanged.'); }
+    catch (err) { toast(err.message); }
+    b.disabled = false;
+  }));
+  wireExported(c);
+}
+function exportedBlock(x) {
+  return `<div class="asked stack" style="gap:8px;margin-top:10px"><span class="dim">Saved ${x.width}×${x.height} to <span class="mono" style="overflow-wrap:anywhere">${esc(x.path)}</span></span>
+    ${x.caption ? `<textarea class="input" id="pCap" rows="3">${esc(x.caption)}\n\n${esc((x.hashtags || []).join(' '))}</textarea>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${x.caption ? '<button class="btn sm" id="pCopy">Copy caption</button>' : ''}<button class="btn sm" id="pShow">Show file</button><a class="btn sm primary" href="https://www.instagram.com/" target="_blank" rel="noopener">Open Instagram</a></div></div>`;
+}
+function wireExported(c) {
+  if ($('#pCopy')) $('#pCopy').onclick = async () => { try { await navigator.clipboard.writeText($('#pCap').value); toast('Caption and hashtags copied'); } catch { toast('Could not copy. Select the text and copy it by hand.'); } };
+  if ($('#pShow')) $('#pShow').onclick = () => api(`/photos/${c.id}/reveal`, { method: 'POST' }).catch((e) => toast(e.message));
+}
+async function setPhotoVerdict(verdict) {
+  const list = pVisible();
+  const c = list[state.psel];
+  if (!c) return;
+  await api(`/clips/${c.id}/verdict`, { method: 'POST', body: { verdict } });
+  c.user_verdict = verdict; c.final = verdict || c.verdict;
+  if (verdict && state.pfilter === 'all') state.psel = Math.min(list.length - 1, state.psel + 1);
+  await refreshShoots();
+  if (state.pfilter !== 'all') render.photos(); else drawPhotos();
+}
+addEventListener('keydown', (e) => {
+  if (current() !== 'photos' || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || $('.modal-bg')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'k') setPhotoVerdict('keep');
+  else if (k === 'x') setPhotoVerdict('reject');
+  else if (k === 'u') setPhotoVerdict(null);
+  else if (e.key === 'ArrowRight') { state.psel = Math.min(pVisible().length - 1, state.psel + 1); drawPhotos(); }
+  else if (e.key === 'ArrowLeft') { state.psel = Math.max(0, state.psel - 1); drawPhotos(); }
 });
 
 // ------------------------------------------------------------ stories
@@ -524,6 +654,7 @@ render.settings = () => {
       <h2>Drives and stories</h2>
       ${sw('swAuto', c.auto_drive_stories, 'Build stories when a drive is plugged in', 'While this app is running, a newly connected drive is indexed where it sits, every clip is scored and a story is cut for each shoot. The drive is only read: nothing on it is copied, moved, renamed or deleted.')}
       <div class="field"><label for="storyRoot">Stories folder: where finished videos are saved (on this PC, never on the footage drive)</label><div class="row-in"><input class="input mono" id="storyRoot" value="${esc(c.stories_root)}"><button class="btn" data-browse="storyRoot">Browse…</button></div></div>
+      <div class="field"><label for="photoRoot">Photos folder: where edited photos are exported (on this PC)</label><div class="row-in"><input class="input mono" id="photoRoot" value="${esc(c.photos_root)}"><button class="btn" data-browse="photoRoot">Browse…</button></div></div>
       ${sw('swMusic', c.story_music, 'Add music to stories', 'Uses a song from your music library, cuts on its beats and keeps the camera sound quietly underneath.')}
       <div class="field"><label for="musicSync">How cuts follow the music</label><select class="input" id="musicSync" style="max-width:520px">
         ${[['off', 'Off: cut where the clips say, ignore the beat'], ['loose', 'Loose: nudge cuts onto nearby beats'], ['tight', 'On the beat: every cut lands on a beat'], ['energy', 'Follow the energy: on the beat, quicker where the song is louder']].map(([k, n]) => `<option value="${k}" ${c.music_sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -542,7 +673,7 @@ render.settings = () => {
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };
@@ -564,6 +695,8 @@ async function refreshShoots() {
   state.shoots = await api('/shoots');
   const pending = state.shoots.reduce((a, s) => a + s.review, 0);
   $('#navReview').hidden = !pending; $('#navReview').textContent = pending;
+  const pics = state.shoots.reduce((a, s) => a + (s.photo_review || 0), 0);
+  $('#navPhotos').hidden = !pics; $('#navPhotos').textContent = pics;
 }
 async function refreshTracks() { state.tracks = await api('/music'); }
 async function refreshStories() {
@@ -584,7 +717,7 @@ async function pollJobs(soon = false) {
     if (finished.length) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
       finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
-      if (current() !== 'review') render[current()](); else render.review();
+      if (current() === 'photos' && $('#photoGrid')) { /* keep the open photo and its sliders */ } else if (current() !== 'review') render[current()](); else render.review();
     } else if (running.size && current() === 'studio') {
       await refreshShoots();
       const grid = $('.shoots'); if (grid) grid.innerHTML = state.shoots.map(shootCard).join('');

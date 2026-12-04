@@ -48,6 +48,13 @@ any camera that records MP4/MOV.
 - **A local language model** takes over for free-form wording when [Ollama](https://ollama.com) is running with any chat model. Its answer is checked field by field, and the rules fill in whatever it leaves out. Set `prompt_model` in `config.json` to choose a model.
 - **Content search** lets you ask for what is in the shot (*"the waves"*, *"no people"*). It is one 155 MB download of an open image model (CLIP ViT-B/32, MIT licence) that runs on your CPU and looks only at the thumbnails already made.
 
+**Photos.** A review screen for stills, with the same keys as clip review (<kbd>K</kbd> keep, <kbd>X</kbd> reject, <kbd>U</kbd> undo, arrows to move).
+- Every photo is scored on focus and light and given a keep / close call / reject verdict with reasons. In a burst, the best frame is kept and the rest are held back as close calls. Rejected photos stay out of stories.
+- Edit with auto enhance (a restrained white balance, tonal range and clarity fix), exposure, contrast, colour, warmth, black and white, and a centre crop to 4:5, 1:1, 3:2, 16:9 or 9:16. *Hold for original* compares.
+- Edits are stored as settings. Your original files are never changed, on the card, the drive or in the library.
+- *Export* writes a new JPEG (full size, or 1080 px wide for Instagram) to the Photos folder on your PC, with a caption and hashtags beside it. *Export keepers* does the whole shoot at once.
+- JPEG, PNG and TIFF work out of the box. Raw files (ARW, DNG and others) need the optional `rawpy` package (`pip install rawpy` in the app's `.venv`); HEIC is not readable yet.
+
 **Your editing style.** Point the Stories screen at a folder of videos you have already finished and it studies how you cut:
 - how long you hold a shot, how you open and close, and how many cuts a minute;
 - whether your cuts keep time with the music, and the mood of the music you use;
@@ -157,6 +164,7 @@ The first run creates `.venv` and installs `requirements.txt`. The app then serv
 | Backup copy | Backup folder, same layout |
 | Footage indexed in place | Stays on its drive, exactly as it was |
 | Story videos | Stories folder (default `Videos/intelscraperstudio/Stories`) |
+| Edited photos | Photos folder (default `Pictures/intelscraperstudio`), in a folder per day |
 | Catalog, thumbnails, preview files | `%USERPROFILE%\.intelscraperstudio\` (`~/.intelscraperstudio/` on macOS/Linux; override with `ISS_HOME`) |
 | Settings | `%USERPROFILE%\.intelscraperstudio\config.json` |
 

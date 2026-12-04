@@ -245,7 +245,7 @@ def _insert_clip(con, shoot_id: int, digest: str, name: str, size: int, path: Pa
          info["camera"], info.get("color_profile"), info.get("duration"), info.get("width"),
          info.get("height"), info.get("fps"), info.get("codec"), info.get("bit_depth"),
          info["recorded_at"], info.get("lat"), info.get("lon"), db.dumps(info.get("meta", {})),
-         "imported" if info["kind"] == "video" else "analyzed", int(linked), str(source_root) if source_root else None))
+         "imported", int(linked), str(source_root) if source_root else None))
 
 
 # ---------------------------------------------------------------- import

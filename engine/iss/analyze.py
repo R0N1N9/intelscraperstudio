@@ -263,13 +263,13 @@ def analyze_clip(clip_id: int) -> dict:
         return {"id": clip_id, "error": str(e)}
 
 
-def group_similar(shoot_id: int, max_bits: int = 8, max_gap_s: float = 900) -> int:
+def group_similar(shoot_id: int, max_bits: int = 8, max_gap_s: float = 900, kind: str = "video") -> int:
     """Mark near-identical takes so only the best of each group is kept automatically."""
     from .ingest import to_dt
     with db.session() as con:
         cs = db.rows(con.execute("SELECT id, src_name, dhash, score, verdict, reasons, recorded_at, camera FROM clips "
-                                 "WHERE shoot_id=? AND status='analyzed' AND kind='video' AND dhash IS NOT NULL",
-                                 (shoot_id,)))
+                                 "WHERE shoot_id=? AND status='analyzed' AND kind=? AND dhash IS NOT NULL",
+                                 (shoot_id, kind)))
         parent = {c["id"]: c["id"] for c in cs}
 
         def find(x):
@@ -311,14 +311,19 @@ def analyze_many(ids: list[int], progress: Progress = _noop) -> list[dict]:
     for i, cid in enumerate(ids):
         with db.session() as con:
             r = con.execute("SELECT src_name, kind FROM clips WHERE id=?", (cid,)).fetchone()
-        if not r or r["kind"] != "video":
+        if not r:
             continue
         progress(i, len(ids), f"Analyzing {r['src_name']} ({i + 1} of {len(ids)})")
-        out.append(analyze_clip(cid))
+        if r["kind"] == "video":
+            out.append(analyze_clip(cid))
+        else:
+            from . import photo
+            photo.analyze_photo(cid)
     with db.session() as con:
         shoots = {r[0] for r in con.execute(
             f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else set()
     for s in shoots:
         group_similar(s)
+        group_similar(s, max_bits=6, max_gap_s=20, kind="photo")  # bursts: same framing seconds apart
     progress(len(ids), len(ids), "Analysis done")
     return out

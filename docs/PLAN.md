@@ -63,6 +63,7 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - [x] Post pack per story: thumbnail, title, caption, hashtags; editable; copy-and-open posting
 - [x] Editing style learned from finished videos (cut timing, beat-sync, length, format, colour); My style / Recommended switch
 - [x] Music sync modes: off, loose, on the beat, every N beats, follow the song's energy; song starts on its first beat
+- [x] Photo review: scoring, burst grouping, non-destructive edits, export with caption and hashtags
 
 Stories are a first, rule-based cut. Step 2 replaces the quick log contrast boost with real LUTs and
 adds the fuller cut-to-music engine, looks and vertical output on top of the same plan format.
@@ -90,7 +91,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 
 - [ ] Titles, descriptions, hashtags and blog drafts via the Claude API, in the user's caption voice
 - [ ] Blog/portfolio publishing (WordPress, Ghost, or a generated static site)
-- [ ] Photo culling for ARW/DNG/JPG
+- [x] Photo culling and basic edits (done in step 1b; raw files need real-file testing)
 
 ## Known limits in step 1
 
@@ -105,7 +106,9 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   sees hard cuts; dissolves are mostly missed. Tested on synthetic edits with known cut timing, not on real uploads.
 - **Vertical output** crops the centre of the frame; it does not follow the subject yet.
 - **Posting** is manual (copy caption, open upload page). Direct upload needs your own YouTube/Instagram API access.
-- **Edited photos** are not produced yet; photos only appear inside stories.
+- **Photos:** scoring thresholds come from synthetic pictures and need a pass on real ones. Raw support through
+  `rawpy` is written but has not been run on a real ARW or DNG. Crops are from the centre only; there is no
+  straighten, local adjustment or noise reduction.
 - **Stories:** scenes need GPS to notice a change of place; without it only the time gap is used. Photos are dated
   by file time, raw photos (ARW/DNG) are skipped, and vertical clips are letterboxed rather than reframed.
 - **Big drives:** indexing is quick, but scoring decodes every clip once, so a full archive drive takes a while

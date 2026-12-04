@@ -104,7 +104,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("ISS_HOME", str(tmp_path / "app"))
     from iss import config, db
     config.save({"library_root": str(tmp_path / "Library"), "backup_root": str(tmp_path / "Backup"),
-                 "stories_root": str(tmp_path / "Stories"), "make_proxies": True})
+                 "stories_root": str(tmp_path / "Stories"), "photos_root": str(tmp_path / "Photos"), "make_proxies": True})
     db.init()
     return tmp_path
 

@@ -89,7 +89,9 @@ def _usable(c: dict) -> bool:
     if not c.get("path") or not Path(c["path"]).exists():
         return False
     if c["kind"] == "photo":
-        return Path(c["path"]).suffix.lower() in PHOTO_OK and c.get("user_verdict") != "reject"
+        if Path(c["path"]).suffix.lower() not in PHOTO_OK or _final(c) == "reject":
+            return False
+        return c.get("user_verdict") == "keep" or c.get("similar_to") is None
     if c.get("status") != "analyzed" or not c.get("best_end"):
         return False
     if c.get("user_verdict") == "keep":
@@ -512,7 +514,7 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
     res = ingest.index_source(root, progress)
     with db.session() as con:  # includes clips left unscored by an interrupted earlier run
         pending = [r[0] for r in con.execute(
-            "SELECT id FROM clips WHERE linked=1 AND source_root=? AND kind='video' AND status IN ('imported','analyzing')",
+            "SELECT id FROM clips WHERE linked=1 AND source_root=? AND status IN ('imported','analyzing')",
             (str(root),))]
     res["analysis"] = analyze.analyze_many(pending, progress)
     res["stories"], res["story_notes"] = [], []

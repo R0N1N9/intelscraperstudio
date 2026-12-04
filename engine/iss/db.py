@@ -99,10 +99,11 @@ CREATE TABLE IF NOT EXISTS style_videos (
 """
 
 # Columns added after the first release; older catalogs get them on start-up.
-MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT"},
+MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
+                        "edit": "TEXT", "exported": "TEXT"},  # photo edit settings, last export
               "stories": {"pack": "TEXT"}}  # pack = JSON: thumbnail, title, caption, hashtags
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported"}
 
 
 def db_path():

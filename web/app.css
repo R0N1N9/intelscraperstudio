@@ -150,6 +150,11 @@ textarea.input{resize:vertical;font:inherit;line-height:1.45}
 .pack-thumb{width:150px;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-sm);flex:none;background:var(--raise)}
 .pack-thumb.r9x16{width:84px;aspect-ratio:9/16} .pack-thumb.r1x1{width:110px;aspect-ratio:1}
 a.btn{text-decoration:none}
+.photo-split{grid-template-columns:minmax(0,1fr) 440px}
+.photo-view{position:relative;background:#000;border-radius:var(--r-sm);overflow:hidden;display:grid;place-items:center;min-height:200px}
+.photo-view img{max-width:100%;max-height:420px;display:block}
+.photo-view .btn{position:absolute;right:8px;bottom:8px;opacity:.85}
+.bar-row input[type=range]{width:100%;accent-color:var(--accent)}
 .seg button:disabled{opacity:.45;cursor:not-allowed}
 .studied{font-size:12.5px;flex:1;min-width:0}
 .studied summary{cursor:pointer;text-align:right}
