@@ -2,21 +2,21 @@
 
 <h1 align="center">intelscraperstudio</h1>
 
-<p align="center"><b>A local studio app for photographers and videographers</b>: import and back up camera cards, score every clip, analyse your music library, and (next) cut edits to it.</p>
+<p align="center"><b>A local studio app for photographers and videographers</b>: import and back up camera cards, score every clip, analyse your music library, cut stories to it, and queue them up to post.</p>
 
 <p align="center"><img src="docs/screenshots/review-clips.png" alt="Review clips screen: a scored shoot with keep / reject verdicts and the clip detail panel" width="900"></p>
 
 A personal studio app for photographers and videographers. You shoot, then drop in the raw
-footage. It imports and backs up your cards, scores every clip, learns your music library, and
-(in later steps) cuts Shorts, Reels and YouTube videos to your music, writes the captions, and
-publishes only after you approve.
+footage. It imports and backs up your cards, scores every clip, learns your music library, cuts
+Shorts, Reels and YouTube videos to your music, writes the captions, and lines them up for you to
+approve and post yourself.
 
 Built for a Windows PC with an NVIDIA GPU, a **Sony A7C** and a **DJI Mavic 3**, but works with
 any camera that records MP4/MOV.
 
-> **Status: step 1 of 4 is working.** Footage import, clip review and the music library are
-> built and tested. The editor, approvals, blog and scheduling are designed (see the mockup)
-> and come next. See [docs/PLAN.md](docs/PLAN.md).
+> **Status:** import, review, stories, the video editor, post approval, the schedule and the
+> blog/portfolio site are built and tested. Posting itself stays in your hands: the app never
+> logs in to YouTube, Instagram or TikTok. See [docs/PLAN.md](docs/PLAN.md).
 
 ## What works today
 
@@ -73,7 +73,30 @@ The song starts on its first beat so the opening frame lines up with it, and eac
 **Ready to post.** Every story is saved with a thumbnail (`.jpg`) and a title, caption and hashtags (`.txt`) beside the video.
 - Hashtags come from your cameras, drone use, time of day and, with content search on, what the footage shows. The caption is written by the local language model when there is one, otherwise by a plain template.
 - Edit all of it in the app. *Open YouTube upload* / *Open Instagram* copies the caption, opens the video's folder and opens the upload page, so posting is a drag and a paste.
-- The app never posts for you. Uploading through the YouTube and Instagram APIs is step 3.
+- The app never posts for you, and needs no account or API key anywhere.
+
+**Video editor.** Open any story with *Edit* (or the Video editor screen):
+- reorder clips, change where each one starts and how long it runs, take clips out or add any clip from the shoot, including ones the automatic cut left out;
+- scrub the preview, pause, and use *Set start here* / *Set end here*; *Play this cut* plays just that piece;
+- change the title, format (16:9, 9:16, 1:1), look, song, how cuts follow the beat, and whether the camera sound stays.
+
+*Render new version* makes a new story with its own post pack; the original is kept. Every value is checked on the engine side, so a start or length past the end of a clip is pulled back in.
+
+**Approve posts.** Every story with a post pack and every exported photo joins a queue as a draft.
+- Pick where it goes (YouTube video, YouTube Short, Instagram Reel or post, TikTok), edit the title, caption and hashtags, then *Approve* or *Skip*.
+- *Post now* copies the caption, opens the file's folder and opens that platform's upload page. You upload it, then press *Mark posted* and paste the link to the post if you want it on your site.
+
+**Schedule.** Approved posts get a time.
+- *Suggest times* fills in general rule-of-thumb slots (for example weekday lunchtime and evening for Reels, late-week afternoons for YouTube), at most one post per platform a day. They are not measured from your audience; change any of them.
+- While the app is open it reminds you when a post is due, with a desktop notification if you allow it.
+- *Download calendar file* saves an `.ics` file. Open it in Google Calendar, Outlook or Apple Calendar and each post becomes an event with its caption, hashtags, file location and a 10-minute alarm, so the reminder reaches your phone without the app needing any account.
+
+**Blog & portfolio.** Builds a plain static website from the posts you switch on:
+- a home page with a card per post, and a page for each with its video or photo, your write-up, hashtags and a link to the original post;
+- *Write a draft* fills in the write-up from the shoot's facts (date, time of day, cameras, scenes), written by the local language model when Ollama is running, otherwise by a template; edit it freely;
+- *Preview* opens it in the app; *Show folder* opens the folder to upload to any static host or open from disk.
+
+The site folder must be empty the first time, and on this PC, not on a footage drive. Afterwards the app only rewrites or deletes files it wrote itself (it keeps a list in `.intelscraperstudio-site`), so anything else you put there is left alone.
 
 **Metadata.** Reads camera model, S-Log3 / D-Log M color profile, GPS, ISO, shutter, aperture,
 altitude and record time. Sources are the Sony XML and DJI SRT sidecar files the cameras write
@@ -166,6 +189,7 @@ The first run creates `.venv` and installs `requirements.txt`. The app then serv
 | Footage indexed in place | Stays on its drive, exactly as it was |
 | Story videos | Stories folder (default `Videos/intelscraperstudio/Stories`) |
 | Edited photos | Photos folder (default `Pictures/intelscraperstudio`), in a folder per day |
+| Blog & portfolio site | Site folder (default `Documents/intelscraperstudio site`) |
 | Catalog, thumbnails, preview files | `%USERPROFILE%\.intelscraperstudio\` (`~/.intelscraperstudio/` on macOS/Linux; override with `ISS_HOME`) |
 | Settings | `%USERPROFILE%\.intelscraperstudio\config.json` |
 
@@ -196,8 +220,16 @@ engine/iss/
   ingest.py    card detection, verified copy, dedupe, shoot grouping
   analyze.py   focus / steadiness / light, best moment, duplicates, thumbs, proxies
   music.py     tempo, beats, energy, sections, vibe
+  story.py     stories: scenes, cut to music, hand edits, render
+  prompt.py    typed requests: built-in rules + optional local model
+  vision.py    optional content search (CLIP, local)
+  publish.py   post packs: thumbnail, title, caption, hashtags
+  style.py     editing style learned from finished videos
+  photo.py     photo scoring, edits, export
+  posts.py     post queue, schedule, calendar file
+  site.py      static blog & portfolio site
   server.py    local API (FastAPI) + serves the UI
-web/           the interface (no build step)
+web/           the interface (no build step); posting.js holds the editor, approval, schedule and blog screens
 docs/design/   clickable mockup of the full app
 docs/PLAN.md   the build plan
 docs/screenshots/  README images

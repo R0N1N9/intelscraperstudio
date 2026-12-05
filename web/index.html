@@ -23,10 +23,10 @@
       <a href="#photos" data-v="photos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg><span class="lbl">Photos</span><span class="count" id="navPhotos" hidden></span></a>
       <a href="#stories" data-v="stories"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg><span class="lbl">Stories</span><span class="count" id="navStories" hidden></span></a>
       <a href="#music" data-v="music"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg><span class="lbl">Music library</span></a>
-      <a href="#soon" data-v="soon" class="soon" data-what="The video editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10.5 9.5v5l4-2.5z" fill="currentColor"/></svg><span class="lbl">Video editor</span><span class="tag">Soon</span></a>
-      <a href="#soon" data-v="soon" class="soon" data-what="Post approval"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20l16-8L4 4l2 8zM6 12h7"/></svg><span class="lbl">Approve posts</span><span class="tag">Soon</span></a>
-      <a href="#soon" data-v="soon" class="soon" data-what="Blog publishing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg><span class="lbl">Blog &amp; portfolio</span><span class="tag">Soon</span></a>
-      <a href="#soon" data-v="soon" class="soon" data-what="The posting schedule"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span class="lbl">Schedule</span><span class="tag">Soon</span></a>
+      <a href="#editor" data-v="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10.5 9.5v5l4-2.5z" fill="currentColor"/></svg><span class="lbl">Video editor</span></a>
+      <a href="#approve" data-v="approve"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20l16-8L4 4l2 8zM6 12h7"/></svg><span class="lbl">Approve posts</span><span class="count" id="navApprove" hidden></span></a>
+      <a href="#blog" data-v="blog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg><span class="lbl">Blog &amp; portfolio</span></a>
+      <a href="#schedule" data-v="schedule"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span class="lbl">Schedule</span><span class="count" id="navSchedule" hidden></span></a>
       <div class="eyebrow nav-label">Setup</div>
       <a href="#settings" data-v="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="lbl">Settings</span></a>
     </nav>
@@ -45,6 +45,10 @@
     <section class="view" id="v-review" hidden></section>
     <section class="view" id="v-photos" hidden></section>
     <section class="view" id="v-stories" hidden></section>
+    <section class="view" id="v-editor" hidden></section>
+    <section class="view" id="v-approve" hidden></section>
+    <section class="view" id="v-schedule" hidden></section>
+    <section class="view" id="v-blog" hidden></section>
     <section class="view" id="v-music" hidden></section>
     <section class="view" id="v-settings" hidden></section>
   </main>

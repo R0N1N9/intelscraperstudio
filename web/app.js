@@ -1,4 +1,5 @@
 // intelscraperstudio UI: talks to the local engine at /api.
+import { install as installPosting } from './posting.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,19 +36,17 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'review', 'photos', 'stories', 'music', 'settings'];
+const VIEWS = ['studio', 'review', 'photos', 'stories', 'editor', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
-  if (v === 'soon') return;
   const view = VIEWS.includes(v) ? v : 'studio';
   if (view === 'review' && arg) state.shootId = +arg;
   if (view === 'photos' && arg) state.photoShoot = +arg;
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === view));
-  render[view]();
+  render[view](arg);
   $('#main').scrollTop = 0;
 }
-$$('#nav a.soon').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); toast(`${a.dataset.what} arrives in the next build step`); }));
 addEventListener('hashchange', route);
 const current = () => VIEWS.find((n) => !$('#v-' + n).hidden);
 
@@ -189,6 +188,7 @@ function summary(j) {
   if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
+  if (j.kind === 'site') return `Site built with ${plural(r.posts, 'post')}${r.removed ? `, ${r.removed} old files removed` : ''}. Open Preview to see it`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
   return j.message;
 }
@@ -509,7 +509,7 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
@@ -717,7 +717,7 @@ async function pollJobs(soon = false) {
     if (finished.length) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
       finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
-      if (current() === 'photos' && $('#photoGrid')) { /* keep the open photo and its sliders */ } else if (current() !== 'review') render[current()](); else render.review();
+      if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();
     } else if (running.size && current() === 'studio') {
       await refreshShoots();
       const grid = $('.shoots'); if (grid) grid.innerHTML = state.shoots.map(shootCard).join('');
@@ -766,11 +766,13 @@ function drawTopo() {
   m.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
 }
 
+const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON });
+
 // ------------------------------------------------------------ boot
 (async function boot() {
   drawTopo();
   let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(drawTopo, 300); });
-  await Promise.all([refreshStatus(), refreshShoots().catch(() => {}), refreshTracks().catch(() => {}), refreshStories().catch(() => {})]);
+  await Promise.all([refreshStatus(), refreshShoots().catch(() => {}), refreshTracks().catch(() => {}), refreshStories().catch(() => {}), posting.loadPosts().catch(() => {})]);
   route();
   pollJobs(); pollSources();
   setInterval(refreshStatus, 5000);

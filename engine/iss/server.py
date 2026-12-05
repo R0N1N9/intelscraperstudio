@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, photo, prompt, publish, story, style, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, photo, posts, prompt, publish, site, story, style, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -104,6 +104,9 @@ class Settings(BaseModel):
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
     photos_root: str | None = None
+    site_root: str | None = None
+    site_title: str | None = None
+    site_intro: str | None = None
     auto_drive_stories: bool | None = None
     story_seconds: float | None = None
     story_music: bool | None = None
@@ -474,6 +477,175 @@ def _reveal(p: Path) -> None:
         subprocess.Popen(["open", "-R", str(p)])
     else:
         subprocess.Popen(["xdg-open", str(p.parent)])
+
+
+# ---------------------------------------------------------------- video editor
+
+class SegIn(BaseModel):
+    clip_id: int
+    start: float = 0
+    length: float = 4
+
+
+class StoryEditIn(BaseModel):
+    title: str | None = None
+    segments: list[SegIn]
+    track_id: int | None = None
+    aspect: str | None = None
+    look: str | None = None
+    sync: str | None = None
+    camera_sound: bool = True
+
+
+@app.get("/api/stories/{story_id}/plan")
+def story_full_plan(story_id: int):
+    """Everything the editor needs: the story's plan and the shoot's clips it can use."""
+    with db.session() as con:
+        st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not st:
+            raise HTTPException(404, "No such story")
+        clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, "
+                                    "best_start, best_end, recorded_at, path FROM clips WHERE shoot_id=? ORDER BY recorded_at",
+                                    (st["shoot_id"],)))
+    for c in clips:
+        c["final"] = _eff(c)
+        c["usable"] = c["status"] == "analyzed" and Path(c.pop("path")).exists() and (
+            c["kind"] == "video" or c["src_name"].lower().endswith(tuple(story.PHOTO_OK)))
+    return {"story": {k: st[k] for k in ("id", "shoot_id", "title", "path", "duration")}, "plan": st["plan"],
+            "clips": clips}
+
+
+@app.post("/api/stories/{story_id}/edit")
+def edit_story(story_id: int, body: StoryEditIn):
+    """Render a hand-edited version as a new story. The original story stays as it is."""
+    try:
+        plan = story.plan_from_edit(story_id, body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (edited)", lambda p: story.render_story(plan, p))
+
+
+# ---------------------------------------------------------------- posts & schedule
+
+class PostIn(BaseModel):
+    title: str | None = None
+    caption: str | None = None
+    hashtags: list[str] | None = None
+    platform: str | None = None
+    status: str | None = None
+    scheduled_at: str | None = None
+    clear_schedule: bool = False
+    link: str | None = None
+    in_site: bool | None = None
+    blog: str | None = None
+
+
+@app.get("/api/posts")
+def list_posts():
+    return {"posts": posts.listing(), "platforms": {k: v["name"] for k, v in posts.PLATFORMS.items()}}
+
+
+@app.patch("/api/posts/{pid}")
+def update_post(pid: int, body: PostIn):
+    changes = body.model_dump(exclude_none=True)
+    if changes.pop("clear_schedule", False):
+        changes["scheduled_at"] = None
+    try:
+        return posts.update(pid, changes)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/posts/{pid}")
+def skip_post(pid: int):
+    posts.remove(pid)
+    return {"ok": True}
+
+
+@app.post("/api/posts/{pid}/reveal")
+def reveal_post(pid: int):
+    try:
+        p = posts.get(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    if not p["media"] or not Path(p["media"]).exists():
+        raise HTTPException(404, "The file was moved or deleted")
+    _reveal(Path(p["media"]))
+    return {"ok": True}
+
+
+@app.get("/api/posts/{pid}/thumb")
+def post_thumb(pid: int):
+    try:
+        p = posts.get(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    t = p.get("thumb")
+    if not t or not Path(t).exists():
+        raise HTTPException(404, "No thumbnail")
+    return FileResponse(t, media_type="image/jpeg")
+
+
+@app.get("/api/posts/{pid}/media")
+def post_media(pid: int):
+    try:
+        p = posts.get(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    if not p["media"] or not Path(p["media"]).exists():
+        raise HTTPException(404, "The file was moved or deleted")
+    return FileResponse(p["media"])
+
+
+@app.post("/api/schedule/suggest")
+def suggest_schedule():
+    return {"scheduled": posts.suggest_times()}
+
+
+@app.get("/api/schedule.ics")
+def schedule_ics():
+    return Response(posts.ics(), media_type="text/calendar",
+                    headers={"Content-Disposition": 'attachment; filename="posting-schedule.ics"'})
+
+
+# ---------------------------------------------------------------- blog & portfolio
+
+@app.post("/api/posts/{pid}/draft")
+def draft_blog(pid: int):
+    """Write a first draft of a post's write-up (replaces what's there)."""
+    try:
+        p = posts.get(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    d = site.draft(p)
+    posts.update(pid, {"blog": d["body"]})
+    return d
+
+
+@app.post("/api/site/build")
+def build_site():
+    try:
+        site._check_root(site.root())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("site", "Building your site", site.build, pool="music")
+
+
+@app.post("/api/site/reveal")
+def reveal_site():
+    f = site.resolve("index.html")
+    if not f:
+        raise HTTPException(404, "Build the site first")
+    _reveal(f)
+    return {"ok": True}
+
+
+@app.get("/site/{rel:path}")
+def site_preview(rel: str = ""):
+    f = site.resolve(rel)
+    if not f:
+        raise HTTPException(404, "Not in the site. Build it first.")
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- photos

@@ -80,17 +80,18 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - [ ] Vertical reframing (subject tracking), stabilization, title and captions
 - [ ] Render with NVENC: 9:16 Short/Reel and 16:9 full video
 
-### 3. Approval and publishing
+### 3. Editing, approval and publishing: done (manual posting)
 
-- [ ] Approve-posts screen with platform previews
-- [ ] YouTube Data API upload and scheduling
-- [ ] Instagram Graph API. Needs a free Creator or Business account.
-- [ ] Posting schedule with suggested times
+- [x] Video editor: reorder, trim, add and remove clips; song, beat sync, format, look; renders a new story
+- [x] Approve-posts queue: platform, words, approve / skip, post now (copy + open upload page), mark posted with link
+- [x] Posting schedule: suggested times, one per platform a day, in-app reminders, `.ics` calendar export
+- [ ] ~~YouTube Data API / Instagram Graph API upload~~: dropped. The user chose no API credentials;
+  posting stays manual.
 
 ### 4. Writing and blog
 
-- [ ] Titles, descriptions, hashtags and blog drafts via the Claude API, in the user's caption voice
-- [ ] Blog/portfolio publishing (WordPress, Ghost, or a generated static site)
+- [x] Blog drafts from the shoot's facts: local language model (Ollama) when running, otherwise a template
+- [x] Blog/portfolio as a generated static site; only files the app wrote are ever changed
 - [x] Photo culling and basic edits (done in step 1b; raw files need real-file testing)
 
 ## Known limits in step 1
@@ -105,7 +106,10 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   It does not learn which kinds of shots you pick, your transitions, titles, speed ramps or sound design. Cut detection
   sees hard cuts; dissolves are mostly missed. Tested on synthetic edits with known cut timing, not on real uploads.
 - **Vertical output** crops the centre of the frame; it does not follow the subject yet.
-- **Posting** is manual (copy caption, open upload page). Direct upload needs your own YouTube/Instagram API access.
+- **Posting** is manual by design (copy caption, open upload page, mark posted). Reminders only fire while the app is
+  open; the calendar file covers the rest. Suggested times are general rules of thumb.
+- **Video editor** works on whole clips in a list, not on a timeline with transitions, titles or speed changes. Scenes in
+  an edited story follow the clips' original scene labels.
 - **Photos:** scoring thresholds come from synthetic pictures and need a pass on real ones. Raw support through
   `rawpy` is written but has not been run on a real ARW or DNG. Crops are from the centre only; there is no
   straighten, local adjustment or noise reduction.

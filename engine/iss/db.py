@@ -96,6 +96,25 @@ CREATE TABLE IF NOT EXISTS style_videos (
     stats TEXT,               -- JSON: shot lengths, cuts, picture and music measurements
     error TEXT
 );
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY,
+    kind TEXT,                -- story | photo
+    ref_id INTEGER,           -- stories.id or clips.id
+    platform TEXT,
+    status TEXT DEFAULT 'draft',  -- draft | approved | posted | skipped
+    title TEXT,
+    caption TEXT,
+    hashtags TEXT,            -- JSON list
+    media TEXT,
+    thumb TEXT,
+    scheduled_at TEXT,        -- UTC
+    posted_at TEXT,
+    link TEXT,                -- where it was posted, for the site
+    in_site INTEGER DEFAULT 0,
+    blog TEXT,                -- the write-up on the site
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(kind, ref_id)
+);
 """
 
 # Columns added after the first release; older catalogs get them on start-up.
@@ -103,7 +122,7 @@ MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
                         "edit": "TEXT", "exported": "TEXT"},  # photo edit settings, last export
               "stories": {"pack": "TEXT"}}  # pack = JSON: thumbnail, title, caption, hashtags
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags"}
 
 
 def db_path():

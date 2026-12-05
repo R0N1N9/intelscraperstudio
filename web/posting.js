@@ -1,0 +1,304 @@
+// The video editor, post approval, schedule and blog screens. Nothing here uploads anything:
+// posting is done by you, on the platform's own page, with the caption already copied.
+export function install(ctx) {
+  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON } = ctx;
+
+  const LOOK_NAMES = { '': 'Natural', warm: 'Warm', cool: 'Cool', vivid: 'Vivid', bw: 'Black & white' };
+  const ASPECT_NAMES = { '16:9': 'Widescreen 16:9', '9:16': 'Vertical 9:16', '1:1': 'Square 1:1' };
+  const SYNC_NAMES = { off: 'Ignore the beat', loose: 'Nudge onto nearby beats', tight: 'Every cut on a beat', energy: 'Follow the energy' };
+  const thumbOf = (p) => `/api/posts/${p.id}/thumb?v=${encodeURIComponent(p.thumb || '')}`;
+  const localInput = (iso) => { if (!iso) return ''; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  const tagsIn = (s) => s.split(/[\s,]+/).filter(Boolean);
+  async function copyWords(p) {
+    try { await navigator.clipboard.writeText([p.caption, (p.hashtags || []).join(' ')].filter(Boolean).join('\n\n')); return true; } catch { return false; }
+  }
+  // "Post now": copy the words, show the file, open the platform's upload page. You do the rest.
+  async function postNow(p) {
+    const ok = await copyWords(p);
+    api(`/posts/${p.id}/reveal`, { method: 'POST' }).catch(() => {});
+    if (p.upload_url) open(p.upload_url, '_blank', 'noopener');
+    toast(ok ? 'Caption copied and the file’s folder is open. Drop it into the upload page, then mark it posted.' : 'The file’s folder is open. Drop it into the upload page, then mark it posted.');
+  }
+
+  async function loadPosts() {
+    const r = await api('/posts');
+    state.posts = r.posts; state.platforms = r.platforms;
+    badges();
+    return r.posts;
+  }
+  function badges() {
+    const ps = state.posts || [];
+    const drafts = ps.filter((p) => p.status === 'draft' && p.exists).length;
+    const due = ps.filter((p) => p.due).length;
+    $('#navApprove').hidden = !drafts; $('#navApprove').textContent = drafts;
+    $('#navSchedule').hidden = !due; $('#navSchedule').textContent = due;
+  }
+
+  // ---------------------------------------------------------------- video editor
+  render.editor = async (arg) => {
+    const v = $('#v-editor');
+    if (!arg) {
+      const list = state.stories;
+      v.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">Video editor</span><h1>Choose a story to edit</h1></div></div>
+        <div class="ai-note">${ICON.spark}<span>Change the order of clips, where each one starts and how long it runs, the song, the format and the look. Rendering makes a new story; the original stays as it is.</span></div>
+        ${list.length ? `<div class="stack">${list.map((s) => `<div class="card-detect"><div class="ico">${ICON.film}</div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}</small></div><a class="btn" href="#editor/${s.id}">Edit</a></div>`).join('')}</div>`
+          : '<div class="empty"><b>No stories yet</b><span>Build a story first on the Stories screen, then fine-tune it here.</span></div>'}`;
+      return;
+    }
+    v.innerHTML = '<div class="empty">Loading the story…</div>';
+    let d;
+    try { d = await api(`/stories/${arg}/plan`); } catch (e) { v.innerHTML = `<div class="empty"><b>${esc(e.message)}</b><a class="btn" href="#editor">Back</a></div>`; return; }
+    const plan = d.plan || {};
+    const byId = Object.fromEntries(d.clips.map((c) => [c.id, c]));
+    state.ed = {
+      id: +arg, clips: d.clips, byId,
+      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), label: sc.label }))),
+      title: plan.title || d.story.title, track_id: plan.track?.id || 0,
+      aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', sync: plan.sync || 'off',
+      camera_sound: plan.render?.camera_sound !== false, sel: 0,
+    };
+    drawEditor();
+  };
+
+  function drawEditor() {
+    const v = $('#v-editor');
+    const e = state.ed;
+    const total = e.segs.reduce((a, s) => a + s.length, 0);
+    const songs = state.tracks.filter((t) => t.status === 'analyzed');
+    const usable = e.clips.filter((c) => c.usable);
+    const sel = e.segs[e.sel];
+    const sc = sel && e.byId[sel.clip_id];
+    v.innerHTML = `
+      <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
+        <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Cancel</a><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
+      <div class="ed">
+        <div class="stack" style="min-width:0">
+          <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
+          ${sel ? `<div class="row-sw dim" style="font-size:12.5px"><span>Clip ${e.sel + 1}: <b style="color:var(--fg);font-weight:500">${esc(sc?.src_name || 'missing clip')}</b>${sc?.kind === 'video' ? ` · ${fmtDur(sc.duration)} long` : ' · photo'}</span>
+            ${sc?.kind === 'video' ? '<span style="display:flex;gap:6px"><button class="btn sm" id="edIn">Set start here</button><button class="btn sm" id="edOut">Set end here</button><button class="btn sm" id="edPlay">Play this cut</button></span>' : ''}</div>` : ''}
+          <div class="panel"><div class="ed-list" id="edList">${e.segs.map((s, i) => {
+            const c = e.byId[s.clip_id];
+            return `<div class="ed-row ${i === e.sel ? 'on' : ''}" data-i="${i}">
+              <span class="mono dim">${i + 1}</span><img src="/api/clips/${s.clip_id}/thumb" alt="" loading="lazy">
+              <span class="ed-name"><b>${esc(c?.src_name || 'Missing clip')}</b><small class="dim">${esc(s.label || '')}</small></span>
+              ${c?.kind === 'video' ? `<label class="ed-num">Start<input class="input mono" type="number" step="0.1" min="0" data-k="start" value="${s.start}"></label>` : '<span class="ed-num dim">Photo</span>'}
+              <label class="ed-num">Length<input class="input mono" type="number" step="0.1" min="0.5" max="30" data-k="length" value="${s.length}"></label>
+              <span class="ed-btns"><button class="btn ghost sm" data-mv="-1" title="Move earlier" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost sm" data-mv="1" title="Move later" ${i < e.segs.length - 1 ? '' : 'disabled'}>↓</button><button class="btn ghost sm" data-rm title="Take out of the story">✕</button></span>
+            </div>`;
+          }).join('') || '<div class="empty" style="margin:12px">No clips. Add one below.</div>'}</div></div>
+          <div class="row-in"><select class="input" id="edAdd" aria-label="Clip to add">${usable.map((c) => `<option value="${c.id}">${esc(c.src_name)} · ${c.kind === 'video' ? fmtDur(c.duration) : 'photo'}${c.final === 'reject' ? ' · rejected' : ''}</option>`).join('')}</select><button class="btn" id="edAddBtn" ${usable.length ? '' : 'disabled'}>Add after clip ${e.segs.length ? e.sel + 1 : ''}</button></div>
+        </div>
+        <div class="panel pad stack ed-side">
+          <div class="field"><label for="edTitle">Title</label><input class="input" id="edTitle" maxlength="100" value="${esc(e.title)}"></div>
+          <div class="field"><label for="edAspect">Format</label><select class="input" id="edAspect">${Object.entries(ASPECT_NAMES).map(([k, n]) => `<option value="${k}" ${e.aspect === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="edLook">Look</label><select class="input" id="edLook">${Object.entries(LOOK_NAMES).map(([k, n]) => `<option value="${k}" ${e.look === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select></div>
+          <div class="field"><label for="edSync">Cuts and the beat</label><select class="input" id="edSync" ${e.track_id ? '' : 'disabled'}>${Object.entries(SYNC_NAMES).map(([k, n]) => `<option value="${k}" ${e.sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+            <span class="dim" style="font-size:11.5px">Anything but “Ignore the beat” moves your cut points onto the song’s beats, so lengths may shift a little.</span></div>
+          <div class="row-sw"><span>Keep the camera sound</span><button class="switch" role="switch" id="edCam" aria-checked="${e.camera_sound}" aria-label="Keep the camera sound"></button></div>
+          <div class="sep"></div>
+          <span class="dim" style="font-size:12px">Total ${fmtDur(total)}. Click a row to preview it. In the player, pause where you want a clip to start or end and use the buttons under it.</span>
+        </div>
+      </div>`;
+    const vid = $('#edVid');
+    if (vid && sel) {
+      vid.addEventListener('loadedmetadata', () => { vid.currentTime = sel.start; }, { once: true });
+      let stopAt = 0;
+      vid.ontimeupdate = () => { if (stopAt && vid.currentTime >= stopAt) { vid.pause(); stopAt = 0; } };
+      $('#edPlay').onclick = () => { vid.currentTime = sel.start; stopAt = sel.start + sel.length; vid.play().catch(() => {}); };
+      $('#edIn').onclick = () => { const end = sel.start + sel.length; sel.start = +vid.currentTime.toFixed(1); sel.length = +Math.max(0.5, Math.min(30, end - sel.start)).toFixed(1); drawEditor(); };
+      $('#edOut').onclick = () => { if (vid.currentTime <= sel.start + 0.4) return toast('Set the end after the start'); sel.length = +Math.min(30, vid.currentTime - sel.start).toFixed(1); drawEditor(); };
+    }
+    $$('.ed-row', v).forEach((row) => {
+      const i = +row.dataset.i;
+      row.onclick = (ev) => { if (ev.target.closest('input,button')) return; e.sel = i; drawEditor(); };
+      $$('input', row).forEach((inp) => (inp.onchange = () => { const n = +inp.value; if (Number.isFinite(n)) e.segs[i][inp.dataset.k] = Math.max(inp.dataset.k === 'length' ? 0.5 : 0, Math.min(inp.dataset.k === 'length' ? 30 : 1e5, n)); e.sel = i; drawEditor(); }));
+      $$('[data-mv]', row).forEach((b) => (b.onclick = () => { const j = i + +b.dataset.mv; [e.segs[i], e.segs[j]] = [e.segs[j], e.segs[i]]; e.sel = j; drawEditor(); }));
+      $('[data-rm]', row).onclick = () => { e.segs.splice(i, 1); e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor(); };
+    });
+    $('#edAddBtn').onclick = () => {
+      const c = e.byId[+$('#edAdd').value];
+      const start = c.kind === 'video' ? +(c.best_start || 0).toFixed(1) : 0;
+      const length = c.kind === 'video' ? +Math.max(0.5, Math.min(5, (c.best_end || c.duration || 4) - start)).toFixed(1) : 3;
+      const at = e.segs.length ? e.sel + 1 : 0;
+      e.segs.splice(at, 0, { clip_id: c.id, start, length, label: e.segs[e.sel]?.label || '' });
+      e.sel = at; drawEditor();
+    };
+    $('#edTitle').oninput = (ev) => (e.title = ev.target.value);
+    $('#edAspect').onchange = (ev) => (e.aspect = ev.target.value);
+    $('#edLook').onchange = (ev) => (e.look = ev.target.value);
+    $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; drawEditor(); };
+    $('#edSync').onchange = (ev) => (e.sync = ev.target.value);
+    $('#edCam').onclick = (ev) => { e.camera_sound = !e.camera_sound; ev.target.setAttribute('aria-checked', e.camera_sound); };
+    $('#edRender').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length }) => ({ clip_id, start, length })), track_id: e.track_id || null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound } });
+        toast('Rendering the new version. It appears on the Stories screen when it is done.');
+        pollJobs(true); location.hash = '#stories';
+      } catch (err) { toast(err.message); ev.target.disabled = false; }
+    };
+  }
+
+  // ---------------------------------------------------------------- approve posts
+  const TABS = [['draft', 'To review'], ['approved', 'Approved'], ['posted', 'Posted'], ['skipped', 'Skipped']];
+  render.approve = async () => {
+    const v = $('#v-approve');
+    await loadPosts().catch((e) => toast(e.message));
+    const ps = state.posts || [];
+    const tab = state.postTab || 'draft';
+    const shown = ps.filter((p) => p.status === tab);
+    const platformOpts = (cur) => Object.entries(state.platforms || {}).map(([k, n]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(n)}</option>`).join('');
+    v.innerHTML = `
+      <div class="head"><div class="t"><span class="eyebrow">${plural(ps.filter((p) => p.status === 'draft').length, 'post')} to review</span><h1>Approve posts</h1></div>
+        <div class="seg" id="postTabs">${TABS.map(([k, n]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${n} <span class="mono dim">${ps.filter((p) => p.status === k).length}</span></button>`).join('')}</div></div>
+      <div class="ai-note">${ICON.spark}<span>Every finished story and exported photo lands here with its words. Check them, pick where it goes and approve it. Approved posts move to the Schedule. When you post, the caption is copied, the file’s folder opens and the platform’s upload page opens: you upload it yourself, then mark it posted.</span></div>
+      ${shown.length ? `<div class="posts">${shown.map((p) => `
+        <div class="panel post" data-p="${p.id}">
+          <div class="post-media">${p.exists ? `<img src="${thumbOf(p)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph dim',textContent:'No thumbnail'}))">` : '<div class="ph dim">The file was moved or deleted</div>'}
+            <span class="chip">${p.kind === 'story' ? 'Video' : 'Photo'}</span></div>
+          <div class="stack" style="gap:8px;padding:12px 14px 14px">
+            <div class="field"><label>Post to</label><select class="input" data-f="platform">${platformOpts(p.platform)}</select></div>
+            <div class="field"><label>Title <span class="dim mono" data-count="title">${(p.title || '').length}/100</span></label><input class="input" data-f="title" maxlength="100" value="${esc(p.title)}"></div>
+            <div class="field"><label>Caption <span class="dim mono" data-count="caption">${(p.caption || '').length}/2200</span></label><textarea class="input" data-f="caption" rows="3" maxlength="2200">${esc(p.caption)}</textarea></div>
+            <div class="field"><label>Hashtags</label><input class="input mono" data-f="hashtags" style="font-size:12px" value="${esc((p.hashtags || []).join(' '))}"></div>
+            ${p.status === 'posted' ? `<div class="field"><label>Link to the post (shown on your site)</label><input class="input mono" data-f="link" placeholder="https://" value="${esc(p.link || '')}"></div>
+              <span class="dim" style="font-size:12px">Posted ${fmtDate(p.posted_at)}</span>` : ''}
+            ${p.scheduled_at && p.status === 'approved' ? `<span class="dim" style="font-size:12px">Scheduled for ${new Date(p.scheduled_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
+            <div class="post-acts">
+              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>
+              ${p.status === 'draft' ? '<button class="btn sm ghost" data-a="skip">Skip</button><button class="btn sm primary" data-a="approve">Approve</button>' : ''}
+              ${p.status === 'approved' ? '<button class="btn sm ghost" data-a="draft">Back to review</button><button class="btn sm" data-a="post" ' + (p.exists ? '' : 'disabled') + '>Post now</button><button class="btn sm primary" data-a="posted">Mark posted</button>' : ''}
+              ${p.status === 'posted' ? '<button class="btn sm ghost" data-a="approved">Not posted yet</button>' : ''}
+              ${p.status === 'skipped' ? '<button class="btn sm" data-a="draft">Put back</button>' : ''}
+            </div>
+          </div>
+        </div>`).join('')}</div>`
+        : `<div class="empty"><b>${tab === 'draft' ? 'Nothing to review' : 'Nothing here'}</b><span>${tab === 'draft' ? 'Finished stories with a post pack and exported photos show up here.' : ''}</span></div>`}`;
+    $$('#postTabs button', v).forEach((b) => (b.onclick = () => { state.postTab = b.dataset.t; render.approve(); }));
+    $$('[data-p]', v).forEach((el) => {
+      const id = +el.dataset.p;
+      const val = (f) => $(`[data-f="${f}"]`, el)?.value;
+      const words = () => { const b = { title: val('title'), caption: val('caption'), hashtags: tagsIn(val('hashtags')), platform: val('platform') }; if (val('link') !== undefined) b.link = val('link'); return b; };
+      const save = (extra = {}) => api(`/posts/${id}`, { method: 'PATCH', body: { ...words(), ...extra } });
+      $$('[data-f="title"],[data-f="caption"]', el).forEach((i) => (i.oninput = () => ($(`[data-count="${i.dataset.f}"]`, el).textContent = `${i.value.length}/${i.dataset.f === 'title' ? 100 : 2200}`)));
+      $$('[data-a]', el).forEach((b) => (b.onclick = async () => {
+        const a = b.dataset.a;
+        try {
+          if (a === 'save') { await save(); toast('Saved'); return; }
+          if (a === 'copy') { const p = await save(); toast((await copyWords(p)) ? 'Caption and hashtags copied' : 'Could not copy. Select the text and copy it by hand.'); return; }
+          if (a === 'post') { const p = await save(); await postNow({ ...p, upload_url: (state.posts.find((x) => x.id === id) || {}).upload_url }); return; }
+          if (a === 'skip') { await api(`/posts/${id}`, { method: 'DELETE' }); toast('Skipped. The file is not touched.'); }
+          else { await save({ status: a === 'approve' ? 'approved' : a }); toast({ approve: 'Approved. Give it a time on the Schedule.', approved: 'Moved back to approved', posted: 'Marked as posted. Add the link so your site can point to it.', draft: 'Back in the review list' }[a] || 'Saved'); }
+          render.approve();
+        } catch (err) { toast(err.message); }
+      }));
+    });
+  };
+
+  // ---------------------------------------------------------------- schedule
+  render.schedule = async () => {
+    const v = $('#v-schedule');
+    await loadPosts().catch((e) => toast(e.message));
+    const ps = (state.posts || []).filter((p) => p.status === 'approved');
+    const when = ps.filter((p) => p.scheduled_at).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
+    const unset = ps.filter((p) => !p.scheduled_at);
+    const days = new Map();
+    when.forEach((p) => { const k = new Date(p.scheduled_at).toDateString(); if (!days.has(k)) days.set(k, []); days.get(k).push(p); });
+    const row = (p) => `<div class="sched-row ${p.due ? 'due' : ''}" data-p="${p.id}">
+        ${p.exists ? `<img src="${thumbOf(p)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="ph dim">Missing</span>'}
+        <span class="ed-name"><b>${esc(p.title || 'Untitled')}</b><small class="dim">${esc(p.platform_name)}${p.due ? ' · <span style="color:var(--accent)">time to post</span>' : ''}</small></span>
+        <input class="input mono" type="datetime-local" data-when value="${localInput(p.scheduled_at)}" aria-label="When to post">
+        <span class="ed-btns">${p.scheduled_at ? '<button class="btn ghost sm" data-clear title="Take the time off">Clear</button>' : ''}<button class="btn sm" data-post ${p.exists ? '' : 'disabled'}>Post now</button><button class="btn sm primary" data-done>Mark posted</button></span>
+      </div>`;
+    const notifyOk = 'Notification' in window && Notification.permission === 'granted';
+    v.innerHTML = `
+      <div class="head"><div class="t"><span class="eyebrow">${plural(when.length, 'post')} scheduled${unset.length ? ` · ${unset.length} without a time` : ''}</span><h1>Schedule</h1></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="suggest" ${unset.length ? '' : 'disabled'}>Suggest times</button><a class="btn" href="/api/schedule.ics" download="posting-schedule.ics">Download calendar file</a></span></div>
+      <div class="ai-note">${ICON.spark}<span>Nothing is posted automatically. While this app is open it reminds you when a post is due${notifyOk ? '' : ' (<button class="btn sm" id="notifyOn">turn on desktop reminders</button>)'}. For reminders on your phone, download the calendar file and open it in Google Calendar, Outlook or Apple Calendar: each post becomes an event with its caption and a 10-minute alarm. Suggested times are general rules of thumb, at most one post per platform a day; change any of them.</span></div>
+      ${unset.length ? `<div class="stack"><h2>Needs a time</h2><div class="panel">${unset.map(row).join('')}</div></div>` : ''}
+      ${[...days].map(([k, list]) => `<div class="stack"><h2>${new Date(list[0].scheduled_at).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</h2><div class="panel">${list.map(row).join('')}</div></div>`).join('')}
+      ${ps.length ? '' : '<div class="empty"><b>Nothing approved yet</b><span>Approve posts first; they show up here to be given a time.</span><a class="btn" href="#approve">Approve posts</a></div>'}`;
+    if ($('#notifyOn')) $('#notifyOn').onclick = async () => { await Notification.requestPermission(); render.schedule(); };
+    $('#suggest').onclick = async () => { const r = await api('/schedule/suggest', { method: 'POST' }); toast(`${plural(r.scheduled.length, 'post')} given a time`); render.schedule(); };
+    $$('[data-p]', v).forEach((el) => {
+      const id = +el.dataset.p;
+      const p = ps.find((x) => x.id === id);
+      $('[data-when]', el).onchange = async (ev) => { try { if (!ev.target.value) return; await api(`/posts/${id}`, { method: 'PATCH', body: { scheduled_at: new Date(ev.target.value).toISOString() } }); render.schedule(); } catch (err) { toast(err.message); } };
+      if ($('[data-clear]', el)) $('[data-clear]', el).onclick = async () => { await api(`/posts/${id}`, { method: 'PATCH', body: { clear_schedule: true } }); render.schedule(); };
+      $('[data-post]', el).onclick = () => postNow(p);
+      $('[data-done]', el).onclick = async () => { await api(`/posts/${id}`, { method: 'PATCH', body: { status: 'posted' } }); toast('Marked as posted. Add its link under Approve posts → Posted for your site.'); render.schedule(); };
+    });
+  };
+
+  // reminders while the app is open
+  const told = new Set(JSON.parse(localStorage.getItem('iss-reminded') || '[]'));
+  async function remind() {
+    try {
+      await loadPosts();
+      for (const p of state.posts.filter((x) => x.due && !told.has(`${x.id}@${x.scheduled_at}`))) {
+        told.add(`${p.id}@${p.scheduled_at}`);
+        toast(`Time to post: ${p.title || 'a post'} on ${p.platform_name}`);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          const n = new Notification('Time to post', { body: `${p.title || ''} · ${p.platform_name}`, tag: `post-${p.id}` });
+          n.onclick = () => { focus(); location.hash = '#schedule'; };
+        }
+      }
+      localStorage.setItem('iss-reminded', JSON.stringify([...told].slice(-200)));
+    } catch { /* engine restarting */ }
+  }
+  setInterval(remind, 60000);
+  setTimeout(remind, 3000);
+
+  // ---------------------------------------------------------------- blog & portfolio
+  render.blog = async () => {
+    const v = $('#v-blog');
+    await loadPosts().catch((e) => toast(e.message));
+    const c = state.status?.config || {};
+    const ps = (state.posts || []).filter((p) => p.status !== 'skipped' && p.exists);
+    const inSite = ps.filter((p) => p.in_site).length;
+    v.innerHTML = `
+      <div class="head"><div class="t"><span class="eyebrow">${plural(inSite, 'post')} on the site</span><h1>Blog &amp; portfolio</h1></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="/site/" target="_blank" rel="noopener">Preview</a><button class="btn" id="siteFolder">Show folder</button><button class="btn primary" id="siteBuild">Build site</button></span></div>
+      <div class="ai-note">${ICON.spark}<span>Builds a plain website on this PC: a home page with your chosen posts and a page for each, with its video or photo, your write-up and a link to where you posted it. Open it in a browser, or upload the folder to any static web host. No account or server is needed, and the app only ever changes files it made inside that folder.</span></div>
+      <div class="panel pad stack" style="max-width:900px">
+        <div style="display:flex;gap:12px;flex-wrap:wrap"><div class="field" style="flex:1;min-width:200px"><label for="siteTitle">Site title</label><input class="input" id="siteTitle" maxlength="80" value="${esc(c.site_title || 'Portfolio')}"></div>
+        <div class="field" style="flex:2;min-width:260px"><label for="siteIntro">One line about you</label><input class="input" id="siteIntro" maxlength="300" value="${esc(c.site_intro || '')}" placeholder="e.g. Landscape and drone films from the Pacific Northwest"></div></div>
+        <div class="field"><label for="siteRoot">Site folder (an empty folder on this PC)</label><div class="row-in"><input class="input mono" id="siteRoot" value="${esc(c.site_root || '')}"><button class="btn" id="siteBrowse">Browse…</button><button class="btn" id="siteSave">Save</button></div></div>
+      </div>
+      ${ps.length ? `<div class="stack">${ps.map((p) => `
+        <div class="panel blog-row" data-p="${p.id}">
+          <img src="${thumbOf(p)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+          <div class="stack" style="gap:8px;min-width:0;flex:1">
+            <div class="row-sw"><span><b>${esc(p.title || 'Untitled')}</b> <span class="dim" style="font-size:12px">${esc(p.platform_name)} · ${esc(p.status)}${p.link ? ' · linked' : ''}</span></span>
+              <span class="row-sw" style="gap:8px"><span class="dim" style="font-size:12.5px">On the site</span><button class="switch" role="switch" data-site aria-checked="${!!p.in_site}" aria-label="Show on the site"></button></span></div>
+            <details ${p.in_site ? 'open' : ''}><summary class="dim" style="font-size:12.5px;cursor:pointer">Write-up${p.blog ? '' : ' (empty: the caption is used)'}</summary>
+              <div class="stack" style="gap:8px;margin-top:8px">
+                <textarea class="input" data-blog rows="5" placeholder="A few paragraphs about this. Leave a blank line between paragraphs.">${esc(p.blog || '')}</textarea>
+                <div class="field"><label>Link to the post</label><input class="input mono" data-link placeholder="https://" value="${esc(p.link || '')}"></div>
+                <div class="row-sw"><span class="dim" style="font-size:11.5px" data-writer>${state.promptStatus?.model ? `Drafts are written by ${esc(state.promptStatus.model)} on this PC, from the facts of the shoot.` : 'Drafts use a simple template. With Ollama running, a local model writes them.'}</span>
+                  <span style="display:flex;gap:6px"><button class="btn sm" data-draft>Write a draft</button><button class="btn sm primary" data-save>Save</button></span></div>
+              </div></details>
+          </div>
+        </div>`).join('')}</div>` : '<div class="empty"><b>No posts yet</b><span>Finished stories and exported photos appear here once they are in the post queue.</span></div>'}`;
+    $('#siteBrowse').onclick = async () => { const p = await pickFolder('Choose the site folder', 'An empty folder on this PC. The app only changes files it made there.'); if (p) $('#siteRoot').value = p; };
+    const saveSite = async () => { await api('/config', { method: 'PUT', body: { site_root: $('#siteRoot').value.trim(), site_title: $('#siteTitle').value.trim() || 'Portfolio', site_intro: $('#siteIntro').value.trim() } }); state.status = await api('/status'); };
+    $('#siteSave').onclick = () => saveSite().then(() => toast('Saved')).catch((e) => toast(e.message));
+    $('#siteBuild').onclick = async () => { try { await saveSite(); await api('/site/build', { method: 'POST' }); toast('Building your site'); pollJobs(true); } catch (e) { toast(e.message); } };
+    $('#siteFolder').onclick = () => api('/site/reveal', { method: 'POST' }).catch((e) => toast(e.message));
+    $$('[data-p]', v).forEach((el) => {
+      const id = +el.dataset.p;
+      $('[data-site]', el).onclick = async (ev) => { const on = ev.target.getAttribute('aria-checked') !== 'true'; try { await api(`/posts/${id}`, { method: 'PATCH', body: { in_site: on } }); ev.target.setAttribute('aria-checked', on); const p = state.posts.find((x) => x.id === id); if (p) p.in_site = on ? 1 : 0; $('.eyebrow', v).textContent = plural(state.posts.filter((x) => x.in_site && x.status !== 'skipped' && x.exists).length, 'post') + ' on the site'; } catch (e) { toast(e.message); } };
+      $('[data-save]', el).onclick = async () => { try { await api(`/posts/${id}`, { method: 'PATCH', body: { blog: $('[data-blog]', el).value, link: $('[data-link]', el).value } }); toast('Saved. Build the site to update it.'); } catch (e) { toast(e.message); } };
+      $('[data-draft]', el).onclick = async (ev) => {
+        const ta = $('[data-blog]', el);
+        if (ta.value.trim() && !confirm('Replace what is written with a new draft?')) return;
+        ev.target.disabled = true; ev.target.textContent = 'Writing…';
+        try { const d = await api(`/posts/${id}/draft`, { method: 'POST' }); ta.value = d.body; $('[data-writer]', el).textContent = `Draft by ${d.writer === 'template' ? 'a simple template' : d.writer}. Edit it freely.`; } catch (e) { toast(e.message); }
+        ev.target.disabled = false; ev.target.textContent = 'Write a draft';
+      };
+    });
+  };
+
+  return { loadPosts, badges };
+}

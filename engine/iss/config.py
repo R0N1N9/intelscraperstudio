@@ -34,6 +34,10 @@ def _defaults() -> dict:
         "stories_root": str(videos / "Stories"),
         # Where edited photos are exported. Also never on the drive the photos came from.
         "photos_root": str(Path.home() / "Pictures" / "intelscraperstudio"),
+        # The blog & portfolio site: a folder of plain web pages built from posts you choose.
+        "site_root": str(Path.home() / "Documents" / "intelscraperstudio site"),
+        "site_title": "Portfolio",
+        "site_intro": "",
         # When an external drive is plugged in: index it in place and build stories, no clicks.
         "auto_drive_stories": False,
         # Target length of a story video, in seconds.

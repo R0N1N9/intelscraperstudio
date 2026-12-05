@@ -543,3 +543,100 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
             res["story_notes"].append(str(e))
     progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
     return res
+
+
+# ---------------------------------------------------------------- hand edits
+
+MAX_SEGMENTS = 200
+
+
+def plan_from_edit(story_id: int, edit: dict) -> dict:
+    """Turn a hand edit of a story (clip order, in-points, lengths, song, format) into a plan to render.
+
+    edit = {"title", "segments": [{"clip_id", "start", "length"}], "track_id" (0/None = no song),
+            "aspect", "look", "sync", "camera_sound"}
+    Every value is checked against the catalog; a clip must belong to the story's shoot.
+    """
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not src:
+        raise ValueError("No such story")
+    old = src["plan"] or {}
+    segs_in = edit.get("segments") or []
+    if not segs_in:
+        raise ValueError("Add at least one clip")
+    if len(segs_in) > MAX_SEGMENTS:
+        raise ValueError(f"A story can hold at most {MAX_SEGMENTS} clips")
+    ids = {int(s["clip_id"]) for s in segs_in}
+    with db.session() as con:
+        clips = {c["id"]: c for c in db.rows(con.execute(
+            f"SELECT * FROM clips WHERE shoot_id=? AND id IN ({','.join('?' * len(ids))})", (src["shoot_id"], *ids)))}
+    label_of, grade_of = {}, {}
+    for sc in old.get("scenes", []):
+        for s in sc["segments"]:
+            label_of.setdefault(s["clip_id"], sc["label"])
+            grade_of.setdefault(s["clip_id"], s.get("grade"))
+
+    segs, labels = [], []
+    for raw in segs_in:
+        c = clips.get(int(raw["clip_id"]))
+        if not c:
+            raise ValueError("A clip in this edit is not part of the story's shoot")
+        if not Path(c["path"]).exists():
+            raise ValueError(f"{c['src_name']} is not reachable. Is its drive connected?")
+        if c["kind"] == "photo":
+            if Path(c["path"]).suffix.lower() not in PHOTO_OK:
+                raise ValueError(f"{c['src_name']} is a photo format stories can't use yet")
+            start, room = 0.0, 10.0
+            length = float(min(10.0, max(1.0, float(raw.get("length") or PHOTO_SEG))))
+        else:
+            if c.get("status") != "analyzed":
+                raise ValueError(f"{c['src_name']} hasn't been analyzed yet")
+            dur = float(c["duration"] or 0)
+            start = float(min(max(0.0, float(raw.get("start") or 0)), max(0.0, dur - 0.5)))
+            room = dur - start
+            length = float(min(room, 30.0, max(0.5, float(raw.get("length") or BASE_SEG))))
+        s = _segment(c)
+        s.update(start=round(start, 3), length=round(length, 3), win=[start, start + room])
+        if grade_of.get(c["id"]):
+            s["grade"] = grade_of[c["id"]]
+        segs.append(s)
+        labels.append(label_of.get(c["id"]) or (labels[-1] if labels else _scene_label([c])))
+
+    track = None
+    tid = edit.get("track_id")
+    if tid:
+        track = pick_track(0, int(tid))
+        if not track or not Path(track["path"]).exists():
+            raise ValueError("That song is no longer in the music library")
+    sync = edit.get("sync") if edit.get("sync") in SYNC_NOTES else "off"
+    notes = []
+    if track:
+        beats = track.get("beats") or []
+        track["offset"] = beats[0] if beats and beats[0] < 3 and sync != "off" else 0.0
+        track["beats"] = [round(b - track["offset"], 3) for b in beats]
+        track["energy"] = (track.get("energy") or [])[int(track["offset"]):]
+        if sync != "off" and len(segs) > 1:
+            lo = min(s["length"] for s in segs)
+            landed = cut_to_music(segs, track, sync, max(0.5, lo * 0.6), max(s["length"] for s in segs))
+            notes.append(f"Music: {SYNC_NOTES[sync]} ({landed} of {len(segs) - 1} cuts landed on a beat)")
+
+    scenes: list[dict] = []
+    t = 0.0
+    for s, label in zip(segs, labels):
+        s.pop("win", None)
+        if not scenes or scenes[-1]["label"] != label:
+            scenes.append({"label": label, "start": round(t, 2), "segments": []})
+        scenes[-1]["segments"].append(s)
+        t += s["length"]
+    old_render = old.get("render") or {}
+    aspect = edit.get("aspect") if edit.get("aspect") in SIZES else old_render.get("aspect", "16:9")
+    look = edit.get("look") if edit.get("look") in LOOKS else None
+    title = " ".join(str(edit.get("title") or src["title"]).split())[:120] or src["title"]
+    return {"shoot_id": src["shoot_id"], "title": title, "started_at": old.get("started_at"),
+            "duration": round(t, 2), "scenes": scenes,
+            "track": {"id": track["id"], "title": track["title"], "path": track["path"],
+                      "offset": track.get("offset", 0.0)} if track else None,
+            "render": {"aspect": aspect, "look": look, "camera_sound": edit.get("camera_sound", True) is not False},
+            "mode": old.get("mode", "recommended"), "sync": sync if track else None, "edited_from": story_id,
+            "prompt": None, "understood": [], "reader": None, "notes": ["Edited by hand", *notes]}

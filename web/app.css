@@ -227,3 +227,34 @@ a.btn{text-decoration:none}
   .view{padding:20px 16px 48px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* video editor */
+.ed{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+.ed-view{aspect-ratio:16/9;overflow:hidden;display:grid;place-items:center;background:#000}
+.ed-view video,.ed-view img{width:100%;height:100%;object-fit:contain;display:block}
+.ed-list{max-height:52vh;overflow:auto}
+.ed-row,.sched-row{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);cursor:pointer;flex-wrap:wrap}
+.ed-row:last-child,.sched-row:last-child{border-bottom:0}
+.ed-row.on{background:var(--hover);box-shadow:inset 3px 0 0 var(--accent)}
+.ed-row img,.sched-row img,.sched-row .ph{width:72px;height:42px;object-fit:cover;border-radius:4px;background:#000;flex:none;font-size:11px;display:grid;place-items:center}
+.ed-name{flex:1;min-width:140px;display:flex;flex-direction:column;overflow:hidden}
+.ed-name b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ed-name small{font-size:11.5px}
+.ed-num{display:flex;flex-direction:column;font-size:11px;color:var(--mute);gap:2px;width:84px}
+.ed-num .input{padding:4px 6px;font-size:12.5px}
+.ed-btns{display:flex;gap:4px;flex:none}
+.ed-side{position:sticky;top:12px}
+@media (max-width:980px){.ed{grid-template-columns:1fr}.ed-side{position:static}}
+/* posts */
+.posts{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.post{overflow:hidden;display:flex;flex-direction:column}
+.post-media{position:relative;aspect-ratio:16/10;background:#000;display:grid;place-items:center}
+.post-media img{width:100%;height:100%;object-fit:contain}
+.post-media .chip{position:absolute;top:8px;left:8px}
+.post-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.sched-row{cursor:default}
+.sched-row.due{box-shadow:inset 3px 0 0 var(--accent)}
+.sched-row input[type=datetime-local]{width:auto;max-width:230px;color-scheme:dark}
+.blog-row{display:flex;gap:14px;padding:12px;align-items:flex-start}
+.blog-row>img{width:150px;aspect-ratio:16/10;object-fit:cover;border-radius:6px;background:#000;flex:none}
+@media (max-width:640px){.blog-row{flex-direction:column}.blog-row>img{width:100%}}
