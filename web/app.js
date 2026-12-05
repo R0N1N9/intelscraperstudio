@@ -525,7 +525,7 @@ render.stories = () => {
   }).join('');
   const helpers = !ps ? '' : `
     <span>${ps.model ? `Requests are read by <b>${esc(ps.model)}</b>, running on this PC.` : 'Requests are read by built-in rules. For free-form wording, install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and one model; it is free and runs on this PC.'}</span>
-    <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : 'Content search needs an update: run the launcher again.'}</span>`;
+    <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
     <div class="head"><div class="t"><span class="eyebrow">${plural(made.length, 'story', 'stories')}</span><h1>Stories</h1></div>
       <span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></div>

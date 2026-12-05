@@ -49,7 +49,15 @@ def _packages() -> bool:
 
 def status() -> dict:
     model = all((model_dir() / n).exists() for n in FILES)
-    return {"ready": model and _packages(), "model": model, "packages": _packages(), "download_mb": DOWNLOAD_MB}
+    import sys
+    supported = (3, 11) <= sys.version_info[:2] <= (3, 14)
+    why = None
+    if not _packages():
+        why = ("Content search needs its packages: run the launcher again." if supported else
+               f"Content search isn't available for Python {sys.version_info[0]}.{sys.version_info[1]} yet "
+               "(it needs Python 3.11 to 3.14). Everything else works.")
+    return {"ready": model and _packages(), "model": model, "packages": _packages(), "download_mb": DOWNLOAD_MB,
+            "why": why}
 
 
 def ready() -> bool:

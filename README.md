@@ -118,7 +118,8 @@ This is why the hero shows a fractal test scene rather than real footage.
 
 ## Run it on Windows
 
-1. Install **Python 3.11+** from <https://www.python.org/downloads/>. Tick *Add python.exe to PATH*.
+1. Install **64-bit Python 3.11 to 3.14** from <https://www.python.org/downloads/windows/>. Tick *Add python.exe to PATH*.
+   Python 3.15 also works, but content search isn't available for it yet; the launcher skips it and says so.
 2. Install **FFmpeg**:
    ```bash
    winget install Gyan.FFmpeg

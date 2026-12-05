@@ -19,6 +19,15 @@ if errorlevel 1 (
   exit /b 1
 )
 
+python -c "import struct, sys; sys.exit(0 if struct.calcsize('P') == 8 and sys.version_info >= (3, 11) else 1)" >nul 2>nul
+if errorlevel 1 (
+  echo This app needs 64-bit Python 3.11 or newer. The Python on this PC is:
+  python -c "import platform; print('   ', platform.python_version(), platform.architecture()[0])"
+  echo Install the "Windows installer (64-bit)" from https://www.python.org/downloads/windows/
+  pause
+  exit /b 1
+)
+
 if not exist ".venv\Scripts\python.exe" (
   echo First run: setting things up. This takes a few minutes...
   python -m venv .venv
@@ -26,6 +35,12 @@ if not exist ".venv\Scripts\python.exe" (
 )
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt
 if errorlevel 1 goto fail
+rem Content search is optional: skip it quietly where its packages don't exist for this Python yet.
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-search.txt >nul 2>nul
+if errorlevel 1 (
+  echo Note: content search is not available for this Python version. Everything else works.
+  echo       To get it, use Python 3.14 or earlier ^(see README, "Run it on Windows"^).
+)
 
 set "PYTHONPATH=%~dp0engine"
 ".venv\Scripts\python.exe" -m iss serve %*

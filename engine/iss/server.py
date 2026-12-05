@@ -297,7 +297,7 @@ def prompt_status():
 @app.post("/api/vision/install")
 def install_vision():
     if not vision.status()["packages"]:
-        raise HTTPException(400, "Content search needs two small packages. Run the launcher again to install them.")
+        raise HTTPException(400, vision.status()["why"])
     return jobs.submit("vision", "Setting up content search", vision.download, pool="music")
 
 

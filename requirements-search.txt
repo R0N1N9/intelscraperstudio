@@ -1,0 +1,5 @@
+# Optional: content search (find clips by what is in the shot).
+# The launchers try to install these and carry on without them when they are not
+# available for this Python version (onnxruntime supports Python 3.11 to 3.14).
+onnxruntime>=1.17
+tokenizers>=0.15
