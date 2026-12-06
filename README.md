@@ -50,6 +50,7 @@ any camera that records MP4/MOV.
 
 **Photos.** A review screen for stills, with the same keys as clip review (<kbd>K</kbd> keep, <kbd>X</kbd> reject, <kbd>U</kbd> undo, arrows to move).
 - Every photo is scored on focus and light and given a keep / close call / reject verdict with reasons. Blurred, black and badly exposed frames are rejected, and rejected photos stay out of stories.
+- **Composition** is read for every photo and for each clip's best moment, and shown as a 0-100 score with its reasons: whether a sea or flat-land horizon is level (the tilt is measured to a fraction of a degree) and where it divides the frame, and whether the main subject sits on a third or the centre line or is cut off by the edge of the frame. The subject is found by a small open model that ships with the app (U2-Net, Apache-2.0, 4.6 MB; it needs the content search packages). Composition is taste, so it never rejects a shot: it is advice, and it counts for a quarter of the choice between similar shots. Press *Sort photos* to read photos and clips that were analyzed before this existed.
 - **Sorted by genre**: Landscape, Portrait, Street, Wildlife, Architecture, Aerial, Night sky, Macro, Food or Other. Filter by genre across one shoot or the whole library (*All photos*), and correct any photo's genre by hand. Genres need content search turned on (the one-time 155 MB image model); drone photos are sorted as Aerial either way.
 - **Best of each set**: bursts, and the same view recomposed within ten minutes on the same camera, form a set. The pick is the frame that is sharp, well lit and scores highest on *Looks*, a 0-100 score from LAION's open aesthetic predictor (trained on how much people like a picture), running on the same local image model. The others are held back as close calls with the reason shown. *Best of each set only* hides them; *Show the set* compares them. Without the image model, sets are bursts picked on sharpness and light.
 - **National parks**: every photo and clip is matched against National Park Service boundaries that ship with the app (all 63 national parks, plus national monuments, preserves, seashores, lakeshores and recreation areas), so it works offline. Filter by *Any national park* or one park. A photo with GPS in its EXIF is placed exactly. A camera without GPS (an A7C not paired with your phone) borrows the position of the nearest GPS-tagged file in the same shoot, such as drone footage or a phone photo, taken within an hour, and the photo says it was estimated.
@@ -248,6 +249,7 @@ engine/iss/
   publish.py   post packs: thumbnail, title, caption, hashtags
   style.py     editing style learned from finished videos
   narrate.py   scripts, subtitles (.srt), captions and voiceover
+  compose.py   composition: horizon tilt, subject placement
   speech.py    listening to clips: A-roll or B-roll, transcripts, footage for a topic
   timeline.py  timeline export for DaVinci Resolve (FCP7 XML), rough cuts from A-roll and B-roll
   photo.py     photo scoring, edits, export

@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import analyze, config, db, ingest, media
+from . import analyze, compose, config, db, ingest, media
 
 DIRECT = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 RAW = {".arw", ".dng", ".cr2", ".cr3", ".nef", ".raf", ".rw2", ".orf"}
@@ -106,6 +106,8 @@ def analyze_photo(clip_id: int) -> dict:
             lifted = np.clip(gray.astype(np.float32) * min(4.0, 0.42 / m["brightness"]), 0, 255).astype(np.uint8)
             m["focus"] = analyze.measure(lifted[None], 1.0, False, 10.0)["focus"]
         score, verdict, reasons = judge(m)
+        if not m["blocked"]:
+            reasons = compose.add_to(m, reasons, compose.measure(img))  # shown and used to pick between similar shots
         thumb = config.cache_dir("thumbs") / f"{clip_id}.jpg"
         s = 640 / max(w, h)
         cv2.imwrite(str(thumb), cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA),

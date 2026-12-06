@@ -251,6 +251,9 @@ def analyze_clip(clip_id: int) -> dict:
             proxy = config.cache_dir("proxies") / f"{clip_id}.mp4"
             make_proxy(c["path"], proxy, log_p)
         dh = dhash(frames[m.pop("best_frame")])
+        if not m["blocked"]:
+            from . import compose
+            reasons = compose.add_to(m, reasons, compose.of_file(thumb))  # the framing at the clip's best moment
         with db.session() as con:
             con.execute("""UPDATE clips SET status='analyzed', score=?, verdict=?, reasons=?, metrics=?,
                            best_start=?, best_end=?, thumb=?, proxy=?, dhash=?, duration=? WHERE id=?""",

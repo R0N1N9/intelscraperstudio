@@ -93,6 +93,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 ### 4. Writing and blog
 
 - [x] Timeline export for DaVinci Resolve (FCP7 XML pointing at the original clips)
+- [x] Composition read for photos and clips (horizon tilt, subject placement, cut-off subjects)
 - [x] A-roll and B-roll by listening (Whisper on this PC), footage for a topic, rough cut for Resolve
 - [x] Script per story (local model or template), `.srt` subtitles, burned-in captions, offline voiceover (Piper)
 - [ ] Speech-to-text for footage where someone talks: subtitles from what was said, and A-roll / B-roll
@@ -120,6 +121,10 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Resolve export** is checked for structure (well-formed FCP7 XML, frame-accurate in/out points, real file
   links) but has not been opened in DaVinci Resolve itself yet. Sources at 23.976 or 59.94 fps on the 30 fps
   timeline may land a frame off.
+- **Composition** is rules of thumb, tuned on about 70 photos. It only reports a horizon it is sure of (open sea or
+  flat land right across the frame), so tilted horizons behind trees, hills or buildings go unremarked, and a long
+  straight roofline can pass for one. A "subject" is only judged when the model outlines it crisply, which leaves
+  most landscapes with a neutral 70. It does not know about faces, eyes, leading lines, looking room or balance.
 - **A-roll and B-roll:** a clip is A-roll when speech fills 30% of it with at least 8 words, so a piece to camera
   with long pauses, or talking under loud wind or music, can land in B-roll (and a voice in the background can
   make B-roll look like A-roll). Topic matching of speech is by words, not meaning, unless Ollama is running.

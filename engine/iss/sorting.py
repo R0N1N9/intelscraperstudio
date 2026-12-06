@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analyze, db, ingest, places, vision
+from . import analyze, compose, db, ingest, places, vision
 
 GENRES = {
     "landscape": ["a landscape photograph", "a scenic photo of mountains and a valley", "a photo of a lake surrounded by mountains",
@@ -100,13 +100,41 @@ def base_verdict(score: int | None) -> str:
     return "keep" if s >= 68 else "reject" if s <= 40 else "review"
 
 
+COMPOSITION_SHARE = 0.25
+
+
+def compose_missing(shoot_id: int) -> int:
+    """Read the composition of photos and clips analyzed before the app could (from the previews it already has)."""
+    with db.session() as con:
+        cs = db.rows(con.execute("SELECT id, kind, proxy, thumb, metrics, reasons FROM clips WHERE shoot_id=? AND status='analyzed'",
+                                 (shoot_id,)))
+    done = 0
+    for c in cs:
+        m = c["metrics"] or {}
+        if "composition" in m or m.get("blocked"):
+            continue
+        src = next((p for p in ((c["proxy"] if c["kind"] == "photo" else None), c["thumb"]) if p and Path(p).exists()), None)
+        comp = compose.of_file(src) if src else None
+        if not comp:
+            continue
+        reasons = compose.add_to(m, c["reasons"] or [], comp)
+        with db.session() as con:
+            con.execute("UPDATE clips SET metrics=?, reasons=? WHERE id=?", (db.dumps(m), db.dumps(reasons), c["id"]))
+        done += 1
+    return done
+
+
 def _pick_value(c: dict) -> float:
     v = float(c["score"] or 0) if c.get("aesthetic") is None else 0.5 * (c["score"] or 0) + 0.5 * c["aesthetic"]
+    comp = (c.get("metrics") or {}).get("composition")
+    if comp is not None:
+        v = (1 - COMPOSITION_SHARE) * v + COMPOSITION_SHARE * comp  # a level, well-placed frame wins between near-equals
     return v - (50 if base_verdict(c["score"]) == "reject" else 0)  # a blurred frame never wins over a sharp one
 
 
 def sort_shoot(shoot_id: int) -> dict:
     """Genre, looks, sets and places for every photo in a shoot. Safe to run again."""
+    compose_missing(shoot_id)
     with db.session() as con:
         cs = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? AND kind='photo' AND status='analyzed'", (shoot_id,)))
     use_model = vision.ready() and bool(cs)
@@ -164,11 +192,13 @@ def sort_shoot(shoot_id: int) -> dict:
                 else:
                     sharper = (pick["score"] or 0) - (c["score"] or 0)
                     nicer = (pick["aesthetic"] or 0) - (c["aesthetic"] or 0) if c["aesthetic"] is not None else 0
-                    why = ("looks better" if nicer > max(sharper, 0) else "is sharper and better lit" if sharper > 0
-                           else "is just as good")
+                    framed = ((pick.get("metrics") or {}).get("composition") or 0) - ((c.get("metrics") or {}).get("composition") or 0)
+                    why = ("is better composed" if framed > max(sharper, nicer, 0) else "looks better" if nicer > max(sharper, 0)
+                           else "is sharper and better lit" if sharper > 0 else "is just as good")
                     note = f"Similar to {pick['src_name']}, which {why}"
                     similar_to = pick["id"]
                     verdict = "review" if verdict == "keep" else verdict
+                    reasons = [r for r in reasons if r != note]
                     reasons = reasons[:2] + [note] if verdict == "reject" else [note] + reasons[:2]
             rows.append((c["genre"], c["genre_score"], c["aesthetic"], set_id, similar_to, verdict, db.dumps(reasons), c["id"]))
         sets += len(g) > 1

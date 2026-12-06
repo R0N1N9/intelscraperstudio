@@ -230,7 +230,7 @@ render.review = async () => {
         </div>
       </div>
     </div>
-    <div class="ai-note">${ICON.spark}<span>Every clip was scored on focus, steadiness and light. ${n('keep') === 1 ? '1 looks like a keeper' : n('keep') + ' look like keepers'} and ${n('reject')} ${n('reject') === 1 ? 'was' : 'were'} rejected (shaky, soft, accidental or a weaker duplicate). ${n('review') ? `Check the ${plural(n('review'), 'close call')} and override` : 'Override'} anything you disagree with.
+    <div class="ai-note">${ICON.spark}<span>Every clip was scored on focus, steadiness and light, and its framing was read for composition. ${n('keep') === 1 ? '1 looks like a keeper' : n('keep') + ' look like keepers'} and ${n('reject')} ${n('reject') === 1 ? 'was' : 'were'} rejected (shaky, soft, accidental or a weaker duplicate). ${n('review') ? `Check the ${plural(n('review'), 'close call')} and override` : 'Override'} anything you disagree with.
       <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span><span><kbd>Space</kbd> play best moment</span></span></span></div>
     <div class="split"><div class="clips" id="clipGrid"></div><aside class="panel pad detail" id="clipDetail"></aside></div>`;
   $('#shootSel').onchange = (e) => { location.hash = 'review/' + e.target.value; state.sel = 0; };
@@ -270,7 +270,7 @@ function drawDetail() {
   if (!c) { el.innerHTML = '<p class="muted">Select a clip.</p>'; return; }
   const m = c.metrics || {};
   const meta = c.meta || {};
-  const bar = (label, val) => val == null ? '' : `<div class="bar-row ${val < 50 ? 'badv' : val < 75 ? 'warn' : ''}"><span class="muted">${label}</span><div class="meter"><i style="width:${val}%"></i></div><span class="mono dim">${val}</span></div>`;
+  const bar = (label, val, warn = 75) => val == null ? '' : `<div class="bar-row ${val < 50 ? 'badv' : val < warn ? 'warn' : ''}"><span class="muted">${label}</span><div class="meter"><i style="width:${val}%"></i></div><span class="mono dim">${val}</span></div>`;
   const q = (m.quality_curve || []).map((x) => `<i style="height:${Math.max(4, x * 100)}%"></i>`).join('');
   const dur = c.duration || 1;
   const exposure = [meta.iso && `ISO ${meta.iso}`, meta.shutter, meta.aperture].filter(Boolean).join(' · ');
@@ -281,7 +281,7 @@ function drawDetail() {
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}.</p>` : ''}
     ${c.best_end ? `<div class="stack" style="gap:6px"><div class="row-sw"><span class="eyebrow">Best moment · ${fmtDur(c.best_start)}–${fmtDur(c.best_end)}</span><button class="btn sm" id="playBest">▶ Play it</button></div>
       <div class="moment" id="moment" title="Click to jump"><div class="q">${q}</div><div class="win" style="left:${pct((c.best_start / dur) * 100)};width:${pct(((c.best_end - c.best_start) / dur) * 100)}"></div><div class="head-pos" id="headPos" style="left:0"></div></div></div>` : ''}
-    <div class="bars">${bar('Steadiness', m.steady)}${bar('Focus', m.focus)}${bar('Light', m.light)}</div>
+    <div class="bars">${bar('Steadiness', m.steady)}${bar('Focus', m.focus)}${bar('Light', m.light)}${bar('Composition', m.composition, 65)}</div>
     <dl class="kv">
       <dt>Format</dt><dd>${c.width ? `${c.width}×${c.height}` : '–'}${c.fps ? ` · ${c.fps}p` : ''}</dd>
       <dt>Codec</dt><dd>${esc(c.codec || '–')}${c.bit_depth ? ` · ${c.bit_depth}-bit` : ''}</dd>
@@ -424,7 +424,7 @@ function drawPhotoDetail() {
   el.innerHTML = `
     <div class="photo-view"><img id="pImg" alt="${esc(c.src_name)}" src="/api/photos/${c.id}/preview?t=${Date.now()}"><button class="btn sm" id="pCompare" title="Hold to see the original">Hold for original</button></div>
     <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px">${esc(c.camera)} · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
-    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}</p>` : ''}
+    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}</p>` : ''}
     <div class="photo-facts">
       <label>Genre<select class="input" id="pGenre">${Object.entries(state.psum?.genre_names || {}).map(([k, l]) => `<option value="${k}" ${c.genre_final === k ? 'selected' : ''}>${esc(l)}${!c.user_genre && c.genre === k && c.genre_score != null ? ` (auto, ${Math.round(c.genre_score * 100)}%)` : ''}</option>`).join('')}${c.genre_final ? '' : '<option selected disabled>Not sorted yet</option>'}</select>${c.user_genre ? '<button class="btn ghost sm" id="pGenreAuto" title="Go back to the automatic genre">Auto</button>' : ''}</label>
       <span>${c.place ? `⛰ <b style="font-weight:500">${esc(c.place)}</b> <span class="dim">${c.place_from === 'gps' ? 'from this photo’s GPS' : `estimated from ${esc((c.place_from || '').slice(5))}, shot nearby in time`}</span>` : `<span class="dim">${c.lat != null ? 'Not in a national park or NPS site' : 'No GPS, and no GPS-tagged shot within an hour of it'}</span>`}</span>
