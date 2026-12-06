@@ -322,8 +322,10 @@ def analyze_many(ids: list[int], progress: Progress = _noop) -> list[dict]:
     with db.session() as con:
         shoots = {r[0] for r in con.execute(
             f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else set()
+    from . import sorting
     for s in shoots:
         group_similar(s)
-        group_similar(s, max_bits=6, max_gap_s=20, kind="photo")  # bursts: same framing seconds apart
+        progress(len(ids), len(ids), "Sorting photos: genre, best of each set, national parks")
+        sorting.sort_shoot(s)  # photo sets (bursts and recomposed shots), genres, places
     progress(len(ids), len(ids), "Analysis done")
     return out

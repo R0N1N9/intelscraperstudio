@@ -3,6 +3,8 @@
 Sources, best first:
   * Sony XAVC sidecar XML (C0001M01.XML): camera model, gamma (S-Log3), GPS, record date.
   * DJI telemetry subtitles (DJI_0001.SRT): color mode (D-Log M), GPS, ISO, shutter, aperture.
+  * EXIF in photos (JPEG, TIFF and the TIFF-based raws: ARW, DNG, NEF, CR2): camera, lens, focal
+    length, exposure, time taken and GPS.
   * ffprobe: codec, resolution, frame rate, bit depth, duration, creation time.
 """
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -190,6 +193,136 @@ def parse_dji_srt(srt_path: Path, max_bytes: int = 200_000) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- EXIF
+
+_EXIF_TAGS = {0x010F: "make", 0x0110: "model", 0x0112: "orientation", 0x829A: "exposure", 0x829D: "fnumber",
+              0x8827: "iso", 0x9003: "taken", 0x9011: "offset", 0x920A: "focal", 0xA405: "focal35", 0xA434: "lens",
+              0xA002: "width", 0xA003: "height"}
+_GPS_TAGS = {1: "lat_ref", 2: "lat", 3: "lon_ref", 4: "lon", 6: "alt"}
+_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8, 11: 4, 12: 8}
+
+
+def _tiff(buf: bytes) -> dict:
+    """Read the tags we need from a TIFF structure (the body of a JPEG's Exif block, or a raw file)."""
+    if buf[:2] not in (b"II", b"MM"):
+        return {}
+    e = "<" if buf[:2] == b"II" else ">"
+    out: dict = {}
+
+    def value(typ: int, count: int, at: int):
+        size = _SIZES.get(typ, 1) * count
+        if size > 4:
+            at = struct.unpack_from(e + "I", buf, at)[0]
+        if at + size > len(buf):
+            return None
+        if typ == 2:
+            return buf[at:at + count].split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+        if typ in (5, 10):
+            vals = [struct.unpack_from(e + ("II" if typ == 5 else "ii"), buf, at + 8 * i) for i in range(count)]
+            vals = [n / d if d else 0.0 for n, d in vals]
+        elif typ in (3, 8):
+            vals = list(struct.unpack_from(e + ("H" if typ == 3 else "h") * count, buf, at))
+        elif typ in (4, 9):
+            vals = list(struct.unpack_from(e + ("I" if typ == 4 else "i") * count, buf, at))
+        elif typ in (1, 7):
+            vals = list(buf[at:at + count])
+        else:
+            return None
+        return vals[0] if count == 1 else vals
+
+    def walk(at: int, names: dict, depth: int = 0):
+        if depth > 3 or at + 2 > len(buf):
+            return
+        n = struct.unpack_from(e + "H", buf, at)[0]
+        for i in range(min(n, 512)):
+            p = at + 2 + 12 * i
+            if p + 12 > len(buf):
+                return
+            tag, typ, count = struct.unpack_from(e + "HHI", buf, p)
+            if tag in (0x8769, 0x8825) and depth == 0:  # Exif and GPS sub-blocks
+                walk(struct.unpack_from(e + "I", buf, p + 8)[0], _GPS_TAGS if tag == 0x8825 else names, depth + 1)
+                if tag == 0x8825:
+                    out["_gps"] = True
+                continue
+            key = names.get(tag)
+            if key and key not in out and count < 4096:
+                try:
+                    out[key] = value(typ, count, p + 8)
+                except struct.error:
+                    pass
+
+    try:
+        walk(struct.unpack_from(e + "I", buf, 4)[0], _EXIF_TAGS)
+    except struct.error:
+        pass
+    return out
+
+
+def read_exif(path: Path) -> dict:
+    """Camera, lens, exposure, time taken and GPS from a photo. Empty when there is none."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2)
+            if head == b"\xff\xd8":  # JPEG: find the APP1 "Exif" segment
+                while True:
+                    m = f.read(4)
+                    if len(m) < 4 or m[0] != 0xFF or m[1] in (0xDA, 0xD9):
+                        return {}
+                    size = struct.unpack(">H", m[2:])[0]
+                    seg = f.read(size - 2)
+                    if m[1] == 0xE1 and seg[:6] == b"Exif\0\0":
+                        raw = _tiff(seg[6:])
+                        break
+            elif head in (b"II", b"MM"):  # TIFF and TIFF-based raw files: tags sit near the start
+                raw = _tiff(head + f.read(4 * 1024 * 1024 - 2))
+            else:
+                return {}
+    except OSError:
+        return {}
+    out: dict = {}
+    make, model = (raw.get("make") or "").strip(), (raw.get("model") or "").strip()
+    if model:
+        out["camera"] = SONY_MODELS.get(model, model if not make or model.lower().startswith(make.split()[0].lower())
+                                        else f"{make.split()[0].title()} {model}")
+    if isinstance(raw.get("taken"), str) and raw["taken"].strip("0: "):
+        t = _parse_time(raw["taken"])
+        off = raw.get("offset")
+        if t and isinstance(off, str) and re.fullmatch(r"[+-]\d\d:\d\d", off.strip()):
+            t += off.strip()  # without an offset it is the camera's local clock time
+        if t:
+            out["recorded_at"] = t
+    lat, lon = raw.get("lat"), raw.get("lon")
+    if isinstance(lat, list) and isinstance(lon, list) and len(lat) == 3 and len(lon) == 3:
+        la = lat[0] + lat[1] / 60 + lat[2] / 3600
+        lo = lon[0] + lon[1] / 60 + lon[2] / 3600
+        if str(raw.get("lat_ref", "N")).upper().startswith("S"):
+            la = -la
+        if str(raw.get("lon_ref", "E")).upper().startswith("W"):
+            lo = -lo
+        if abs(la) > 0.0001 and abs(la) <= 90 and abs(lo) <= 180:
+            out["lat"], out["lon"] = round(la, 6), round(lo, 6)
+    meta = {}
+    if raw.get("lens"):
+        meta["lens"] = raw["lens"]
+    if isinstance(raw.get("focal"), float) and raw["focal"] > 0:
+        meta["focal_mm"] = round(raw["focal"], 1)
+    if isinstance(raw.get("focal35"), int) and raw["focal35"] > 0:
+        meta["focal_35mm"] = raw["focal35"]
+    if isinstance(raw.get("fnumber"), float) and raw["fnumber"] > 0:
+        meta["aperture"] = f"f/{raw['fnumber']:.1f}"
+    if isinstance(raw.get("exposure"), float) and raw["exposure"] > 0:
+        x = raw["exposure"]
+        meta["shutter"] = f"1/{round(1 / x)}" if x < 0.5 else f"{x:g}s"
+        meta["exposure_s"] = round(x, 6)
+    if isinstance(raw.get("iso"), int):
+        meta["iso"] = raw["iso"]
+    if isinstance(raw.get("orientation"), int):
+        meta["orientation"] = raw["orientation"]
+    if meta:
+        out["meta"] = meta
+    return out
+
+
 def inspect(path: Path) -> dict:
     """Everything we can learn about a media file without decoding it."""
     path = Path(path)
@@ -247,6 +380,12 @@ def inspect(path: Path) -> dict:
         elif re.match(r"^C\d{4}\.MP4$", name) or "SONY" in tag_text:
             info["camera"] = "Sony camera"
 
+    if info["kind"] == "photo":
+        ex = read_exif(path)
+        for k in ("camera", "recorded_at", "lat", "lon"):
+            if ex.get(k) is not None and (k != "camera" or not info.get("camera") or info["camera"] in ("DJI", "Sony camera")):
+                info[k] = ex[k]
+        info["meta"].update(ex.get("meta", {}))
     info.setdefault("camera", tags.get("com.apple.quicktime.model") or tags.get("model") or "Unknown camera")
     info.setdefault("color_profile", "Standard")
     if not info.get("recorded_at"):

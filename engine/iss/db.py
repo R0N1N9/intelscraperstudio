@@ -119,7 +119,11 @@ CREATE TABLE IF NOT EXISTS posts (
 
 # Columns added after the first release; older catalogs get them on start-up.
 MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
-                        "edit": "TEXT", "exported": "TEXT"},  # photo edit settings, last export
+                        "edit": "TEXT", "exported": "TEXT",  # photo edit settings, last export
+                        # photo sorting: genre (and your correction), looks 0-100, the pick of its set,
+                        # and the national park or NPS site it was taken in (place_from: gps | near:<file>)
+                        "genre": "TEXT", "genre_score": "REAL", "user_genre": "TEXT", "aesthetic": "REAL",
+                        "set_id": "INTEGER", "place": "TEXT", "place_kind": "TEXT", "place_from": "TEXT"},
               "stories": {"pack": "TEXT"}}  # pack = JSON: thumbnail, title, caption, hashtags
 
 JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags"}

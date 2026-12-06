@@ -49,7 +49,12 @@ any camera that records MP4/MOV.
 - **Content search** lets you ask for what is in the shot (*"the waves"*, *"no people"*). It is one 155 MB download of an open image model (CLIP ViT-B/32, MIT licence) that runs on your CPU and looks only at the thumbnails already made.
 
 **Photos.** A review screen for stills, with the same keys as clip review (<kbd>K</kbd> keep, <kbd>X</kbd> reject, <kbd>U</kbd> undo, arrows to move).
-- Every photo is scored on focus and light and given a keep / close call / reject verdict with reasons. In a burst, the best frame is kept and the rest are held back as close calls. Rejected photos stay out of stories.
+- Every photo is scored on focus and light and given a keep / close call / reject verdict with reasons. Blurred, black and badly exposed frames are rejected, and rejected photos stay out of stories.
+- **Sorted by genre**: Landscape, Portrait, Street, Wildlife, Architecture, Aerial, Night sky, Macro, Food or Other. Filter by genre across one shoot or the whole library (*All photos*), and correct any photo's genre by hand. Genres need content search turned on (the one-time 155 MB image model); drone photos are sorted as Aerial either way.
+- **Best of each set**: bursts, and the same view recomposed within ten minutes on the same camera, form a set. The pick is the frame that is sharp, well lit and scores highest on *Looks*, a 0-100 score from LAION's open aesthetic predictor (trained on how much people like a picture), running on the same local image model. The others are held back as close calls with the reason shown. *Best of each set only* hides them; *Show the set* compares them. Without the image model, sets are bursts picked on sharpness and light.
+- **National parks**: every photo and clip is matched against National Park Service boundaries that ship with the app (all 63 national parks, plus national monuments, preserves, seashores, lakeshores and recreation areas), so it works offline. Filter by *Any national park* or one park. A photo with GPS in its EXIF is placed exactly. A camera without GPS (an A7C not paired with your phone) borrows the position of the nearest GPS-tagged file in the same shoot, such as drone footage or a phone photo, taken within an hour, and the photo says it was estimated.
+- EXIF is read from JPEG, TIFF and TIFF-based raws (ARW, DNG, NEF, CR2): camera, lens, exposure, the time the photo was taken and GPS. Shoots are grouped by when photos were taken, not by file dates.
+- Nothing is moved or renamed: sorting lives in the app's catalog, and the drive stays as it was.
 - Edit with auto enhance (a restrained white balance, tonal range and clarity fix), exposure, contrast, colour, warmth, black and white, and a centre crop to 4:5, 1:1, 3:2, 16:9 or 9:16. *Hold for original* compares.
 - Edits are stored as settings. Your original files are never changed, on the card, the drive or in the library.
 - *Export* writes a new JPEG (full size, or 1080 px wide for Instagram) to the Photos folder on your PC, with a caption and hashtags beside it. *Export keepers* does the whole shoot at once.
@@ -226,6 +231,8 @@ engine/iss/
   publish.py   post packs: thumbnail, title, caption, hashtags
   style.py     editing style learned from finished videos
   photo.py     photo scoring, edits, export
+  sorting.py   photo genres, looks score, best of each set
+  places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)
   posts.py     post queue, schedule, calendar file
   site.py      static blog & portfolio site
   server.py    local API (FastAPI) + serves the UI

@@ -258,3 +258,11 @@ a.btn{text-decoration:none}
 .blog-row{display:flex;gap:14px;padding:12px;align-items:flex-start}
 .blog-row>img{width:150px;aspect-ratio:16/10;object-fit:cover;border-radius:6px;background:#000;flex:none}
 @media (max-width:640px){.blog-row{flex-direction:column}.blog-row>img{width:100%}}
+
+/* photo sorting */
+.photo-facts{display:flex;flex-direction:column;gap:8px;font-size:12.5px}
+.photo-facts label{display:flex;gap:8px;align-items:center;color:var(--mute)}
+.photo-facts select{width:auto;flex:1;padding:4px 8px;font-size:12.5px}
+#pGenres,#pPlaces{align-items:center}
+.b-bl2{bottom:30px;left:7px}
+.frame .b-br{max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -41,7 +41,7 @@ function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
   if (view === 'review' && arg) state.shootId = +arg;
-  if (view === 'photos' && arg) state.photoShoot = +arg;
+  if (view === 'photos' && arg) state.photoShoot = arg === 'all' ? 'all' : +arg;
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === view));
   render[view](arg);
@@ -185,6 +185,7 @@ function summary(j) {
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'vision') return 'Content search is ready';
+  if (j.kind === 'sort') return `${plural(r.photos, 'photo')} sorted · ${plural(r.sets, 'set')} of similar shots${r.in_parks ? ` · ${r.in_parks} files in national parks or NPS sites` : ''}`;
   if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
@@ -328,37 +329,69 @@ addEventListener('keydown', (e) => {
 // ------------------------------------------------------------ photos
 const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original' };
 const CROPS = [['original', 'Original'], ['4:5', '4:5 Instagram portrait'], ['1:1', '1:1 square'], ['3:2', '3:2'], ['16:9', '16:9 wide'], ['9:16', '9:16 story']];
-const pVisible = () => state.photos.filter((c) => state.pfilter === 'all' || c.final === state.pfilter);
+const pVisible = () => state.photos.filter((c) => (state.pfilter === 'all' || c.final === state.pfilter) && (!state.pset || c.set_id === state.pset));
 let previewTimer = 0;
 
 render.photos = async () => {
   const v = $('#v-photos');
   const shoots = state.shoots.filter((s) => s.photos);
   if (!shoots.length) {
-    v.innerHTML = `<div class="head"><div class="t"><h1>Photos</h1></div></div><div class="empty"><b>No photos yet</b><span>Index a drive or import a card from the Studio screen. Photos are scored, bursts are grouped, and you can edit and export the keepers here.</span><a class="btn primary" href="#studio">Go to Studio</a></div>`;
+    v.innerHTML = `<div class="head"><div class="t"><h1>Photos</h1></div></div><div class="empty"><b>No photos yet</b><span>Index a drive or import a card from the Studio screen. Photos are scored, sorted by genre and place, similar shots are grouped, and you can edit and export the keepers here.</span><a class="btn primary" href="#studio">Go to Studio</a></div>`;
     return;
   }
-  const shoot = shoots.find((s) => s.id === state.photoShoot) || shoots[0];
-  state.photoShoot = shoot.id;
+  const all = state.photoShoot === 'all';
+  const shoot = all ? null : shoots.find((s) => s.id === state.photoShoot) || shoots[0];
+  state.photoShoot = all ? 'all' : shoot.id;
   state.pfilter ||= 'all';
-  state.photos = (await api(`/shoots/${shoot.id}/clips`)).filter((c) => c.kind === 'photo');
+  const q = new URLSearchParams();
+  if (!all) q.set('shoot', shoot.id);
+  const sumQ = q.toString();
+  if (state.pgenre) q.set('genre', state.pgenre);
+  if (state.pplace) q.set('place', state.pplace);
+  if (state.ppicks) q.set('picks', 'true');
+  const [lib, sum] = await Promise.all([api('/photos?' + q), api('/photos/summary?' + sumQ)]);
+  state.photos = lib.photos; state.psum = sum;
+  if (state.pset && !state.photos.some((c) => c.set_id === state.pset)) state.pset = null;
   const n = (f) => state.photos.filter((c) => c.final === f).length;
   state.psel = Math.min(state.psel || 0, Math.max(0, pVisible().length - 1));
+  const gn = sum.genre_names;
+  const genreChips = Object.keys(gn).filter((g) => sum.genres[g]).map((g) => [g, gn[g], sum.genres[g]]);
+  if (sum.genres.unsorted) genreChips.push(['unsorted', 'Not sorted yet', sum.genres.unsorted]);
+  const parks = sum.places.filter((p) => p.kind === 'park');
+  const placeChip = (k, label, count, title = '') => `<button class="chip ${state.pplace === k ? 'on' : ''}" data-place="${esc(k)}" title="${esc(title)}">${esc(label)} <b>${count}</b></button>`;
+  const sorterNote = !sum.sorter.genres
+    ? `<span>Sorting by genre and picking the most pleasing shot of each set use content search, which is off. ${sum.sorter.content_search.packages ? `<button class="btn sm" id="pVision">Turn on (one ${sum.sorter.content_search.download_mb} MB download)</button>` : esc(sum.sorter.content_search.why || '')} Until then, sets are bursts picked on sharpness and light.</span>`
+    : sum.genres.unsorted ? `<span>${plural(sum.genres.unsorted, 'photo')} ${sum.genres.unsorted === 1 ? 'is' : 'are'} not sorted yet. <button class="btn sm" id="pSort">Sort now</button></span>` : '';
   v.innerHTML = `
     <div class="head">
-      <div class="t"><span class="eyebrow">${fmtDate(shoot.started_at)} · ${plural(state.photos.length, 'photo')}</span><h1>Photos</h1></div>
+      <div class="t"><span class="eyebrow">${all ? 'Whole library' : fmtDate(shoot.started_at)} · ${plural(lib.total, 'photo')}${lib.total > state.photos.length ? ` (showing ${state.photos.length})` : ''}</span><h1>Photos</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <select class="input" id="pShoot" aria-label="Shoot" style="width:auto">${shoots.map((s) => `<option value="${s.id}" ${s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+        <select class="input" id="pShoot" aria-label="Shoot" style="width:auto"><option value="all" ${all ? 'selected' : ''}>All photos</option>${shoots.map((s) => `<option value="${s.id}" ${!all && s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
-        <button class="btn" id="pExportAll" ${n('keep') ? '' : 'disabled'}>Export ${plural(n('keep'), 'keeper')}</button>
+        ${all ? '' : `<button class="btn" id="pExportAll" ${n('keep') ? '' : 'disabled'}>Export ${plural(n('keep'), 'keeper')}</button>`}
       </div>
     </div>
-    <div class="ai-note">${ICON.spark}<span>Each photo was scored on focus and light. In a burst, only the best frame is kept automatically. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
-      <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span></span></div>
+    <div class="stack" style="gap:8px">
+      <div class="scenes" id="pGenres"><span class="dim" style="font-size:12px;min-width:64px">Genre</span><button class="chip ${state.pgenre ? '' : 'on'}" data-genre="">All</button>${genreChips.map(([k, l, c]) => `<button class="chip ${state.pgenre === k ? 'on' : ''}" data-genre="${k}">${esc(l)} <b>${c}</b></button>`).join('')}
+        <span class="row-sw" style="gap:8px;margin-left:auto"><span class="dim" style="font-size:12.5px">Best of each set only</span><button class="switch" role="switch" id="pPicks" aria-checked="${!!state.ppicks}" aria-label="Best of each set only"></button></span></div>
+      <div class="scenes" id="pPlaces"><span class="dim" style="font-size:12px;min-width:64px">Place</span>${placeChip('', 'Anywhere', sum.total)}
+        ${parks.length ? placeChip('any-park', 'Any national park', parks.reduce((a, p) => a + p.count, 0)) : ''}
+        ${sum.places.map((p) => placeChip(p.name, p.name.replace(/ National Park$/, ''), p.count, `${sum.kind_names[p.kind] || ''}${p.estimated ? ` · ${p.estimated} placed from nearby shots` : ''}`)).join('')}
+        ${sum.places.length ? '' : `<span class="dim" style="font-size:12px">No photos in a national park or other National Park Service site${sum.with_gps ? '' : ' (none of these photos have GPS)'}.</span>`}</div>
+      ${state.pset ? `<div class="scenes"><span class="chip amber">Showing one set of similar shots</span><button class="btn ghost sm" id="pSetOff">Show all</button></div>` : ''}
+    </div>
+    <div class="ai-note">${ICON.spark}<span>Each photo is scored on focus and light, and sorted by genre and by the national park it was taken in, using its GPS or, without GPS, a drone or phone shot from the same shoot taken within an hour. Similar shots (bursts, and the same view recomposed) form a set, and the most pleasing sharp frame is picked. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
+      <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span>${sorterNote ? `<br>${sorterNote}` : ''}</span></div>
     <div class="split photo-split"><div class="clips" id="photoGrid"></div><aside class="panel pad detail" id="photoDetail"></aside></div>`;
-  $('#pShoot').onchange = (e) => { state.psel = 0; location.hash = 'photos/' + e.target.value; };
+  $('#pShoot').onchange = (e) => { state.psel = 0; state.pset = null; location.hash = 'photos/' + e.target.value; };
   $$('#pFilters button').forEach((b) => (b.onclick = () => { state.pfilter = b.dataset.f; state.psel = 0; render.photos(); }));
-  $('#pExportAll').onclick = async () => { try { await api(`/shoots/${shoot.id}/photos/export`, { method: 'POST', body: { size: 'full' } }); toast('Exporting your keepers with their edits'); pollJobs(true); } catch (e) { toast(e.message); } };
+  $$('[data-genre]', v).forEach((b) => (b.onclick = () => { state.pgenre = b.dataset.genre || null; state.psel = 0; render.photos(); }));
+  $$('[data-place]', v).forEach((b) => (b.onclick = () => { state.pplace = b.dataset.place || null; state.psel = 0; render.photos(); }));
+  $('#pPicks').onclick = () => { state.ppicks = !state.ppicks; state.psel = 0; render.photos(); };
+  if ($('#pSetOff')) $('#pSetOff').onclick = () => { state.pset = null; state.psel = 0; render.photos(); };
+  if ($('#pVision')) $('#pVision').onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); state.sortAfterVision = true; toast('Downloading the image model. Your photos are sorted as soon as it is ready.'); pollJobs(true); } catch (err) { toast(err.message); } };
+  if ($('#pSort')) $('#pSort').onclick = async (e) => { e.target.disabled = true; await api('/photos/sort', { method: 'POST' }).catch((err) => toast(err.message)); toast('Sorting your photos'); pollJobs(true); };
+  if ($('#pExportAll')) $('#pExportAll').onclick = async () => { try { await api(`/shoots/${shoot.id}/photos/export`, { method: 'POST', body: { size: 'full' } }); toast('Exporting your keepers with their edits'); pollJobs(true); } catch (e) { toast(e.message); } };
   drawPhotos();
 };
 
@@ -368,7 +401,7 @@ function drawPhotos() {
     const mark = c.final === 'keep' ? '✓' : c.final === 'reject' ? '✕' : '?';
     return `<button class="clip ${i === state.psel ? 'sel' : ''} ${c.final === 'reject' ? 'rejected' : ''}" data-i="${i}">
       ${c.status === 'analyzed' ? `<span class="verdict ${c.final} ${c.user_verdict ? 'mine' : ''}">${mark}</span>` : ''}
-      <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Cannot be read' : 'Analyzing…'}</div>`}${c.exported ? '<span class="badge b-bl">Exported</span>' : ''}${c.similar_to ? '<span class="badge b-tl">Burst</span>' : ''}</div>
+      <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Cannot be read' : 'Analyzing…'}</div>`}${c.exported ? '<span class="badge b-bl2">Exported</span>' : ''}${c.set_size > 1 ? `<span class="badge b-tl">${c.pick ? `★ Best of ${c.set_size}` : `Set of ${c.set_size}`}</span>` : ''}${c.genre_final && c.genre_final !== 'other' ? `<span class="badge b-bl">${esc(state.psum?.genre_names?.[c.genre_final] || c.genre_final)}</span>` : ''}${c.place ? `<span class="badge b-br" title="${esc(c.place)}">⛰ ${esc(c.place.replace(/ National (Park|Monument|Preserve|Seashore|Lakeshore|Recreation Area|Reserve)$/, ''))}</span>` : ''}</div>
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
       <div class="why">${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
   }).join('') || '<p class="muted">No photos in this group.</p>';
@@ -388,7 +421,12 @@ function drawPhotoDetail() {
   el.innerHTML = `
     <div class="photo-view"><img id="pImg" alt="${esc(c.src_name)}" src="/api/photos/${c.id}/preview?t=${Date.now()}"><button class="btn sm" id="pCompare" title="Hold to see the original">Hold for original</button></div>
     <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px">${esc(c.camera)} · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
-    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}</p>` : ''}
+    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}</p>` : ''}
+    <div class="photo-facts">
+      <label>Genre<select class="input" id="pGenre">${Object.entries(state.psum?.genre_names || {}).map(([k, l]) => `<option value="${k}" ${c.genre_final === k ? 'selected' : ''}>${esc(l)}${!c.user_genre && c.genre === k && c.genre_score != null ? ` (auto, ${Math.round(c.genre_score * 100)}%)` : ''}</option>`).join('')}${c.genre_final ? '' : '<option selected disabled>Not sorted yet</option>'}</select>${c.user_genre ? '<button class="btn ghost sm" id="pGenreAuto" title="Go back to the automatic genre">Auto</button>' : ''}</label>
+      <span>${c.place ? `⛰ <b style="font-weight:500">${esc(c.place)}</b> <span class="dim">${c.place_from === 'gps' ? 'from this photo’s GPS' : `estimated from ${esc((c.place_from || '').slice(5))}, shot nearby in time`}</span>` : `<span class="dim">${c.lat != null ? 'Not in a national park or NPS site' : 'No GPS, and no GPS-tagged shot within an hour of it'}</span>`}</span>
+      ${c.set_size > 1 ? `<span>${c.pick ? `★ Picked as the best of ${c.set_size} similar shots` : `One of ${c.set_size} similar shots`} <button class="btn ghost sm" id="pShowSet">${state.pset ? 'Show all photos' : 'Show the set'}</button></span>` : ''}
+    </div>
     <div style="display:flex;gap:8px"><button class="btn" style="flex:1;justify-content:center" id="pX">✕ Reject <kbd>X</kbd></button><button class="btn primary" style="flex:1;justify-content:center" id="pK">✓ Keep <kbd>K</kbd></button></div>
     <div class="sep"></div>
     <div class="row-sw"><span class="eyebrow">Edit</span><button class="btn ghost sm" id="pReset">Reset</button></div>
@@ -414,6 +452,9 @@ function drawPhotoDetail() {
   const cmp = $('#pCompare');
   cmp.onpointerdown = () => show({ ...EDIT0, auto: false, crop: read().crop });
   cmp.onpointerup = cmp.onpointerleave = () => show(read());
+  $('#pGenre').onchange = async (ev) => { try { await api(`/photos/${c.id}/genre`, { method: 'PUT', body: { genre: ev.target.value } }); c.user_genre = ev.target.value; c.genre_final = ev.target.value; drawPhotos(); toast('Genre changed'); } catch (err) { toast(err.message); } };
+  if ($('#pGenreAuto')) $('#pGenreAuto').onclick = async () => { await api(`/photos/${c.id}/genre`, { method: 'PUT', body: { genre: null } }); c.user_genre = null; c.genre_final = c.genre || 'other'; drawPhotos(); };
+  if ($('#pShowSet')) $('#pShowSet').onclick = () => { state.pset = state.pset ? null : c.set_id; state.psel = state.pset ? pVisible().findIndex((x) => x.id === c.id) : state.photos.filter((x) => state.pfilter === 'all' || x.final === state.pfilter).findIndex((x) => x.id === c.id); render.photos(); };
   $('#pK').onclick = () => setPhotoVerdict('keep');
   $('#pX').onclick = () => setPhotoVerdict('reject');
   $$('[data-export]', el).forEach((b) => (b.onclick = async () => {
@@ -717,6 +758,7 @@ async function pollJobs(soon = false) {
     if (finished.length) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
       finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
+      if (state.sortAfterVision && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'vision' && x.status === 'done'))) { state.sortAfterVision = false; api('/photos/sort', { method: 'POST' }).then(() => pollJobs(true)).catch(() => {}); }
       if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();
     } else if (running.size && current() === 'studio') {
       await refreshShoots();

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, photo, posts, prompt, publish, site, story, style, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, photo, places, posts, prompt, publish, site, sorting, story, style, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -704,6 +704,81 @@ def photo_reveal(cid: int):
         raise HTTPException(404, "Not exported yet")
     _reveal(Path(path))
     return {"ok": True}
+
+
+PHOTO_FIELDS = ("id, shoot_id, src_name, kind, camera, recorded_at, width, height, score, verdict, user_verdict, reasons, "
+                "metrics, status, error, thumb, similar_to, edit, exported, lat, lon, genre, genre_score, user_genre, "
+                "aesthetic, set_id, place, place_kind, place_from, meta")
+
+
+def _photo_rows(where: str, args: tuple) -> list[dict]:
+    with db.session() as con:
+        cs = db.rows(con.execute(f"SELECT {PHOTO_FIELDS} FROM clips WHERE kind='photo' AND {where} ORDER BY recorded_at", args))
+        sizes = dict(con.execute("SELECT set_id, COUNT(*) FROM clips WHERE set_id IS NOT NULL GROUP BY set_id").fetchall())
+    for c in cs:
+        c["final"] = _eff(c)
+        c["genre_final"] = c["user_genre"] or c["genre"] or ("other" if c["genre_score"] is not None else None)
+        c["set_size"] = sizes.get(c["set_id"], 1) if c["set_id"] else 1
+        c["pick"] = c["set_id"] is None or c["set_id"] == c["id"]
+    return cs
+
+
+@app.get("/api/photos")
+def photo_library(shoot: int | None = None, genre: str | None = None, place: str | None = None,
+                  picks: bool = False, limit: int = 3000):
+    """Photos from one shoot or the whole library, filtered by genre, place and best-of-set."""
+    where, args = ["1=1"], []
+    if shoot:
+        where.append("shoot_id=?"), args.append(shoot)
+    if genre:
+        where.append("COALESCE(user_genre, genre, CASE WHEN genre_score IS NOT NULL THEN 'other' END)=?"), args.append(genre)
+    if place == "any-park":
+        where.append("place_kind='park'")
+    elif place == "any":
+        where.append("place IS NOT NULL")
+    elif place:
+        where.append("place=?"), args.append(place)
+    if picks:
+        where.append("(set_id IS NULL OR set_id=id)")
+    rows = _photo_rows(" AND ".join(where), tuple(args))
+    return {"photos": rows[:max(1, min(limit, 20000))], "total": len(rows)}
+
+
+@app.get("/api/photos/summary")
+def photo_summary(shoot: int | None = None):
+    """Counts for the genre and place filters."""
+    w, a = ("shoot_id=?", (shoot,)) if shoot else ("1=1", ())
+    with db.session() as con:
+        genres = con.execute(f"""SELECT COALESCE(user_genre, genre, CASE WHEN genre_score IS NOT NULL THEN 'other' END) g, COUNT(*)
+                                 FROM clips WHERE kind='photo' AND {w} GROUP BY g""", a).fetchall()
+        where = con.execute(f"""SELECT place, place_kind, COUNT(*), SUM(place_from LIKE 'near:%') FROM clips
+                                WHERE kind='photo' AND place IS NOT NULL AND {w} GROUP BY place ORDER BY COUNT(*) DESC""", a).fetchall()
+        located = con.execute(f"SELECT COUNT(*) FROM clips WHERE kind='photo' AND lat IS NOT NULL AND {w}", a).fetchone()[0]
+        total = con.execute(f"SELECT COUNT(*) FROM clips WHERE kind='photo' AND {w}", a).fetchone()[0]
+    return {"genres": {(g or "unsorted"): n for g, n in genres}, "genre_names": sorting.GENRE_NAMES,
+            "places": [{"name": p, "kind": k, "count": n, "estimated": e or 0} for p, k, n, e in where],
+            "kind_names": places.KIND_NAMES, "with_gps": located, "total": total,
+            "sorter": {"genres": vision.ready(), "content_search": vision.status()}}
+
+
+class GenreIn(BaseModel):
+    genre: str | None  # None goes back to the engine's call
+
+
+@app.put("/api/photos/{cid}/genre")
+def photo_genre(cid: int, body: GenreIn):
+    if body.genre is not None and body.genre not in sorting.GENRE_NAMES:
+        raise HTTPException(400, f"genre must be one of {sorted(sorting.GENRE_NAMES)}")
+    with db.session() as con:
+        if not con.execute("UPDATE clips SET user_genre=? WHERE id=? AND kind='photo'", (body.genre, cid)).rowcount:
+            raise HTTPException(404, "No such photo")
+    return {"ok": True}
+
+
+@app.post("/api/photos/sort")
+def sort_photos():
+    """Sort every photo in the library again: after turning on content search, or after an update."""
+    return jobs.submit("sort", "Sorting photos", sorting.sort_all)
 
 
 @app.post("/api/shoots/{sid}/photos/export")

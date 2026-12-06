@@ -132,8 +132,10 @@ def embed_text(text: str) -> np.ndarray:
 
 
 def _picture(c: dict) -> str | None:
+    if c.get("thumb") and Path(c["thumb"]).exists():
+        return c["thumb"]  # every analyzed file has one, raw photos included
     if c["kind"] == "video":
-        return c["thumb"] if c.get("thumb") and Path(c["thumb"]).exists() else None
+        return None
     return c["path"] if Path(c["path"]).suffix.lower() in READABLE and Path(c["path"]).exists() else None
 
 

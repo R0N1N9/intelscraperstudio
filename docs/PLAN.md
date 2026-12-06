@@ -64,6 +64,8 @@ Shoot, then plug in the card. Everything after that is automated up to one appro
 - [x] Editing style learned from finished videos (cut timing, beat-sync, length, format, colour); My style / Recommended switch
 - [x] Music sync modes: off, loose, on the beat, every N beats, follow the song's energy; song starts on its first beat
 - [x] Photo review: scoring, burst grouping, non-destructive edits, export with caption and hashtags
+- [x] Photo sorting: genre (local CLIP), looks score (LAION aesthetic predictor v1), best of each set of similar
+  shots, EXIF (time, camera, GPS), national park lookup from bundled NPS boundaries
 
 Stories are a first, rule-based cut. Step 2 replaces the quick log contrast boost with real LUTs and
 adds the fuller cut-to-music engine, looks and vertical output on top of the same plan format.
@@ -110,6 +112,12 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   open; the calendar file covers the rest. Suggested times are general rules of thumb.
 - **Video editor** works on whole clips in a list, not on a timeline with transitions, titles or speed changes. Scenes in
   an edited story follow the clips' original scene labels.
+- **Photo sorting:** genre accuracy was 59 of 67 on a small labelled set of real photos; ambiguous pictures (a
+  portrait taken in a street market) can land in either genre, and unsure ones go to Other. Macro and Aerial were
+  barely covered by that set. The looks score is a general taste model, not your taste, and does not check for
+  closed eyes or a missed moment. Park boundaries are simplified to about 300 m and cover U.S. National Park
+  Service sites only: no state parks, national forests or parks in other countries. A borrowed position is a
+  guess. EXIF was tested on files written by the test suite, not yet on real A7C or Mavic 3 photos.
 - **Photos:** scoring thresholds come from synthetic pictures and need a pass on real ones. Raw support through
   `rawpy` is written but has not been run on a real ARW or DNG. Crops are from the centre only; there is no
   straighten, local adjustment or noise reduction.
