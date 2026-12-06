@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, story, style, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -399,6 +399,20 @@ def story_video(story_id: int):
 def reveal_story(story_id: int):
     _reveal(_story_file(story_id))
     return {"ok": True}
+
+
+@app.post("/api/stories/{story_id}/timeline")
+def story_timeline(story_id: int):
+    """Write an editing timeline (FCP7 XML) for DaVinci Resolve beside the story's video."""
+    try:
+        res = timeline.export(story_id)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    try:
+        _reveal(Path(res["path"]))
+    except Exception:
+        pass  # showing the folder is a convenience
+    return res
 
 
 @app.get("/api/stories/{story_id}/thumbnail")

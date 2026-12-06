@@ -93,6 +93,8 @@ The song starts on its first beat so the opening frame lines up with it, and eac
 - *Make narrated version* saves a new story with captions burned into the picture, a spoken voiceover, or both. The music and camera sound dip under each spoken line. The original story is kept.
 - The voice is [Piper](https://github.com/OHF-Voice/piper1-gpl), an offline voice the launcher installs when it can, with the LJ Speech voice (one 61 MB download; its recordings are public domain, so there is no licence question when you publish). Without Piper, the voice built into Windows or macOS is used. Nothing is sent anywhere.
 
+**Finish in DaVinci Resolve.** *Resolve* on a story saves a timeline file (`.xml`, Final Cut Pro 7 XML) beside the video. In Resolve, *File → Import → Timeline* opens it as a normal timeline built from your **original** clips, in the story's order with the same in and out points, camera sound on one audio track and the song on another. Everything stays editable there: trim, slip, reorder, grade. Clips arrive ungraded (log stays log). The app's quick look, scene fades, photo push-ins, captions and voiceover are not carried over; import the `.srt` for subtitles. The drive the footage is on has to be connected when you open it. Premiere Pro reads the same file.
+
 **Approve posts.** Every story with a post pack and every exported photo joins a queue as a draft.
 - Pick where it goes (YouTube video, YouTube Short, Instagram Reel or post, TikTok), edit the title, caption and hashtags, then *Approve* or *Skip*.
 - *Post now* copies the caption, opens the file's folder and opens that platform's upload page. You upload it, then press *Mark posted* and paste the link to the post if you want it on your site.
@@ -237,6 +239,7 @@ engine/iss/
   publish.py   post packs: thumbnail, title, caption, hashtags
   style.py     editing style learned from finished videos
   narrate.py   scripts, subtitles (.srt), captions and voiceover
+  timeline.py  timeline export for DaVinci Resolve (FCP7 XML)
   photo.py     photo scoring, edits, export
   sorting.py   photo genres, looks score, best of each set
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)

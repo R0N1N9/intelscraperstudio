@@ -551,7 +551,7 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
@@ -604,6 +604,7 @@ render.stories = () => {
   $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story); }));
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
+  $$('[data-resolve]', v).forEach((b) => (b.onclick = async () => { try { const r = await api(`/stories/${b.dataset.resolve}/timeline`, { method: 'POST' }); toast(r.missing.length ? `Timeline saved, but ${plural(r.missing.length, 'source file')} can’t be found right now. Plug the drive in before opening it in Resolve.` : 'Timeline saved beside the video. In Resolve: File → Import → Timeline, and choose the .xml file.'); } catch (e) { toast(e.message); } }));
   $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in your Stories folder.'); }));
   $$('[data-pack]', v).forEach((el) => {
     const id = el.dataset.pack;

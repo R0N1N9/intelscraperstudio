@@ -163,3 +163,51 @@ def test_real_voice(home, tmp_path, monkeypatch):
     wav = tmp_path / "line.wav"
     narrate.speak("The valley opens up below as the light turns gold.", wav)
     assert 1.5 < float(probe(wav)["format"]["duration"]) < 8
+
+
+def test_timeline_for_resolve(made, tmp_path):
+    import xml.etree.ElementTree as ET
+    from urllib.parse import unquote, urlparse
+
+    from conftest import synth_song
+    from iss import music, timeline
+    res = timeline.export(made["id"])
+    out = Path(res["path"])
+    assert out.suffix == ".xml" and out.parent == Path(made["path"]).parent and not res["missing"] and not res["music"]
+    root = ET.fromstring(out.read_text().split("<!DOCTYPE xmeml>")[1])
+    seq = root.find("sequence")
+    segs = [s for sc in made["plan"]["scenes"] for s in sc["segments"]]
+    items = seq.findall("media/video/track/clipitem")
+    assert len(items) == len(segs) and seq.findtext("rate/timebase") == "30"
+    at = 0
+    for it, s in zip(items, segs):
+        length = round(s["length"] * 30)
+        assert int(it.findtext("start")) == at and int(it.findtext("end")) == at + length
+        assert int(it.findtext("in")) == round(s["start"] * 30) and int(it.findtext("out")) - int(it.findtext("in")) == length
+        at += length
+    assert int(seq.findtext("duration")) == at
+    # every file is declared once in full, points at a real original clip, and audio reuses it by id
+    full = [f for f in seq.iter("file") if f.find("pathurl") is not None]
+    assert len(full) == len({s["clip_id"] for s in segs})
+    for f in full:
+        p = Path(unquote(urlparse(f.findtext("pathurl")).path))
+        assert p.exists() and "SSD" in p.parts  # the clip on the drive, not a proxy or the rendered story
+    audio = seq.findall("media/audio/track")
+    assert len(audio) == 1 and len(audio[0].findall("clipitem")) == len(segs)
+
+    # with a song: it gets its own audio track, starting at the offset the story used
+    d = tmp_path / "music"
+    d.mkdir()
+    synth_song(d / "song.wav", bpm=120, seconds=40)
+    music.import_folder(d)
+    config.save({"story_music": True})
+    with_song = story.build_story(made["shoot_id"])
+    res = timeline.export(with_song["id"])
+    seq = ET.fromstring(Path(res["path"]).read_text().split("<!DOCTYPE xmeml>")[1]).find("sequence")
+    tracks = seq.findall("media/audio/track")
+    assert res["music"] and len(tracks) == 2 and tracks[1].find("clipitem/name").text
+    m = tracks[1].find("clipitem")
+    assert int(m.findtext("end")) == int(seq.findtext("duration"))
+    assert unquote(urlparse(m.findtext("file/pathurl")).path).endswith("song.wav")
+    with pytest.raises(ValueError):
+        timeline.export(9999)

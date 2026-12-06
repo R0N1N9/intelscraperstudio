@@ -92,6 +92,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 
 ### 4. Writing and blog
 
+- [x] Timeline export for DaVinci Resolve (FCP7 XML pointing at the original clips)
 - [x] Script per story (local model or template), `.srt` subtitles, burned-in captions, offline voiceover (Piper)
 - [ ] Speech-to-text for footage where someone talks: subtitles from what was said, and A-roll / B-roll
   sorting for video essays (talking clips as the spine, cutaways matched to the words)
@@ -115,6 +116,9 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   open; the calendar file covers the rest. Suggested times are general rules of thumb.
 - **Video editor** works on whole clips in a list, not on a timeline with transitions, titles or speed changes. Scenes in
   an edited story follow the clips' original scene labels.
+- **Resolve export** is checked for structure (well-formed FCP7 XML, frame-accurate in/out points, real file
+  links) but has not been opened in DaVinci Resolve itself yet. Sources at 23.976 or 59.94 fps on the 30 fps
+  timeline may land a frame off.
 - **Scripts and voiceover:** the script writer only has the shoot's facts, so drafts are plain until you add what
   happened. It does not hear speech in your clips yet, so subtitles are the narration you write, not a transcript.
   Captions are one style (white, bold, low in the frame). The Piper voice is one English voice; the Windows and
