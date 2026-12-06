@@ -327,5 +327,12 @@ def analyze_many(ids: list[int], progress: Progress = _noop) -> list[dict]:
         group_similar(s)
         progress(len(ids), len(ids), "Sorting photos: genre, best of each set, national parks")
         sorting.sort_shoot(s)  # photo sets (bursts and recomposed shots), genres, places
+    from . import speech
+    if speech.ready():
+        for s in shoots:
+            try:
+                speech.listen(s, progress=progress)  # A-roll or B-roll, and what is said
+            except Exception:
+                pass  # listening is an extra; the analysis stands without it
     progress(len(ids), len(ids), "Analysis done")
     return out

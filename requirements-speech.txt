@@ -1,0 +1,4 @@
+# Optional: listening for speech (A-roll and B-roll, subtitles from spoken words).
+# faster-whisper is MIT licensed and runs on this PC. The launchers try to install it and
+# carry on without it when it is not available for this Python version.
+faster-whisper>=1.1

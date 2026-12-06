@@ -180,6 +180,7 @@ export function install(ctx) {
           <div class="field"><label for="scBrief">What is this video about? (optional)</label><textarea class="input" id="scBrief" rows="3" maxlength="600" placeholder="e.g. Our first sunrise hike in Zion, and why we nearly turned back">${esc(s.brief)}</textarea></div>
           <div class="field"><label for="scTone">Tone</label><select class="input" id="scTone">${d.tones.map((t) => `<option value="${t}" ${s.tone === t ? 'selected' : ''}>${TONE_NAMES[t] || t}</option>`).join('')}</select></div>
           <button class="btn" id="scDraft">${written ? 'Write a new draft' : 'Write a draft'}</button>
+          ${d.spoken ? `<button class="btn" id="scSpoken" title="Subtitles from what is said on camera in this story's clips">Use the spoken words (${plural(d.spoken, 'line')})</button>` : ''}
           <span class="dim" style="font-size:11.5px">${d.model ? `Written by ${esc(d.model)} on this PC, from the facts of the shoot: date, place, time of day and what the pictures show.` : 'Written from a simple template. With <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> running, a local model writes it from the facts of the shoot and your note above.'} It cannot know what happened or how it felt: that part is yours to add.</span>
           <div class="sep"></div>
           <div class="row-sw"><span><b style="font-weight:500">Captions in the picture</b><br><span class="dim" style="font-size:12px">Burned in, for Reels and Shorts</span></span><button class="switch" role="switch" id="scCaptions" aria-checked="${s.captions}" aria-label="Captions in the picture"></button></div>
@@ -208,6 +209,11 @@ export function install(ctx) {
       try { const sc = await api(`/stories/${s.id}/script/draft`, { method: 'POST', body: { tone: s.tone, brief: s.brief } }); s.lines = sc.lines.map((l) => ({ ...l })); s.d.script = sc; toast(`Draft written by ${sc.writer === 'template' ? 'the template' : sc.writer}. Edit it freely.`); } catch (e) { toast(e.message); }
       drawScript();
     };
+    if ($('#scSpoken')) $('#scSpoken').onclick = async () => {
+      if (written && !confirm('Replace the lines here with what is said in the clips?')) return;
+      try { const sc = await api(`/stories/${s.id}/script/speech`, { method: 'POST' }); s.lines = sc.lines.map((l) => ({ ...l })); s.d.script = sc; toast('Subtitles written from the spoken words. Check them: speech recognition makes mistakes.'); } catch (e) { toast(e.message); }
+      drawScript();
+    };
     $('#scRender').onclick = async (ev) => {
       if (!s.captions && !(s.voice && vs.engine)) return toast('Turn on captions, the voiceover or both');
       ev.target.disabled = true;
@@ -216,6 +222,48 @@ export function install(ctx) {
     };
     if ($('#scVoiceGet')) $('#scVoiceGet').onclick = async (ev) => { ev.target.disabled = true; try { await api('/voice/install', { method: 'POST' }); toast('Downloading the voice. This happens once. Come back to this screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   }
+
+  // ---------------------------------------------------------------- A-roll & B-roll
+  render.roll = async () => {
+    const v = $('#v-roll');
+    const r = (state.roll ||= { topic: '', shoot: '' });
+    if (!v.innerHTML) v.innerHTML = '<div class="empty">Loading…</div>';
+    let d;
+    try { d = await api(`/roll?topic=${encodeURIComponent(r.topic)}${r.shoot ? `&shoot=${r.shoot}` : ''}`); } catch (e) { v.innerHTML = `<div class="empty"><b>${esc(e.message)}</b></div>`; return; }
+    const sp = d.speech, c = d.counts, todo = c.clips - c.heard;
+    const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+    const swap = (x) => `<button class="btn ghost sm" data-roll="${x.id}" data-to="${x.roll === 'a' ? 'b' : 'a'}" title="The app's call was ${x.auto === 'a' ? 'A-roll' : 'B-roll'}. Your choice is remembered.">Make it ${x.roll === 'a' ? 'B' : 'A'}-roll</button>`;
+    v.innerHTML = `
+      <div class="head"><div class="t"><span class="eyebrow">${c.heard ? `${c.a} A-roll · ${c.b} B-roll` : 'For video essays and documentaries'}${todo && c.heard ? ` · ${todo} not listened to yet` : ''}</span><h1>A-roll &amp; B-roll</h1></div>
+        <span style="display:flex;gap:8px">${sp.ready && todo ? `<button class="btn" id="rlListen">Listen to ${plural(todo, 'clip')}</button>` : ''}<button class="btn primary" id="rlCut" ${d.a.length ? '' : 'disabled'} title="A timeline file for DaVinci Resolve: the talking on one track, B-roll cutaways above it">Rough cut for Resolve</button></span></div>
+      <div class="ai-note">${ICON.spark}<span>A-roll is footage where someone is talking: it carries the story. B-roll is what you show over it. The app listens to each clip on this PC, writes down what is said, and sorts the clips. Type a topic to find where it is talked about, and which B-roll shows it. Speech recognition makes mistakes, so treat the words as a guide.</span></div>
+      ${sp.ready ? '' : `<div class="panel pad stack"><b style="font-weight:500">Listening is not set up yet</b><span class="dim">${esc(sp.why)}</span>${sp.packages ? `<button class="btn primary" id="rlInstall" style="align-self:flex-start">Set up listening (one ${sp.download_mb} MB download)</button>` : ''}</div>`}
+      <form class="rl-bar" id="rlForm"><input class="input" id="rlTopic" maxlength="200" placeholder="A topic, e.g. the glacier, wildfire season, how we built the cabin" value="${esc(r.topic)}">
+        <select class="input" id="rlShoot"><option value="">All shoots</option>${(state.shoots || []).map((s) => `<option value="${s.id}" ${String(r.shoot) === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+        <button class="btn" type="submit">Find</button></form>
+      ${d.notes.map((n) => `<div class="dim" style="font-size:12.5px">${esc(n)}</div>`).join('')}
+      <div class="rl-cols">
+        <div class="stack"><span class="eyebrow">A-roll${d.topic ? ` about “${esc(d.topic)}”` : ''} · ${plural(d.a.length, 'passage')}</span>
+          ${d.a.length ? `<div class="panel">${d.a.map((p) => `<div class="rl-row"><img loading="lazy" src="/api/clips/${p.id}/thumb" alt=""><div class="stack" style="gap:4px;min-width:0"><span class="mono dim" style="font-size:11.5px">${esc(p.name)} · ${clock(p.start)}–${clock(p.end)}</span><span class="rl-text">${esc(p.text)}</span><span style="display:flex;gap:6px"><button class="btn ghost sm" data-play="${p.id}" data-at="${p.start}" data-end="${p.end}">▶ Play</button>${swap(p)}</span></div></div>`).join('')}</div>` : `<div class="empty"><b>${c.heard ? (d.topic ? 'Nothing said about this' : 'No talking found') : 'Nothing listened to yet'}</b><span>${c.heard ? 'Try another word for it, or check the B-roll list for clips the app got wrong.' : 'Once your clips are listened to, the ones with someone talking are listed here with their words.'}</span></div>`}</div>
+        <div class="stack"><span class="eyebrow">B-roll${d.topic && d.b[0]?.match != null ? ` that looks like “${esc(d.topic)}”` : ''} · ${plural(d.b.length, 'clip')}</span>
+          ${d.b.length ? `<div class="rl-grid">${d.b.slice(0, 60).map((b) => `<div class="rl-b"><button class="rl-thumb" data-play="${b.id}" data-at="${b.start}" data-end="${b.end}" title="Play the best moment"><img loading="lazy" src="/api/clips/${b.id}/thumb" alt=""></button><span class="mono dim" style="font-size:11.5px">${esc(b.name)} · ${fmtDur(b.duration)}</span>${swap(b)}</div>`).join('')}</div>` : '<div class="empty"><b>No B-roll here</b><span>Clips without talking are listed here once they have been listened to.</span></div>'}</div>
+      </div>
+      <dialog class="rl-player" id="rlPlayer"><video controls playsinline></video><button class="btn sm" id="rlClose">Close</button></dialog>`;
+    $('#rlForm').onsubmit = (ev) => { ev.preventDefault(); r.topic = $('#rlTopic').value.trim(); r.shoot = $('#rlShoot').value; render.roll(); };
+    $('#rlShoot').onchange = () => { r.shoot = $('#rlShoot').value; r.topic = $('#rlTopic').value.trim(); render.roll(); };
+    if ($('#rlInstall')) $('#rlInstall').onclick = async (ev) => { ev.target.disabled = true; try { await api('/speech/install', { method: 'POST' }); state.listenAfterSpeech = true; toast('Downloading the speech model. This happens once; your clips are listened to as soon as it is ready.'); pollJobs(true); } catch (e) { toast(e.message); } };
+    if ($('#rlListen')) $('#rlListen').onclick = async (ev) => { ev.target.disabled = true; try { await api('/speech/listen', { method: 'POST', body: r.shoot ? { shoot: +r.shoot } : {} }); toast('Listening to your clips. This screen fills in when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
+    $('#rlCut').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { const x = await api('/roll/rough-cut', { method: 'POST', body: { topic: r.topic, shoot: r.shoot ? +r.shoot : null } }); toast(x.missing.length ? `Rough cut saved, but ${plural(x.missing.length, 'source file')} can’t be found right now. Plug the drive in before opening it in Resolve.` : `Rough cut saved: ${plural(x.passages, 'passage')}, ${plural(x.cutaways, 'cutaway')}. In Resolve: File → Import → Timeline, and choose the .xml file.`); } catch (e) { toast(e.message); }
+      ev.target.disabled = false;
+    };
+    $$('[data-roll]', v).forEach((b) => (b.onclick = async () => { try { await api(`/clips/${b.dataset.roll}/roll`, { method: 'PUT', body: { roll: b.dataset.to } }); render.roll(); } catch (e) { toast(e.message); } }));
+    const dlg = $('#rlPlayer'), vid = $('video', dlg);
+    $$('[data-play]', v).forEach((b) => (b.onclick = () => { const end = +b.dataset.end; vid.src = `/api/clips/${b.dataset.play}/video#t=${b.dataset.at}`; vid.ontimeupdate = () => { if (end && vid.currentTime >= end + 0.3) { vid.pause(); vid.ontimeupdate = null; } }; dlg.showModal(); vid.play().catch(() => {}); }));
+    $('#rlClose').onclick = () => dlg.close();
+    dlg.onclose = () => { vid.pause(); vid.removeAttribute('src'); vid.load(); };
+  };
 
   // ---------------------------------------------------------------- approve posts
   const TABS = [['draft', 'To review'], ['approved', 'Approved'], ['posted', 'Posted'], ['skipped', 'Skipped']];

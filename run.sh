@@ -13,4 +13,6 @@ fi
   || echo "Note: content search is not available for this Python version. Everything else works."
 # The offline voice for voiceovers is optional too.
 .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-voice.txt >/dev/null 2>&1 || true
+# So is listening for speech (A-roll and B-roll).
+.venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-speech.txt >/dev/null 2>&1 || true
 PYTHONPATH="$PWD/engine" exec .venv/bin/python -m iss serve "$@"

@@ -123,11 +123,13 @@ MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
                         # photo sorting: genre (and your correction), looks 0-100, the pick of its set,
                         # and the national park or NPS site it was taken in (place_from: gps | near:<file>)
                         "genre": "TEXT", "genre_score": "REAL", "user_genre": "TEXT", "aesthetic": "REAL",
-                        "set_id": "INTEGER", "place": "TEXT", "place_kind": "TEXT", "place_from": "TEXT"},
+                        "set_id": "INTEGER", "place": "TEXT", "place_kind": "TEXT", "place_from": "TEXT",
+                        # speech = JSON: what is said, as timed lines; roll: a (talking) | b; user_roll = your call
+                        "speech": "TEXT", "roll": "TEXT", "user_roll": "TEXT"},
               # pack = JSON: thumbnail, title, caption, hashtags; script = JSON: narration lines with times
               "stories": {"pack": "TEXT", "script": "TEXT"}}
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script", "speech"}
 
 
 def db_path():

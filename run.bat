@@ -43,6 +43,8 @@ if errorlevel 1 (
 )
 rem The offline voice for voiceovers is optional too: Windows' own voice is used without it.
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-voice.txt >nul 2>nul
+rem So is listening for speech ^(A-roll and B-roll^).
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-speech.txt >nul 2>nul
 
 set "PYTHONPATH=%~dp0engine"
 ".venv\Scripts\python.exe" -m iss serve %*

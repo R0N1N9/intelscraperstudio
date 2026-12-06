@@ -95,6 +95,15 @@ The song starts on its first beat so the opening frame lines up with it, and eac
 
 **Finish in DaVinci Resolve.** *Resolve* on a story saves a timeline file (`.xml`, Final Cut Pro 7 XML) beside the video. In Resolve, *File → Import → Timeline* opens it as a normal timeline built from your **original** clips, in the story's order with the same in and out points, camera sound on one audio track and the song on another. Everything stays editable there: trim, slip, reorder, grade. Clips arrive ungraded (log stays log). The app's quick look, scene fades, photo push-ins, captions and voiceover are not carried over; import the `.srt` for subtitles. The drive the footage is on has to be connected when you open it. Premiere Pro reads the same file.
 
+**A-roll and B-roll, for video essays and documentaries.** The app listens to every clip on this PC and writes down what is said, with times. Clips where someone is talking are A-roll; the rest is B-roll, and you can overrule either call. On the *A-roll & B-roll* screen, type a topic:
+
+- **A-roll** shows the passages where the topic is talked about, as whole sentences you can play. It matches the words (so "glaciers" finds "glacier"); with Ollama running, a local model adds related words.
+- **B-roll** shows the clips whose pictures look like the topic (this uses content search), best match first.
+- **Rough cut for Resolve** saves a timeline with the talking on one video track, with its sound, and B-roll cutaways laid over it on a second track. Nothing is rendered: it is a starting point to edit.
+- On a story's *Script* screen, *Use the spoken words* turns what is said in its clips into subtitles.
+
+Listening uses Whisper "base" through faster-whisper (MIT, one 145 MB download, no account). New footage is listened to as part of analysis once it is set up. Speech recognition makes mistakes, more so with wind, music or accents, so read the words as a guide.
+
 **Approve posts.** Every story with a post pack and every exported photo joins a queue as a draft.
 - Pick where it goes (YouTube video, YouTube Short, Instagram Reel or post, TikTok), edit the title, caption and hashtags, then *Approve* or *Skip*.
 - *Post now* copies the caption, opens the file's folder and opens that platform's upload page. You upload it, then press *Mark posted* and paste the link to the post if you want it on your site.
@@ -239,7 +248,8 @@ engine/iss/
   publish.py   post packs: thumbnail, title, caption, hashtags
   style.py     editing style learned from finished videos
   narrate.py   scripts, subtitles (.srt), captions and voiceover
-  timeline.py  timeline export for DaVinci Resolve (FCP7 XML)
+  speech.py    listening to clips: A-roll or B-roll, transcripts, footage for a topic
+  timeline.py  timeline export for DaVinci Resolve (FCP7 XML), rough cuts from A-roll and B-roll
   photo.py     photo scoring, edits, export
   sorting.py   photo genres, looks score, best of each set
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)

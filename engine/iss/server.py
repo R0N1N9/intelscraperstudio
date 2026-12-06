@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, story, style, timeline, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, speech, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -572,7 +572,19 @@ def get_script(story_id: int):
                       "srt": str(Path(st["path"]).with_suffix(".srt"))},
             "script": st.get("script"), "slots": [{k: s[k] for k in ("start", "end", "label", "words")} for s in narrate.slots(st)],
             "tones": list(narrate.TONES), "words_per_second": narrate.WORDS_PER_SECOND,
-            "voice": narrate.voice_status(), "model": prompt.local_model()}
+            "voice": narrate.voice_status(), "model": prompt.local_model(), "spoken": len(speech.story_lines(st))}
+
+
+@app.post("/api/stories/{story_id}/script/speech")
+def script_from_speech(story_id: int):
+    """Subtitles from what is actually said in the story's clips."""
+    try:
+        lines = speech.story_lines(narrate._story(story_id))
+        if not lines:
+            raise ValueError("Nothing is said in this story's clips (or they have not been listened to yet)")
+        return narrate.save(story_id, lines, writer="the words spoken in the clips")
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
 
 
 @app.post("/api/stories/{story_id}/script/draft")
@@ -614,6 +626,65 @@ def install_voice():
     if not narrate._piper():
         raise HTTPException(400, narrate.voice_status()["why"])
     return jobs.submit("voice", "Setting up the voice", narrate.download_voice, pool="music")
+
+
+# ---------------------------------------------------------------- A-roll & B-roll
+
+class ListenIn(BaseModel):
+    shoot: int | None = None
+    again: bool = False
+
+
+class RollIn(BaseModel):
+    roll: str | None = None
+
+
+class RoughIn(BaseModel):
+    topic: str = ""
+    shoot: int | None = None
+
+
+@app.get("/api/roll")
+def roll_find(topic: str = "", shoot: int | None = None):
+    return {**speech.find(topic, shoot), "speech": speech.status(), "vision": vision.ready(), "model": prompt.local_model()}
+
+
+@app.post("/api/speech/install")
+def install_speech():
+    if not speech.status()["packages"]:
+        raise HTTPException(400, speech.status()["why"])
+    return jobs.submit("speech", "Setting up speech", speech.download, pool="music")
+
+
+@app.post("/api/speech/listen")
+def speech_listen(body: ListenIn | None = None):
+    b = body or ListenIn()
+    if not speech.ready():
+        raise HTTPException(400, speech.status()["why"])
+    return jobs.submit("listen", "Listening for A-roll and B-roll", lambda p: speech.listen(b.shoot, b.again, p))
+
+
+@app.put("/api/clips/{cid}/roll")
+def clip_roll(cid: int, body: RollIn):
+    try:
+        speech.set_roll(cid, body.roll)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/roll/rough-cut")
+def roll_rough_cut(body: RoughIn | None = None):
+    b = body or RoughIn()
+    try:
+        res = timeline.rough_cut(b.topic, b.shoot)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        _reveal(Path(res["path"]))
+    except Exception:
+        pass
+    return res
 
 
 # ---------------------------------------------------------------- posts & schedule

@@ -36,7 +36,7 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'review', 'photos', 'stories', 'editor', 'script', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'review', 'photos', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
@@ -185,6 +185,8 @@ function summary(j) {
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'vision') return 'Content search is ready';
+  if (j.kind === 'speech') return 'Speech is ready';
+  if (j.kind === 'listen') return `Listened to ${plural(r.listened, 'clip')} · ${r.a} A-roll · ${r.b} B-roll${r.missing?.length ? ` · ${r.missing.length} not found` : ''}`;
   if (j.kind === 'voice') return 'The voice is ready';
   if (j.kind === 'sort') return `${plural(r.photos, 'photo')} sorted · ${plural(r.sets, 'set')} of similar shots${r.in_parks ? ` · ${r.in_parks} files in national parks or NPS sites` : ''}`;
   if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
@@ -761,6 +763,7 @@ async function pollJobs(soon = false) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
       finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
       if (state.sortAfterVision && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'vision' && x.status === 'done'))) { state.sortAfterVision = false; api('/photos/sort', { method: 'POST' }).then(() => pollJobs(true)).catch(() => {}); }
+      if (state.listenAfterSpeech && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'speech' && x.status === 'done'))) { state.listenAfterSpeech = false; api('/speech/listen', { method: 'POST', body: {} }).then(() => pollJobs(true)).catch(() => {}); }
       if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor' || current() === 'script') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();
     } else if (running.size && current() === 'studio') {
       await refreshShoots();

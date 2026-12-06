@@ -93,6 +93,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 ### 4. Writing and blog
 
 - [x] Timeline export for DaVinci Resolve (FCP7 XML pointing at the original clips)
+- [x] A-roll and B-roll by listening (Whisper on this PC), footage for a topic, rough cut for Resolve
 - [x] Script per story (local model or template), `.srt` subtitles, burned-in captions, offline voiceover (Piper)
 - [ ] Speech-to-text for footage where someone talks: subtitles from what was said, and A-roll / B-roll
   sorting for video essays (talking clips as the spine, cutaways matched to the words)
@@ -119,6 +120,11 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Resolve export** is checked for structure (well-formed FCP7 XML, frame-accurate in/out points, real file
   links) but has not been opened in DaVinci Resolve itself yet. Sources at 23.976 or 59.94 fps on the 30 fps
   timeline may land a frame off.
+- **A-roll and B-roll:** a clip is A-roll when speech fills 30% of it with at least 8 words, so a piece to camera
+  with long pauses, or talking under loud wind or music, can land in B-roll (and a voice in the background can
+  make B-roll look like A-roll). Topic matching of speech is by words, not meaning, unless Ollama is running.
+  Checked with a synthetic voice and one real model run, not yet with real interviews or other languages.
+  The rough cut places cutaways by a fixed rhythm, not by what each sentence says.
 - **Scripts and voiceover:** the script writer only has the shoot's facts, so drafts are plain until you add what
   happened. It does not hear speech in your clips yet, so subtitles are the narration you write, not a transcript.
   Captions are one style (white, bold, low in the frame). The Piper voice is one English voice; the Windows and
