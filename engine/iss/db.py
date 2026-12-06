@@ -124,9 +124,10 @@ MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
                         # and the national park or NPS site it was taken in (place_from: gps | near:<file>)
                         "genre": "TEXT", "genre_score": "REAL", "user_genre": "TEXT", "aesthetic": "REAL",
                         "set_id": "INTEGER", "place": "TEXT", "place_kind": "TEXT", "place_from": "TEXT"},
-              "stories": {"pack": "TEXT"}}  # pack = JSON: thumbnail, title, caption, hashtags
+              # pack = JSON: thumbnail, title, caption, hashtags; script = JSON: narration lines with times
+              "stories": {"pack": "TEXT", "script": "TEXT"}}
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script"}
 
 
 def db_path():

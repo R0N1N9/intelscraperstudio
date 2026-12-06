@@ -87,6 +87,12 @@ The song starts on its first beat so the opening frame lines up with it, and eac
 
 *Render new version* makes a new story with its own post pack; the original is kept. Every value is checked on the engine side, so a start or length past the end of a clip is pulled back in.
 
+**Script, subtitles and voiceover.** Press *Script* on any story:
+- *Write a draft* writes one narration line per scene, sized to fit the time it has. With Ollama running, a local model writes it from the shoot's facts (date, place including the national park, time of day, what the pictures show) and your own note on what the video is about, in a tone you pick. Without it, a plain template does. It only knows those facts, so the story and the feeling are yours to add: every line is editable, with a count of words written against words that fit.
+- Saving writes an `.srt` subtitle file beside the video, which YouTube and most players accept.
+- *Make narrated version* saves a new story with captions burned into the picture, a spoken voiceover, or both. The music and camera sound dip under each spoken line. The original story is kept.
+- The voice is [Piper](https://github.com/OHF-Voice/piper1-gpl), an offline voice the launcher installs when it can, with the LJ Speech voice (one 61 MB download; its recordings are public domain, so there is no licence question when you publish). Without Piper, the voice built into Windows or macOS is used. Nothing is sent anywhere.
+
 **Approve posts.** Every story with a post pack and every exported photo joins a queue as a draft.
 - Pick where it goes (YouTube video, YouTube Short, Instagram Reel or post, TikTok), edit the title, caption and hashtags, then *Approve* or *Skip*.
 - *Post now* copies the caption, opens the file's folder and opens that platform's upload page. You upload it, then press *Mark posted* and paste the link to the post if you want it on your site.
@@ -230,6 +236,7 @@ engine/iss/
   vision.py    optional content search (CLIP, local)
   publish.py   post packs: thumbnail, title, caption, hashtags
   style.py     editing style learned from finished videos
+  narrate.py   scripts, subtitles (.srt), captions and voiceover
   photo.py     photo scoring, edits, export
   sorting.py   photo genres, looks score, best of each set
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)

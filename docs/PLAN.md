@@ -92,6 +92,9 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 
 ### 4. Writing and blog
 
+- [x] Script per story (local model or template), `.srt` subtitles, burned-in captions, offline voiceover (Piper)
+- [ ] Speech-to-text for footage where someone talks: subtitles from what was said, and A-roll / B-roll
+  sorting for video essays (talking clips as the spine, cutaways matched to the words)
 - [x] Blog drafts from the shoot's facts: local language model (Ollama) when running, otherwise a template
 - [x] Blog/portfolio as a generated static site; only files the app wrote are ever changed
 - [x] Photo culling and basic edits (done in step 1b; raw files need real-file testing)
@@ -112,6 +115,11 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   open; the calendar file covers the rest. Suggested times are general rules of thumb.
 - **Video editor** works on whole clips in a list, not on a timeline with transitions, titles or speed changes. Scenes in
   an edited story follow the clips' original scene labels.
+- **Scripts and voiceover:** the script writer only has the shoot's facts, so drafts are plain until you add what
+  happened. It does not hear speech in your clips yet, so subtitles are the narration you write, not a transcript.
+  Captions are one style (white, bold, low in the frame). The Piper voice is one English voice; the Windows and
+  macOS voice paths are written but have not been run on those systems. A line longer than its slot is sped up
+  by at most a third and flagged.
 - **Photo sorting:** genre accuracy was 59 of 67 on a small labelled set of real photos; ambiguous pictures (a
   portrait taken in a street market) can land in either genre, and unsure ones go to Other. Macro and Aerial were
   barely covered by that set. The looks score is a general taste model, not your taste, and does not check for

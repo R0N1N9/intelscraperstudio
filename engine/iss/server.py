@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, photo, places, posts, prompt, publish, site, sorting, story, style, vision
+from . import __version__, analyze, config, db, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, story, style, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -523,6 +523,83 @@ def edit_story(story_id: int, body: StoryEditIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (edited)", lambda p: story.render_story(plan, p))
+
+
+# ---------------------------------------------------------------- script, subtitles, voiceover
+
+class LineIn(BaseModel):
+    start: float
+    end: float
+    text: str = ""
+
+
+class ScriptIn(BaseModel):
+    lines: list[LineIn]
+
+
+class DraftIn(BaseModel):
+    tone: str = "documentary"
+    brief: str = ""
+
+
+class NarrateIn(BaseModel):
+    captions: bool = True
+    voice: bool = False
+
+
+@app.get("/api/stories/{story_id}/script")
+def get_script(story_id: int):
+    try:
+        st = narrate._story(story_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return {"story": {"id": st["id"], "title": st["title"], "duration": st["duration"], "exists": Path(st["path"]).exists(),
+                      "aspect": ((st["plan"] or {}).get("render") or {}).get("aspect", "16:9"),
+                      "srt": str(Path(st["path"]).with_suffix(".srt"))},
+            "script": st.get("script"), "slots": [{k: s[k] for k in ("start", "end", "label", "words")} for s in narrate.slots(st)],
+            "tones": list(narrate.TONES), "words_per_second": narrate.WORDS_PER_SECOND,
+            "voice": narrate.voice_status(), "model": prompt.local_model()}
+
+
+@app.post("/api/stories/{story_id}/script/draft")
+def draft_script(story_id: int, body: DraftIn | None = None):
+    b = body or DraftIn()
+    try:
+        return narrate.draft(story_id, b.tone, b.brief)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/stories/{story_id}/script")
+def put_script(story_id: int, body: ScriptIn):
+    try:
+        return narrate.save(story_id, [ln.model_dump() for ln in body.lines])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/stories/{story_id}/script/render")
+def render_script(story_id: int, body: NarrateIn | None = None):
+    b = body or NarrateIn()
+    try:
+        st = narrate._story(story_id)
+        if not ((st.get("script") or {}).get("lines")):
+            raise ValueError("Write or draft a script first")
+        if not (b.captions or b.voice):
+            raise ValueError("Choose captions, voiceover or both")
+        if b.voice and not narrate.voice_status()["engine"]:
+            raise ValueError(narrate.voice_status()["why"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {st['title']} (narrated)",
+                       lambda p: narrate.render(story_id, b.captions, b.voice, p))
+
+
+@app.post("/api/voice/install")
+def install_voice():
+    if not narrate._piper():
+        raise HTTPException(400, narrate.voice_status()["why"])
+    return jobs.submit("voice", "Setting up the voice", narrate.download_voice, pool="music")
 
 
 # ---------------------------------------------------------------- posts & schedule

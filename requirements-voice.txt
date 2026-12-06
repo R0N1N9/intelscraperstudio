@@ -1,0 +1,4 @@
+# Optional: a natural-sounding offline voice for voiceovers (Piper, GPL-3.0, run as a separate program).
+# The launchers try to install it and carry on without it. Without it, the voice built into
+# Windows or macOS is used.
+piper-tts>=1.3

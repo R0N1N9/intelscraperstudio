@@ -11,4 +11,6 @@ fi
 # Content search is optional: skip it where its packages don't exist for this Python yet.
 .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-search.txt >/dev/null 2>&1 \
   || echo "Note: content search is not available for this Python version. Everything else works."
+# The offline voice for voiceovers is optional too.
+.venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-voice.txt >/dev/null 2>&1 || true
 PYTHONPATH="$PWD/engine" exec .venv/bin/python -m iss serve "$@"

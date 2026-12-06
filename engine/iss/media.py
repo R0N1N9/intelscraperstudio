@@ -47,8 +47,8 @@ def tool(name: str) -> str:
     return found
 
 
-def run(args: list[str], timeout: float = 120, binary: bool = False):
-    kw = {}
+def run(args: list[str], timeout: float = 120, binary: bool = False, cwd: Path | str | None = None):
+    kw = {"cwd": str(cwd)} if cwd else {}
     if os.name == "nt":  # don't flash console windows on Windows
         kw["creationflags"] = 0x08000000
     p = subprocess.run(args, capture_output=True, timeout=timeout, **kw)

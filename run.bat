@@ -41,6 +41,8 @@ if errorlevel 1 (
   echo Note: content search is not available for this Python version. Everything else works.
   echo       To get it, use Python 3.14 or earlier ^(see README, "Run it on Windows"^).
 )
+rem The offline voice for voiceovers is optional too: Windows' own voice is used without it.
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-voice.txt >nul 2>nul
 
 set "PYTHONPATH=%~dp0engine"
 ".venv\Scripts\python.exe" -m iss serve %*

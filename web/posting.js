@@ -140,6 +140,83 @@ export function install(ctx) {
     };
   }
 
+  // ---------------------------------------------------------------- script, subtitles, voiceover
+  const TONE_NAMES = { documentary: 'Documentary: calm and observational', vlog: 'Vlog: warm and first person', poetic: 'Poetic: spare and reflective', informative: 'Informative: clear and factual' };
+  const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  render.script = async (arg) => {
+    const v = $('#v-script');
+    if (!arg) { location.hash = '#stories'; return; }
+    v.innerHTML = '<div class="empty">Loading…</div>';
+    let d;
+    try { d = await api(`/stories/${arg}/script`); } catch (e) { v.innerHTML = `<div class="empty"><b>${esc(e.message)}</b><a class="btn" href="#stories">Back</a></div>`; return; }
+    const have = d.script?.lines?.length;
+    state.sc = { id: +arg, d, lines: have ? d.script.lines.map((l) => ({ ...l })) : d.slots.map((s) => ({ start: s.start, end: s.end, text: '' })),
+      tone: d.script?.tone || 'documentary', brief: d.script?.brief || '', captions: state.sc?.captions ?? true, voice: state.sc?.voice ?? false, dirty: false };
+    drawScript();
+  };
+
+  function drawScript() {
+    const v = $('#v-script');
+    const s = state.sc, d = s.d;
+    const budget = (l) => Math.max(3, Math.floor((l.end - l.start - 0.6) * d.words_per_second));
+    const count = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
+    const written = s.lines.some((l) => l.text.trim());
+    const vs = d.voice;
+    v.innerHTML = `
+      <div class="head"><div class="t"><span class="eyebrow"><a href="#stories">Stories</a> · script, subtitles and voiceover</span><h1>${esc(d.story.title)}</h1></div>
+        <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Back</a><button class="btn" id="scSave" ${written ? '' : 'disabled'}>Save script</button><button class="btn primary" id="scRender" ${written ? '' : 'disabled'}>Make narrated version</button></span></div>
+      <div class="ed">
+        <div class="stack" style="min-width:0">
+          <div class="panel ed-view r${d.story.aspect.replace(':', 'x')}">${d.story.exists ? `<video id="scVid" playsinline controls preload="metadata" src="/api/stories/${s.id}/video"></video>` : '<div class="ph dim">The video file was moved or deleted</div>'}<div class="sc-cap" id="scCap"></div></div>
+          <div class="panel"><div class="ed-list">${s.lines.map((l, i) => `
+            <div class="sc-row" data-i="${i}">
+              <button class="btn ghost sm mono" data-seek title="Play from here">${clock(l.start)}–${clock(l.end)}</button>
+              <textarea class="input" rows="2" maxlength="320" placeholder="${esc(d.slots.find((x) => Math.abs(x.start - l.start) < 0.05)?.label || 'What is said here')}">${esc(l.text)}</textarea>
+              <span class="mono dim sc-count" data-n>${count(l.text)}/${budget(l)}</span>
+            </div>`).join('')}</div></div>
+          <span class="dim" style="font-size:12px">The number beside each line is words written / words that fit its time at an unhurried reading pace. A line left empty is skipped. Saving also writes <span class="mono">${esc(d.story.srt.split(/[\\/]/).pop())}</span> beside the video, which YouTube accepts as a subtitle file.</span>
+        </div>
+        <div class="panel pad stack ed-side">
+          <div class="field"><label for="scBrief">What is this video about? (optional)</label><textarea class="input" id="scBrief" rows="3" maxlength="600" placeholder="e.g. Our first sunrise hike in Zion, and why we nearly turned back">${esc(s.brief)}</textarea></div>
+          <div class="field"><label for="scTone">Tone</label><select class="input" id="scTone">${d.tones.map((t) => `<option value="${t}" ${s.tone === t ? 'selected' : ''}>${TONE_NAMES[t] || t}</option>`).join('')}</select></div>
+          <button class="btn" id="scDraft">${written ? 'Write a new draft' : 'Write a draft'}</button>
+          <span class="dim" style="font-size:11.5px">${d.model ? `Written by ${esc(d.model)} on this PC, from the facts of the shoot: date, place, time of day and what the pictures show.` : 'Written from a simple template. With <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> running, a local model writes it from the facts of the shoot and your note above.'} It cannot know what happened or how it felt: that part is yours to add.</span>
+          <div class="sep"></div>
+          <div class="row-sw"><span><b style="font-weight:500">Captions in the picture</b><br><span class="dim" style="font-size:12px">Burned in, for Reels and Shorts</span></span><button class="switch" role="switch" id="scCaptions" aria-checked="${s.captions}" aria-label="Captions in the picture"></button></div>
+          <div class="row-sw"><span><b style="font-weight:500">Spoken voiceover</b><br><span class="dim" style="font-size:12px">${vs.engine ? `${esc(vs.name)}. Music and camera sound dip under each line.` : esc(vs.why)}</span></span><button class="switch" role="switch" id="scVoice" aria-checked="${s.voice && !!vs.engine}" aria-label="Spoken voiceover" ${vs.engine ? '' : 'disabled'}></button></div>
+          ${vs.piper && !vs.voice ? `<button class="btn sm" id="scVoiceGet">${vs.engine ? 'Get the better offline voice' : 'Set up the voice'} (one ${vs.download_mb} MB download)</button>` : ''}
+          <span class="dim" style="font-size:11.5px">The narrated version is saved as a new story with its own post pack. This one is kept as it is.</span>
+        </div>
+      </div>`;
+    const vid = $('#scVid');
+    if (vid) vid.ontimeupdate = () => { const l = state.sc.lines.find((x) => vid.currentTime >= x.start && vid.currentTime < x.end); $('#scCap').textContent = l?.text || ''; };
+    $$('.sc-row', v).forEach((row) => {
+      const l = s.lines[+row.dataset.i];
+      $('textarea', row).oninput = (ev) => { l.text = ev.target.value; s.dirty = true; const n = count(l.text), b = budget(l); const el = $('[data-n]', row); el.textContent = `${n}/${b}`; el.classList.toggle('over', n > b); $('#scSave').disabled = $('#scRender').disabled = !s.lines.some((x) => x.text.trim()); };
+      $('[data-n]', row).classList.toggle('over', count(l.text) > budget(l));
+      $('[data-seek]', row).onclick = () => { if (vid) { vid.currentTime = l.start; vid.play().catch(() => {}); } };
+    });
+    $('#scBrief').oninput = (ev) => (s.brief = ev.target.value);
+    $('#scTone').onchange = (ev) => (s.tone = ev.target.value);
+    $('#scCaptions').onclick = (ev) => { s.captions = !s.captions; ev.target.setAttribute('aria-checked', s.captions); };
+    $('#scVoice').onclick = (ev) => { s.voice = !s.voice; ev.target.setAttribute('aria-checked', s.voice); };
+    const save = async () => { const sc = await api(`/stories/${s.id}/script`, { method: 'PUT', body: { lines: s.lines.filter((l) => l.text.trim()) } }); s.dirty = false; return sc; };
+    $('#scSave').onclick = () => save().then(() => toast('Script saved. The .srt file beside the video was updated.')).catch((e) => toast(e.message));
+    $('#scDraft').onclick = async (ev) => {
+      if (written && !confirm('Replace the lines here with a new draft?')) return;
+      ev.target.disabled = true; ev.target.textContent = 'Writing…';
+      try { const sc = await api(`/stories/${s.id}/script/draft`, { method: 'POST', body: { tone: s.tone, brief: s.brief } }); s.lines = sc.lines.map((l) => ({ ...l })); s.d.script = sc; toast(`Draft written by ${sc.writer === 'template' ? 'the template' : sc.writer}. Edit it freely.`); } catch (e) { toast(e.message); }
+      drawScript();
+    };
+    $('#scRender').onclick = async (ev) => {
+      if (!s.captions && !(s.voice && vs.engine)) return toast('Turn on captions, the voiceover or both');
+      ev.target.disabled = true;
+      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine } }); toast('Making the narrated version. It appears on the Stories screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
+      catch (e) { toast(e.message); ev.target.disabled = false; }
+    };
+    if ($('#scVoiceGet')) $('#scVoiceGet').onclick = async (ev) => { ev.target.disabled = true; try { await api('/voice/install', { method: 'POST' }); toast('Downloading the voice. This happens once. Come back to this screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
+  }
+
   // ---------------------------------------------------------------- approve posts
   const TABS = [['draft', 'To review'], ['approved', 'Approved'], ['posted', 'Posted'], ['skipped', 'Skipped']];
   render.approve = async () => {

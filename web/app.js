@@ -36,14 +36,14 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'review', 'photos', 'stories', 'editor', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'review', 'photos', 'stories', 'editor', 'script', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
   if (view === 'review' && arg) state.shootId = +arg;
   if (view === 'photos' && arg) state.photoShoot = arg === 'all' ? 'all' : +arg;
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
-  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === view));
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view)));
   render[view](arg);
   $('#main').scrollTop = 0;
 }
@@ -185,6 +185,7 @@ function summary(j) {
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'vision') return 'Content search is ready';
+  if (j.kind === 'voice') return 'The voice is ready';
   if (j.kind === 'sort') return `${plural(r.photos, 'photo')} sorted · ${plural(r.sets, 'set')} of similar shots${r.in_parks ? ` · ${r.in_parks} files in national parks or NPS sites` : ''}`;
   if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
@@ -550,7 +551,7 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
@@ -759,7 +760,7 @@ async function pollJobs(soon = false) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
       finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
       if (state.sortAfterVision && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'vision' && x.status === 'done'))) { state.sortAfterVision = false; api('/photos/sort', { method: 'POST' }).then(() => pollJobs(true)).catch(() => {}); }
-      if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();
+      if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor' || current() === 'script') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();
     } else if (running.size && current() === 'studio') {
       await refreshShoots();
       const grid = $('.shoots'); if (grid) grid.innerHTML = state.shoots.map(shootCard).join('');

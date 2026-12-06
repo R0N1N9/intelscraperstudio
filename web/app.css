@@ -266,3 +266,15 @@ a.btn{text-decoration:none}
 #pGenres,#pPlaces{align-items:center}
 .b-bl2{bottom:30px;left:7px}
 .frame .b-br{max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* script, subtitles, voiceover */
+.ed-view{position:relative}
+.ed-view.r9x16{aspect-ratio:9/16;max-height:70vh;margin:0 auto}.ed-view.r1x1{aspect-ratio:1;max-height:70vh;margin:0 auto}
+.sc-cap{position:absolute;left:6%;right:6%;bottom:16%;text-align:center;color:#fff;font-weight:700;font-size:17px;text-shadow:0 0 4px #000,0 1px 3px #000;pointer-events:none}
+.sc-row{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-bottom:1px solid var(--line)}
+.sc-row:last-child{border-bottom:0}
+.sc-row textarea{flex:1;min-width:0;resize:vertical}
+.sc-row [data-seek]{flex:none;width:112px;justify-content:center}
+.sc-count{flex:none;width:52px;text-align:right;font-size:11.5px;padding-top:8px}
+.sc-count.over{color:var(--accent)}
+.switch:disabled{opacity:.4;cursor:not-allowed}
