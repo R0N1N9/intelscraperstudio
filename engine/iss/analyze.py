@@ -43,6 +43,43 @@ def read_frames(path: str, width: int, height: int, duration: float) -> tuple[np
     return frames, fps
 
 
+def read_frames_with_proxy(path: str, width: int, height: int, duration: float, proxy: Path, log_profile: bool,
+                           encoder: list[str]) -> tuple[np.ndarray, float]:
+    """The same frames as read_frames, and the preview copy, from one pass over the file instead of two."""
+    fps = 8.0 if duration <= 90 else max(1.0, 720.0 / max(duration, 1))
+    h = max(2, int(round(height * W / max(width, 1) / 2)) * 2) if width and height else 180
+    tmp = proxy.with_suffix(".part.mp4")
+    graph = (f"[0:v]split=2[a][b];[a]fps={fps:.4f},scale={W}:{h}:flags=area[g];"
+             f"[b]scale=-2:540{',' + LOG_PREVIEW if log_profile else ''}[p]")
+    cmd = [media.tool("ffmpeg"), "-v", "error", "-y", *_hwaccel(), "-i", path, "-filter_complex", graph,
+           "-map", "[g]", "-an", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+           "-map", "[p]", "-map", "0:a:0?", *encoder, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+           "-movflags", "+faststart", str(tmp)]
+    try:
+        raw = media.run(cmd, timeout=max(3600, duration * 6), binary=True)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, proxy)
+    n = len(raw) // (W * h)
+    return np.frombuffer(raw[: n * W * h], np.uint8).reshape(n, h, W), fps
+
+
+X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
+
+
+def workers(kind: str = "video") -> int:
+    """How many files are analyzed at once. Settings can fix the number; 0 lets the app choose."""
+    try:
+        n = int(config.load().get("analyze_workers") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    cpu = os.cpu_count() or 2
+    if n > 0:
+        return max(1, min(n, 16))
+    return max(1, min(8, cpu)) if kind == "photo" else max(1, min(4, cpu // 2))
+
+
 # ---------------------------------------------------------------- metrics
 
 def _norm_log(v: np.ndarray | float, lo: float, hi: float):
@@ -218,15 +255,23 @@ def h264_encoder() -> list[str]:
                    "-c:v", "h264_nvenc", "-f", "null", "-"], timeout=30)
         return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "28"]
     except Exception:
-        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
+        return list(X264)
 
 
 def make_proxy(path: str, out: Path, log_profile: bool) -> None:
     vf = "scale=-2:540" + ("," + LOG_PREVIEW if log_profile else "")
     tmp = out.with_suffix(".part.mp4")
-    media.run([media.tool("ffmpeg"), "-v", "error", "-y", *_hwaccel(), "-i", path, "-vf", vf,
-               *h264_encoder(), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-               "-movflags", "+faststart", str(tmp)], timeout=3600)
+    encoders = [h264_encoder()] + ([X264] if h264_encoder() != X264 else [])  # the graphics card may be busy: fall back
+    for i, enc in enumerate(encoders):
+        try:
+            media.run([media.tool("ffmpeg"), "-v", "error", "-y", *_hwaccel(), "-i", path, "-vf", vf,
+                       *enc, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                       "-movflags", "+faststart", str(tmp)], timeout=3600)
+            break
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            if i == len(encoders) - 1:
+                raise
     os.replace(tmp, out)
 
 
@@ -239,16 +284,26 @@ def analyze_clip(clip_id: int) -> dict:
     try:
         dur = c["duration"] or 0.0
         log_p = media.is_log(c["color_profile"])
-        frames, fps = read_frames(c["path"], c["width"] or 0, c["height"] or 0, dur)
+        want_proxy = config.load().get("make_proxies", True)
+        proxy = config.cache_dir("proxies") / f"{clip_id}.mp4" if want_proxy else None
+        frames = None
+        if proxy:
+            try:  # one pass over the file gives both the frames to measure and the preview copy
+                frames, fps = read_frames_with_proxy(c["path"], c["width"] or 0, c["height"] or 0, dur, proxy, log_p, h264_encoder())
+                if not len(frames):
+                    frames = None
+            except Exception:
+                frames = None
+        made = frames is not None
+        if frames is None:
+            frames, fps = read_frames(c["path"], c["width"] or 0, c["height"] or 0, dur)
         if not dur:
             dur = len(frames) / fps
         m = measure(frames, fps, log_p, dur)
         score, verdict, reasons = judge(m, dur)
         thumb = config.cache_dir("thumbs") / f"{clip_id}.jpg"
         make_thumb(c["path"], (m["best_start"] + m["best_end"]) / 2, thumb, log_p)
-        proxy = None
-        if config.load().get("make_proxies", True):
-            proxy = config.cache_dir("proxies") / f"{clip_id}.mp4"
+        if proxy and not made:
             make_proxy(c["path"], proxy, log_p)
         dh = dhash(frames[m.pop("best_frame")])
         if not m["blocked"]:
@@ -310,18 +365,34 @@ def group_similar(shoot_id: int, max_bits: int = 8, max_gap_s: float = 900, kind
 
 
 def analyze_many(ids: list[int], progress: Progress = _noop) -> list[dict]:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from . import photo
     out = []
-    for i, cid in enumerate(ids):
-        with db.session() as con:
-            r = con.execute("SELECT src_name, kind FROM clips WHERE id=?", (cid,)).fetchone()
-        if not r:
+    with db.session() as con:
+        rows = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT id, src_name, kind FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+    todo = [rows[c] for c in ids if c in rows]
+    done = 0
+    # Several files at a time: photos first (quick), then videos.
+    for kind, fn in (("photo", photo.analyze_photo), ("video", analyze_clip)):
+        batch = [r for r in todo if (r["kind"] == "video") == (kind == "video")]
+        if not batch:
             continue
-        progress(i, len(ids), f"Analyzing {r['src_name']} ({i + 1} of {len(ids)})")
-        if r["kind"] == "video":
-            out.append(analyze_clip(cid))
-        else:
-            from . import photo
-            photo.analyze_photo(cid)
+        n = min(workers(kind), len(batch))
+        progress(done, len(todo), f"Analyzing {len(batch)} {kind}{'s' if len(batch) != 1 else ''}, {n} at a time" if n > 1
+                 else f"Analyzing {batch[0]['src_name']} ({done + 1} of {len(todo)})")
+        pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="analyze")
+        try:
+            futs = {pool.submit(fn, r["id"]): r for r in batch}
+            for f in as_completed(futs):
+                done += 1
+                res = f.result()
+                if kind == "video":
+                    out.append(res)
+                progress(done, len(todo), f"Analyzed {futs[f]['src_name']} ({done} of {len(todo)})")
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)  # on Stop: files not started are left for next time
+    out.sort(key=lambda r: ids.index(r["id"]) if r.get("id") in ids else 0)
     with db.session() as con:
         shoots = {r[0] for r in con.execute(
             f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else set()

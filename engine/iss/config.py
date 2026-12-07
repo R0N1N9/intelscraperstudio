@@ -26,6 +26,8 @@ def _defaults() -> dict:
         "verify_copies": True,
         # Small 540p preview files for smooth playback in the review screen.
         "make_proxies": True,
+        # How many files are analyzed at the same time. 0 = the app chooses from this computer's processor.
+        "analyze_workers": 0,
         # Music folders that have been imported.
         "music_folders": [],
         # Clips recorded more than this many hours apart start a new shoot.

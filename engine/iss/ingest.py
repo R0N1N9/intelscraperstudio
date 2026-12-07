@@ -252,6 +252,23 @@ def _insert_clip(con, shoot_id: int, digest: str, name: str, size: int, path: Pa
 
 # ---------------------------------------------------------------- import
 
+def _inspect_many(paths: list[Path], progress: Progress = _noop) -> list[dict]:
+    """Read every file's details (length, size, date, place), several files at a time. Same order as `paths`."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not paths:
+        return []
+    out: list[dict] = []
+    pool = ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 2) * 2), thread_name_prefix="inspect")
+    try:
+        for i, info in enumerate(pool.map(media.inspect, paths)):
+            out.append(info)
+            if i % 5 == 0 or i == len(paths) - 1:
+                progress(i + 1, len(paths), f"Reading {paths[i].name} ({i + 1} of {len(paths)})")
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return out
+
+
 def import_source(source: str | Path, progress: Progress = _noop) -> dict:
     """Copy new media from a card or folder into the library. Returns a summary and new clip ids."""
     cfg = config.load()
@@ -270,10 +287,8 @@ def import_source(source: str | Path, progress: Progress = _noop) -> dict:
     skipped = len(files) - len(todo)
 
     # Read metadata first so clips can be grouped into shoots by time.
-    infos = []
-    for i, f in enumerate(todo):
-        progress(i, len(todo), f"Reading {f.name}")
-        infos.append((f, media.inspect(f)))
+    looked = _inspect_many(todo, progress)
+    infos = [(f, looked[i]) for i, f in enumerate(todo)]
     infos.sort(key=lambda x: to_dt(x[1]["recorded_at"]))
 
     new_ids: list[int] = []
@@ -370,10 +385,8 @@ def index_source(source: str | Path, progress: Progress = _noop) -> dict:
             continue
         todo.append((f, size, fp))
 
-    infos = []
-    for i, (f, size, fp) in enumerate(todo):
-        progress(i, len(todo), f"Reading {f.name} ({i + 1} of {len(todo)})")
-        infos.append((f, size, fp, media.inspect(f)))
+    looked = _inspect_many([t[0] for t in todo], progress)
+    infos = [(f, size, fp, looked[i]) for i, (f, size, fp) in enumerate(todo)]
     infos.sort(key=lambda x: to_dt(x[3]["recorded_at"]))
 
     new_ids: list[int] = []

@@ -103,6 +103,7 @@ class Settings(BaseModel):
     backup_root: str | None = None
     verify_copies: bool | None = None
     make_proxies: bool | None = None
+    analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
     photos_root: str | None = None
@@ -139,6 +140,8 @@ def put_config(s: Settings):
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    if s.analyze_workers is not None and not 0 <= s.analyze_workers <= 16:
+        raise HTTPException(400, "analyze_workers must be between 0 and 16")
     if s.music_songs not in (None, "one", "several"):
         raise HTTPException(400, "music_songs must be one or several")
     if s.sfx_root and not Path(s.sfx_root).is_dir():
