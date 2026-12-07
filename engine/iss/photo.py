@@ -23,7 +23,7 @@ DIRECT = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 RAW = {".arw", ".dng", ".cr2", ".cr3", ".nef", ".raf", ".rw2", ".orf"}
 PREVIEW = 1600
 CROPS = {"original": None, "4:5": 4 / 5, "1:1": 1.0, "16:9": 16 / 9, "9:16": 9 / 16, "3:2": 3 / 2}
-SIZES = {"full": None, "instagram": 1080, "web": 2048}
+SIZES = {"full": None, "instagram": 1080, "web": 2048, "small": 1280}
 DEFAULT_EDIT = {"auto": True, "exposure": 0.0, "contrast": 0.0, "saturation": 0.0, "warmth": 0.0,
                 "bw": False, "crop": "original", "straighten": 0.0, "denoise": 0.0}
 GRAIN_OK = 1.6       # noise_level() above this is grain you can see at full size
@@ -427,11 +427,7 @@ def export(clip_id: int, size: str = "full", words: bool = True) -> dict:
         raise ValueError(f"size must be one of {sorted(SIZES)}")
     if not Path(c["path"]).exists():
         raise ValueError("The original photo is not reachable. Is its drive connected?")
-    edit = clean_edit(c.get("edit"))
-    img = apply_edit(load(c["path"]), edit)
-    if SIZES[size] and img.shape[1] > SIZES[size]:
-        s = SIZES[size] / img.shape[1]
-        img = cv2.resize(img, (SIZES[size], round(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
+    img = _finished(c, size)
     suffix = "" if size == "full" else f" {size}"
     out = ingest._free_name(_export_dir(c) / f"{Path(c['src_name']).stem}{suffix}.jpg")
     if not cv2.imwrite(str(out), img, [cv2.IMWRITE_JPEG_QUALITY, 93]):
@@ -442,6 +438,120 @@ def export(clip_id: int, size: str = "full", words: bool = True) -> dict:
     with db.session() as con:
         con.execute("UPDATE clips SET exported=? WHERE id=?", (db.dumps(res), clip_id))
     return res
+
+
+def _finished(c: dict, size: str) -> np.ndarray:
+    """The photo with its edits, at an export size. `small` fits the long edge, the others the width."""
+    img = apply_edit(load(c["path"]), clean_edit(c.get("edit")))
+    edge = max(img.shape[:2]) if size == "small" else img.shape[1]
+    if SIZES[size] and edge > SIZES[size]:
+        s = SIZES[size] / edge
+        img = cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
+    return img
+
+
+WHICH = {"all": "All photos", "keepers": "Keepers", "picks": "Best of each set", "top": "Standouts"}
+MANIFEST = ("file", "original_name", "original_path", "taken", "camera", "shoot", "genre", "place", "people", "verdict",
+            "sharpness_light", "looks", "composition", "interest", "standout", "set", "best_of_set", "set_size",
+            "lat", "lon", "width", "height", "notes")
+FOR_AI = """These photos were exported from intelscraperstudio to be looked at by an AI model or another tool.
+
+manifest.csv and manifest.json list every picture in this folder, one row each:
+  file              the picture in this folder
+  original_name     the name of the file it was made from; original_path is where that file is
+  taken             when it was taken (UTC)
+  genre, place      what the app sorted it as, and the park or site it was taken in, when known
+  people            0-1, how sure the app is that there are people in it
+  verdict           keep, review or reject: the app's call, or yours where you changed it
+  sharpness_light   0-100, focus and exposure
+  looks             0-100, how pleasing the picture looks overall
+  composition       0-100, framing: level horizon, placement of the subject, clean edges
+  interest          0-100, how interesting the subject looks
+  standout          0-100, the three above together
+  set, best_of_set  pictures with the same set number are near-duplicates; best_of_set marks the one the app picked
+  notes             the app's reasons in words
+
+All the scores are estimates from small models that run on a PC. Treat them as a first sort, not as the answer.
+"""
+
+
+def choose(rows: list[dict], which: str, top: int = 50) -> list[dict]:
+    """Which of the photos in view an export takes."""
+    from . import sorting
+    if which not in WHICH:
+        raise ValueError(f"which must be one of {sorted(WHICH)}")
+    final = lambda r: r.get("user_verdict") or r.get("verdict")  # noqa: E731
+    pick = lambda r: r.get("set_id") is None or r["set_id"] == r["id"]  # noqa: E731
+    rows = [r for r in rows if r.get("status") == "analyzed" and not r.get("trashed_at")]
+    if which == "keepers":
+        return [r for r in rows if final(r) == "keep"]
+    if which == "picks":
+        return [r for r in rows if pick(r) and final(r) != "reject"]
+    if which == "top":
+        best = sorted((r for r in rows if pick(r) and final(r) != "reject"), key=sorting.standout, reverse=True)
+        return sorted(best[:max(1, int(top))], key=lambda r: r["recorded_at"] or "")
+    return rows
+
+
+def export_selection(rows: list[dict], which: str = "keepers", size: str = "web", top: int = 50, label: str = "",
+                     progress=lambda *a: None) -> dict:
+    """Copies of a selection of photos, with their edits, in one new folder with a list of what the app knows about each.
+    Made for handing a batch to another tool or a stronger AI model. Originals are only read."""
+    import csv
+    import json
+    from datetime import datetime
+
+    from . import sorting
+    if size not in SIZES:
+        raise ValueError(f"size must be one of {sorted(SIZES)}")
+    chosen = choose(rows, which, top)
+    if not chosen:
+        raise ValueError("No photos match that choice")
+    root = Path(config.load()["photos_root"])
+    for r in chosen:
+        if r.get("source_root") and root.resolve().is_relative_to(Path(r["source_root"]).resolve()):
+            raise ValueError("The Photos folder is on the drive the photos came from. "
+                             "Choose a folder on this PC in Settings so the drive stays untouched.")
+    name = " ".join(x for x in (f"{datetime.now():%Y-%m-%d %H%M}", WHICH[which].lower(), label) if x)
+    out = ingest._free_name(root / "Sets" / "".join(ch for ch in name if ch not in '<>:"/\\|?*').strip()[:90])
+    out.mkdir(parents=True, exist_ok=True)
+    with db.session() as con:
+        shoots = dict(con.execute("SELECT id, name FROM shoots").fetchall())
+        sizes = dict(con.execute("SELECT set_id, COUNT(*) FROM clips WHERE set_id IS NOT NULL GROUP BY set_id").fetchall())
+    listed, errors = [], []
+    for i, r in enumerate(chosen):
+        progress(i, len(chosen), f"Exporting {r['src_name']} ({i + 1} of {len(chosen)})")
+        try:
+            if not Path(r["path"]).exists():
+                raise ValueError("the original is not reachable (is its drive connected?)")
+            img = _finished(r, size)
+            f = ingest._free_name(out / f"{Path(r['src_name']).stem}.jpg")
+            if not cv2.imwrite(str(f), img, [cv2.IMWRITE_JPEG_QUALITY, 93 if size == "full" else 88]):
+                raise IOError("could not write the file")
+        except Exception as e:
+            errors.append(f"{r['src_name']}: {str(e)[:100]}")
+            continue
+        m = r.get("metrics") or {}
+        listed.append({
+            "file": f.name, "original_name": r["src_name"], "original_path": r["path"], "taken": r["recorded_at"],
+            "camera": r.get("camera"), "shoot": shoots.get(r.get("shoot_id")),
+            "genre": r.get("user_genre") or r.get("genre"), "place": r.get("place"), "people": m.get("people"),
+            "verdict": r.get("user_verdict") or r.get("verdict"), "sharpness_light": r.get("score"), "looks": r.get("aesthetic"),
+            "composition": m.get("composition"), "interest": m.get("interest"), "standout": sorting.standout(r),
+            "set": r.get("set_id"), "best_of_set": bool(r.get("set_id")) and r["set_id"] == r["id"],
+            "set_size": sizes.get(r.get("set_id"), 1) if r.get("set_id") else 1,
+            "lat": r.get("lat"), "lon": r.get("lon"), "width": img.shape[1], "height": img.shape[0],
+            "notes": "; ".join(r.get("reasons") or [])})
+    if not listed:
+        raise ValueError("None of the photos could be exported. " + "; ".join(errors[:3]))
+    with open(out / "manifest.csv", "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=MANIFEST)
+        w.writeheader()
+        w.writerows(listed)
+    (out / "manifest.json").write_text(json.dumps(listed, indent=1, ensure_ascii=False), encoding="utf-8")
+    (out / "About these files.txt").write_text(FOR_AI, encoding="utf-8")
+    progress(len(chosen), len(chosen), f"Exported {len(listed)} photos")
+    return {"exported": len(listed), "errors": errors, "folder": str(out), "which": which, "size": size}
 
 
 def _words(c: dict, out: Path) -> dict:

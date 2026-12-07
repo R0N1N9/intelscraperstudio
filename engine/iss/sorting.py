@@ -23,7 +23,9 @@ GENRES = {
                   "a photo of a desert canyon", "a photo of a forest and a river", "a photo of a rocky coastline and the sea",
                   "a sunset over a wide landscape", "a photo of a waterfall"],
     "portrait": ["a portrait photograph of a person", "a close-up portrait of a person's face", "a headshot of a man",
-                 "a headshot of a woman", "a posed portrait of a person looking at the camera"],
+                 "a headshot of a woman", "a posed portrait of a person looking at the camera",
+                 "a photo of a couple posing together", "a group photo of friends smiling at the camera",
+                 "a full-length photo of a person posing outdoors"],
     "street": ["street photography", "a candid photo of people walking on a city street", "a photo of pedestrians in a city",
                "a photo of a busy market street", "a photo of people on a subway train"],
     "wildlife": ["a wildlife photograph of a wild animal", "a photo of a bird", "a photo of a deer or elk",
@@ -37,7 +39,20 @@ GENRES = {
               "a macro photo of a spider"],
     "food": ["a photo of food", "a plated dish in a restaurant", "a photo of a dessert", "a photo of breakfast on a table"],
 }
-GENRE_NAMES = {"landscape": "Landscape", "portrait": "Portrait", "street": "Street", "wildlife": "Wildlife",
+# People in the picture, whatever its genre: a street scene, a friend in front of a view, a portrait.
+PEOPLE = (["a photo of a person", "a photo of a group of people", "a photo of a man", "a photo of a woman", "a photo of a child",
+           "a photo of friends together", "a person standing in a landscape", "a photo of a crowd of people"],
+          ["a photo with no people in it", "an empty landscape with nobody in it", "a photo of an animal", "a photo of a building",
+           "a photo of an object", "a photo of scenery", "a photo of food"])
+HAS_PEOPLE = 0.65       # people() at or above this: shown under "With people"
+MOSTLY_PEOPLE = 0.9     # and above this the picture is about the person, so it is a portrait unless it is a street scene
+# How much there is to look at: a clear, unusual subject against a snapshot of nothing in particular.
+INTEREST = (["a striking photo with a clear, interesting subject", "a dramatic, eye-catching photograph",
+             "an award-winning photograph", "a photo of a rare, unusual moment"],
+            ["a dull snapshot of nothing in particular", "a boring, ordinary photo", "a cluttered photo with no clear subject",
+             "an accidental photo"])
+VERSION = 2             # raise when sorting learns something new, so the photos already sorted are sorted again once
+GENRE_NAMES = {"landscape": "Landscape", "portrait": "Portraits", "street": "Street", "wildlife": "Wildlife",
                "architecture": "Architecture", "aerial": "Aerial", "night sky": "Night sky", "macro": "Macro",
                "food": "Food", "other": "Other"}
 MIN_CONFIDENCE = 0.25  # below this the photo goes to "other" rather than a guess
@@ -76,6 +91,30 @@ def classify(vec: np.ndarray, drone: bool = False) -> tuple[str, float, dict[str
     best = names[int(p.argmax())]
     conf = float(p.max())
     return (best if conf >= MIN_CONFIDENCE else "other"), conf, probs
+
+
+def people(vec: np.ndarray) -> float:
+    """How sure the image model is that there are people in the picture, 0-1."""
+    d = max(float(vec @ vision.embed_text(p)) for p in PEOPLE[0]) - max(float(vec @ vision.embed_text(p)) for p in PEOPLE[1])
+    return round(float(1 / (1 + np.exp(-150 * d))), 3)
+
+
+def interest(vec: np.ndarray) -> float:
+    """How interesting the subject looks, 0-100. An estimate from the image model, not a judgement of taste."""
+    def mean(ps):  # noqa: E306
+        v = np.mean([vision.embed_text(p) for p in ps], axis=0)
+        return v / np.linalg.norm(v)
+    return round(float(np.clip(50 + 2500 * float(vec @ mean(INTEREST[0]) - vec @ mean(INTEREST[1])), 0, 100)), 1)
+
+
+def standout(c: dict) -> float:
+    """One number for "the best pictures": looks, composition and subject together, with sharpness as the gate."""
+    m = c.get("metrics") or {}
+    parts = [(0.4, c.get("aesthetic")), (0.3, m.get("composition")), (0.3, m.get("interest"))]
+    have = [(w, float(x)) for w, x in parts if x is not None]
+    v = sum(w * x for w, x in have) / sum(w for w, _ in have) if have else float(c.get("score") or 0)
+    s = float(c.get("score") or 0)
+    return round(v - (40 if s <= 40 else 10 if s < 68 else 0), 1)
 
 
 @functools.lru_cache(maxsize=1)
@@ -153,6 +192,11 @@ def sort_shoot(shoot_id: int) -> dict:
         else:
             c["genre"], c["genre_score"] = None, None
         c["aesthetic"] = looks(v) if v is not None else None
+        c["metrics"] = dict(c["metrics"] or {})
+        if v is not None:
+            c["metrics"]["people"], c["metrics"]["interest"] = people(v), interest(v)
+            if c["metrics"]["people"] >= MOSTLY_PEOPLE and c["genre"] not in ("portrait", "street", "aerial"):
+                c["genre"] = "portrait"
 
     # sets: bursts (near-identical frames seconds apart) and, with the model, the same shot recomposed
     parent = {c["id"]: c["id"] for c in cs}
@@ -200,11 +244,12 @@ def sort_shoot(shoot_id: int) -> dict:
                     verdict = "review" if verdict == "keep" else verdict
                     reasons = [r for r in reasons if r != note]
                     reasons = reasons[:2] + [note] if verdict == "reject" else [note] + reasons[:2]
-            rows.append((c["genre"], c["genre_score"], c["aesthetic"], set_id, similar_to, verdict, db.dumps(reasons), c["id"]))
+            rows.append((c["genre"], c["genre_score"], c["aesthetic"], set_id, similar_to, verdict, db.dumps(reasons),
+                         db.dumps(c["metrics"]), c["id"]))
         sets += len(g) > 1
     with db.session() as con:
-        con.executemany("""UPDATE clips SET genre=?, genre_score=?, aesthetic=?, set_id=?, similar_to=?, verdict=?, reasons=?
-                           WHERE id=?""", rows)
+        con.executemany("""UPDATE clips SET genre=?, genre_score=?, aesthetic=?, set_id=?, similar_to=?, verdict=?, reasons=?,
+                           metrics=? WHERE id=?""", rows)
     in_parks = places.locate_shoot(shoot_id)
     return {"photos": len(cs), "sets": sets, "genres": use_model, "in_parks": in_parks}
 
@@ -219,4 +264,7 @@ def sort_all(progress=lambda *a: None) -> dict:
         for k in ("photos", "sets", "in_parks"):
             total[k] += r[k]
     progress(len(shoots), len(shoots), "Photos sorted")
+    if total["genres"]:
+        from . import config
+        config.save({"sorted": VERSION})
     return total

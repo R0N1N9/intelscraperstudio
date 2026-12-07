@@ -442,3 +442,18 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
 .linkish:hover{color:var(--accent)}
 
 .badge.b-bad{background:var(--bad);color:#fff}
+
+/* time range strip */
+.tl{display:flex;flex-direction:column;gap:4px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raise)}
+.tl[hidden]{display:none}
+.tl-top{display:flex;gap:10px;align-items:center;font-size:12px;min-height:24px}
+.tl-say{color:var(--fg);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-track{position:relative;height:44px;cursor:ew-resize;touch-action:none;user-select:none;border-radius:6px}
+.tl-bars{position:absolute;inset:0;display:flex;align-items:flex-end;gap:1px;pointer-events:none}
+.tl-bars i{flex:1;min-width:0;background:var(--mute);opacity:.55;border-radius:2px 2px 0 0}
+.tl-sel{position:absolute;top:0;bottom:0;background:var(--accent-soft);border-left:2px solid var(--accent);border-right:2px solid var(--accent);pointer-events:none;border-radius:3px}
+.tl-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--mute);font-family:var(--mono)}
+.ex-box{display:flex;flex-direction:column;gap:12px;margin-bottom:10px}
+.ex-row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+.ex-row label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)}
+.ex-row label[hidden]{display:none}

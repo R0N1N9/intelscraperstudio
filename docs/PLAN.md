@@ -184,3 +184,9 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Fonts from the web**: a Google Fonts name fetches that family's regular weight only (no bold or italic
   file), and the name must be spelled as Google has it. A pasted link must lead straight to the font file or
   .zip; a font site's web page is not read. Licences are not checked by the app.
+- **People and standouts** are estimates from the same small image model that sorts genres. People far from the
+  camera are missed, statues and paintings of people count as people, and "interesting subject" is the model's
+  guess, not taste. They are for a first sort. Exporting a set does not call any AI service; you hand the
+  folder over yourself.
+- **Time range**: the strip always spans the first to the last photo of the shoot or library in view, so a library
+  that spans years has coarse bars; pick a shoot first for a finer strip.

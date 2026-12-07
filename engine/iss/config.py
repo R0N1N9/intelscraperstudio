@@ -40,6 +40,7 @@ def _defaults() -> dict:
         "shake_rule": "best",
         # Which scoring rules the catalog was last scored under (the app re-scores once when this is behind).
         "judged": 0,
+        "sorted": 0,
         # Music folders that have been imported.
         "music_folders": [],
         # Clips recorded more than this many hours apart start a new shoot.

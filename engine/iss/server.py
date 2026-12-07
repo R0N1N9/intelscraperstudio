@@ -57,6 +57,16 @@ async def _lifespan(_app):
             config.save({"judged": analyze.JUDGED})
         except Exception:
             pass
+    try:  # sorting learned to see people and to rate the subject: sort the photos already in the catalog again, once
+        if int(config.load().get("sorted") or 0) < sorting.VERSION and vision.ready():
+            with db.session() as con:
+                some = con.execute("SELECT 1 FROM clips WHERE kind='photo' AND status='analyzed' LIMIT 1").fetchone()
+            if some:
+                jobs.submit("sort", "Sorting photos again (people and standouts)", sorting.sort_all)
+            else:
+                config.save({"sorted": sorting.VERSION})
+    except Exception:
+        pass
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
     yield
@@ -1405,22 +1415,24 @@ PHOTO_FIELDS = ("id, shoot_id, src_name, kind, camera, recorded_at, width, heigh
                 "aesthetic, set_id, place, place_kind, place_from, meta, trashed_at")
 
 
-def _photo_rows(where: str, args: tuple) -> list[dict]:
-    with db.session() as con:
-        cs = db.rows(con.execute(f"SELECT {PHOTO_FIELDS} FROM clips WHERE kind='photo' AND {where} ORDER BY recorded_at", args))
-        sizes = dict(con.execute("SELECT set_id, COUNT(*) FROM clips WHERE set_id IS NOT NULL GROUP BY set_id").fetchall())
-    for c in cs:
-        c["final"] = _eff(c)
-        c["genre_final"] = c["user_genre"] or c["genre"] or ("other" if c["genre_score"] is not None else None)
-        c["set_size"] = sizes.get(c["set_id"], 1) if c["set_id"] else 1
-        c["pick"] = c["set_id"] is None or c["set_id"] == c["id"]
-    return cs
+PHOTO_SORTS = {"date": None, "standout": sorting.standout,
+               "composition": lambda c: (c.get("metrics") or {}).get("composition") or 0,
+               "interest": lambda c: (c.get("metrics") or {}).get("interest") or 0,
+               "looks": lambda c: c.get("aesthetic") or 0, "score": lambda c: c.get("score") or 0}
 
 
-@app.get("/api/photos")
-def photo_library(shoot: int | None = None, genre: str | None = None, place: str | None = None,
-                  picks: bool = False, limit: int = 3000):
-    """Photos from one shoot or the whole library, filtered by genre, place and best-of-set."""
+def _moment(text: str | None) -> str | None:
+    """A time from the browser as the catalog writes its own, so the two compare as text."""
+    if not text:
+        return None
+    try:
+        return ingest.to_dt(text.replace("Z", "+00:00")).replace(microsecond=0).isoformat()
+    except ValueError:
+        raise HTTPException(400, "since and until must be dates")
+
+
+def _photo_where(shoot: int | None = None, genre: str | None = None, place: str | None = None, picks: bool = False,
+                 people: bool = False, since: str | None = None, until: str | None = None) -> tuple[str, tuple]:
     where, args = ["1=1"], []
     if shoot:
         where.append("shoot_id=?"), args.append(shoot)
@@ -1434,15 +1446,85 @@ def photo_library(shoot: int | None = None, genre: str | None = None, place: str
         where.append("place=?"), args.append(place)
     if picks:
         where.append("(set_id IS NULL OR set_id=id)")
-    rows = _photo_rows(" AND ".join(where), tuple(args))
+    if people:
+        where.append("(COALESCE(user_genre, genre)='portrait' OR json_extract(metrics, '$.people')>=?)")
+        args.append(sorting.HAS_PEOPLE)
+    if _moment(since):
+        where.append("datetime(recorded_at)>=datetime(?)"), args.append(_moment(since))
+    if _moment(until):
+        where.append("datetime(recorded_at)<=datetime(?)"), args.append(_moment(until))
+    return " AND ".join(where), tuple(args)
+
+
+def _photo_rows(where: str, args: tuple, fields: str = PHOTO_FIELDS) -> list[dict]:
+    with db.session() as con:
+        cs = db.rows(con.execute(f"SELECT {fields} FROM clips WHERE kind='photo' AND {where} ORDER BY recorded_at", args))
+        sizes = dict(con.execute("SELECT set_id, COUNT(*) FROM clips WHERE set_id IS NOT NULL GROUP BY set_id").fetchall())
+    for c in cs:
+        c["final"] = _eff(c)
+        c["genre_final"] = c["user_genre"] or c["genre"] or ("other" if c["genre_score"] is not None else None)
+        c["set_size"] = sizes.get(c["set_id"], 1) if c["set_id"] else 1
+        c["pick"] = c["set_id"] is None or c["set_id"] == c["id"]
+        c["standout"] = sorting.standout(c) if c["status"] == "analyzed" else None
+    return cs
+
+
+@app.get("/api/photos")
+def photo_library(shoot: int | None = None, genre: str | None = None, place: str | None = None,
+                  picks: bool = False, limit: int = 3000, people: bool = False, since: str | None = None,
+                  until: str | None = None, sort: str = "date"):
+    """Photos from one shoot or the whole library, filtered by genre, place, people, time and best-of-set."""
+    if sort not in PHOTO_SORTS:
+        raise HTTPException(400, f"sort must be one of {sorted(PHOTO_SORTS)}")
+    rows = _photo_rows(*_photo_where(shoot, genre, place, picks, people, since, until))
+    if PHOTO_SORTS[sort]:
+        rows.sort(key=PHOTO_SORTS[sort], reverse=True)
     return {"photos": rows[:max(1, min(limit, 20000))], "total": len(rows)}
 
 
-@app.get("/api/photos/summary")
-def photo_summary(shoot: int | None = None):
-    """Counts for the genre and place filters."""
+@app.get("/api/photos/times")
+def photo_times(shoot: int | None = None):
+    """When every photo in a shoot or the library was taken (seconds since 1970), for the timeline."""
     w, a = ("shoot_id=?", (shoot,)) if shoot else ("1=1", ())
     with db.session() as con:
+        ts = [r[0] for r in con.execute(f"SELECT recorded_at FROM clips WHERE kind='photo' AND recorded_at IS NOT NULL AND {w} "
+                                        "ORDER BY recorded_at", a)]
+    return {"times": sorted(int(ingest.to_dt(t).timestamp()) for t in ts)}
+
+
+class ExportSetIn(BaseModel):
+    which: str = "keepers"   # all | keepers | picks | top
+    size: str = "web"        # full | web | small | instagram
+    top: int = 50
+    shoot: int | None = None
+    genre: str | None = None
+    place: str | None = None
+    people: bool = False
+    since: str | None = None
+    until: str | None = None
+
+
+@app.post("/api/photos/export-set")
+def photo_export_set(body: ExportSetIn):
+    """Export the photos in view (or the keepers, the best of each set, or the standouts among them) into one new
+    folder with a list of what the app knows about each, to hand to another tool or a stronger AI model."""
+    if body.which not in photo.WHICH or body.size not in photo.SIZES:
+        raise HTTPException(400, f"which must be one of {sorted(photo.WHICH)} and size one of {sorted(photo.SIZES)}")
+    rows = _photo_rows(*_photo_where(body.shoot, body.genre, body.place, False, body.people, body.since, body.until), fields="*")
+    if not photo.choose(rows, body.which, body.top):
+        raise HTTPException(400, "No photos match that choice")
+    label = " ".join(x for x in (sorting.GENRE_NAMES.get(body.genre or "", ""), "with people" if body.people else "") if x).lower()
+    return jobs.submit("photos", f"Exporting {photo.WHICH[body.which].lower()}",
+                       lambda p: photo.export_selection(rows, body.which, body.size, body.top, label, p))
+
+
+@app.get("/api/photos/summary")
+def photo_summary(shoot: int | None = None, since: str | None = None, until: str | None = None):
+    """Counts for the genre and place filters."""
+    w, a = _photo_where(shoot, since=since, until=until)
+    with db.session() as con:
+        with_people = con.execute(f"""SELECT COUNT(*) FROM clips WHERE kind='photo' AND {w} AND (COALESCE(user_genre, genre)='portrait'
+                                      OR json_extract(metrics, '$.people')>=?)""", a + (sorting.HAS_PEOPLE,)).fetchone()[0]
         genres = con.execute(f"""SELECT COALESCE(user_genre, genre, CASE WHEN genre_score IS NOT NULL THEN 'other' END) g, COUNT(*)
                                  FROM clips WHERE kind='photo' AND {w} GROUP BY g""", a).fetchall()
         where = con.execute(f"""SELECT place, place_kind, COUNT(*), SUM(place_from LIKE 'near:%') FROM clips
@@ -1451,7 +1533,7 @@ def photo_summary(shoot: int | None = None):
         total = con.execute(f"SELECT COUNT(*) FROM clips WHERE kind='photo' AND {w}", a).fetchone()[0]
     return {"genres": {(g or "unsorted"): n for g, n in genres}, "genre_names": sorting.GENRE_NAMES,
             "places": [{"name": p, "kind": k, "count": n, "estimated": e or 0} for p, k, n, e in where],
-            "kind_names": places.KIND_NAMES, "with_gps": located, "total": total,
+            "kind_names": places.KIND_NAMES, "with_gps": located, "total": total, "people": with_people,
             "sorter": {"genres": vision.ready(), "content_search": vision.status()}}
 
 

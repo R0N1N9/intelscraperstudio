@@ -347,7 +347,56 @@ async function loadClips() {
   if (!state.shootId) { state.clips = []; return; }
   state.clips = state.shootId === 'all' ? await api('/clips/videos') : (await api(`/shoots/${state.shootId}/clips`)).filter((c) => c.kind === 'video');
 }
-const visible = () => state.clips.filter((c) => state.filter === 'all' || c.final === state.filter);
+const inRange = (c, r) => { if (!r) return true; const t = Date.parse(c.recorded_at) / 1000; return t >= r.a && t <= r.b; };
+const visible = () => state.clips.filter((c) => (state.filter === 'all' || c.final === state.filter) && inRange(c, state.rrange));
+
+// A strip of bars, one per stretch of time, that you drag across to keep only what was shot in that stretch.
+// times: seconds since 1970. range: {a, b} in seconds or null. onPick(range or null) is called when a drag ends.
+function timeStrip(el, times, range, onPick, what = 'photo') {
+  if (!el) return;
+  const ts = times.filter(Number.isFinite).sort((x, y) => x - y);
+  if (ts.length < 2 || ts[ts.length - 1] - ts[0] < 60) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const t0 = ts[0], t1 = ts[ts.length - 1], span = t1 - t0, N = 72;
+  const bars = new Array(N).fill(0);
+  ts.forEach((t) => bars[Math.min(N - 1, Math.floor(((t - t0) / span) * N))]++);
+  const top = Math.max(...bars);
+  const when = (t) => { const d = new Date(t * 1000); const day = d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); return span < 3 * 86400 ? `${day}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : day; };
+  const inside = (r) => ts.filter((t) => t >= r.a && t <= r.b).length;
+  el.innerHTML = `<div class="tl-top"><span class="dim">When</span><span class="tl-say" aria-live="polite"></span><button class="btn ghost sm tl-clear" hidden>Whole range</button></div>
+    <div class="tl-track" tabindex="0" role="slider" aria-label="Time range. Drag to choose, or use the arrow keys; Escape shows everything."><div class="tl-bars">${bars.map((b) => `<i style="height:${b ? Math.max(8, Math.round((b / top) * 100)) : 0}%"></i>`).join('')}</div><div class="tl-sel" hidden></div></div>
+    <div class="tl-ends"><span>${when(t0)}</span><span>${when(t1)}</span></div>`;
+  const track = $('.tl-track', el), sel = $('.tl-sel', el), say = $('.tl-say', el), clear = $('.tl-clear', el);
+  const show = (r) => {
+    sel.hidden = !r; clear.hidden = !r;
+    if (r) { sel.style.left = `${((r.a - t0) / span) * 100}%`; sel.style.width = `${Math.max(0.6, ((r.b - r.a) / span) * 100)}%`; }
+    say.textContent = r ? `${when(r.a)} to ${when(r.b)} · ${plural(inside(r), what)}` : `Drag across the bars to keep one stretch of time · ${plural(ts.length, what)}`;
+    track.setAttribute('aria-valuetext', say.textContent);
+  };
+  show(range);
+  const at = (e) => { const b = track.getBoundingClientRect(); return t0 + Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)) * span; };
+  let from = null, now = null;
+  track.onpointerdown = (e) => { from = at(e); now = null; track.setPointerCapture(e.pointerId); e.preventDefault(); track.focus(); };
+  track.onpointermove = (e) => { if (from == null) return; const t = at(e); now = { a: Math.floor(Math.min(from, t)), b: Math.ceil(Math.max(from, t)) }; show(now); };
+  track.onpointerup = () => {
+    if (from == null) return;
+    const picked = now && (now.b - now.a) / span > 0.01 ? now : null;   // a click without a drag shows everything again
+    from = null; now = null;
+    if (picked && !inside(picked)) { show(range); toast(`No ${what}s in that stretch`); return; }
+    onPick(picked);
+  };
+  track.onpointercancel = () => { from = null; now = null; show(range); };
+  track.onkeydown = (e) => {
+    const step = span / N;
+    if (e.key === 'Escape' && range) { e.stopPropagation(); onPick(null); return; }
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = range ? { ...range } : { a: t0, b: t1 }, d = e.key === 'ArrowLeft' ? -step : step;
+    if (e.shiftKey) r.a = Math.min(r.b - step, Math.max(t0, r.a + d)); else r.b = Math.max(r.a + step, Math.min(t1, r.b + d));
+    onPick({ a: Math.floor(r.a), b: Math.ceil(r.b) });
+  };
+  clear.onclick = () => onPick(null);
+}
 
 render.review = async () => {
   const v = $('#v-review');
@@ -364,7 +413,9 @@ render.review = async () => {
   }
   const shoot = every ? { id: 'all', name: 'All shoots', started_at: null, lat: null, cameras: [...new Set(withClips.flatMap((s) => s.cameras))].slice(0, 4) }
     : state.shoots.find((s) => s.id === state.shootId) || withClips[0];
-  const n = (f) => state.clips.filter((c) => c.final === f).length;
+  if (state.rrangeFor !== state.shootId) { state.rrange = null; state.rrangeFor = state.shootId; }
+  const inTime = state.clips.filter((c) => inRange(c, state.rrange));
+  const n = (f) => inTime.filter((c) => c.final === f).length;
   const list = visible();
   state.sel = Math.min(state.sel, Math.max(0, list.length - 1));
   v.innerHTML = `
@@ -374,7 +425,7 @@ render.review = async () => {
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <select class="input" id="shootSel" aria-label="Shoot" style="width:auto;max-width:340px"><option value="all" ${every ? 'selected' : ''}>All shoots (${plural(withClips.reduce((a, s) => a + s.clips, 0), 'clip')})</option>${withClips.map((s) => `<option value="${s.id}" ${s.id === shoot.id ? 'selected' : ''}>${esc(s.name)} (${s.clips})</option>`).join('')}</select>
         <div class="seg" id="filters">
-          <button data-f="all" class="${state.filter === 'all' ? 'on' : ''}">All <span class="mono dim">${state.clips.length}</span></button>
+          <button data-f="all" class="${state.filter === 'all' ? 'on' : ''}">All <span class="mono dim">${inTime.length}</span></button>
           <button data-f="keep" class="${state.filter === 'keep' ? 'on' : ''}">Keepers <span class="mono dim">${n('keep')}</span></button>
           <button data-f="review" class="${state.filter === 'review' ? 'on' : ''}">Close calls <span class="mono dim">${n('review')}</span></button>
           <button data-f="reject" class="${state.filter === 'reject' ? 'on' : ''}">Rejected <span class="mono dim">${n('reject')}</span></button>
@@ -383,7 +434,9 @@ render.review = async () => {
     </div>
     <div class="ai-note">${ICON.spark}<span>Every clip was scored on focus, steadiness and light, and its framing was read for composition. ${n('keep') === 1 ? '1 looks like a keeper' : n('keep') + ' look like keepers'} and ${n('reject')} ${n('reject') === 1 ? 'was' : 'were'} rejected (shaky, soft, accidental or a weaker duplicate). ${n('review') ? `Check the ${plural(n('review'), 'close call')} and override` : 'Override'} anything you disagree with.
       <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span><span><kbd>Space</kbd> play best moment</span></span></span></div>
+    <div class="tl" id="rTime" hidden></div>
     <div class="split"><div class="clips" id="clipGrid"></div><aside class="panel pad detail" id="clipDetail"></aside></div>`;
+  timeStrip($('#rTime'), state.clips.map((c) => Date.parse(c.recorded_at) / 1000), state.rrange, (r) => { state.rrange = r; state.sel = 0; render.review(); }, 'clip');
   $('#shootSel').onchange = (e) => { location.hash = 'review/' + e.target.value; state.sel = 0; };
   $$('#filters button').forEach((b) => (b.onclick = () => { state.filter = b.dataset.f; state.sel = 0; render.review(); }));
   if (!every) $('#shootName').onclick = () => renameShoot(shoot);
@@ -501,13 +554,20 @@ render.photos = async () => {
   const shoot = all ? null : shoots.find((s) => s.id === state.photoShoot) || shoots[0];
   state.photoShoot = all ? 'all' : shoot.id;
   state.pfilter ||= 'all';
+  if (state.prangeFor !== state.photoShoot) { state.prange = null; state.prangeFor = state.photoShoot; }
+  const iso = (t) => new Date(t * 1000).toISOString();
   const q = new URLSearchParams();
   if (!all) q.set('shoot', shoot.id);
+  const timesQ = q.toString();
+  if (state.prange) { q.set('since', iso(state.prange.a)); q.set('until', iso(state.prange.b)); }
   const sumQ = q.toString();
   if (state.pgenre) q.set('genre', state.pgenre);
   if (state.pplace) q.set('place', state.pplace);
+  if (state.ppeople) q.set('people', 'true');
+  const picked = Object.fromEntries(q);   // what an export of "the photos in view" covers
   if (state.ppicks) q.set('picks', 'true');
-  const [lib, sum] = await Promise.all([api('/photos?' + q), api('/photos/summary?' + sumQ)]);
+  if (state.psort && state.psort !== 'date') q.set('sort', state.psort);
+  const [lib, sum, tl] = await Promise.all([api('/photos?' + q), api('/photos/summary?' + sumQ), api('/photos/times?' + timesQ)]);
   state.photos = lib.photos; state.psum = sum;
   if (state.pset && !state.photos.some((c) => c.set_id === state.pset)) state.pset = null;
   const n = (f) => state.photos.filter((c) => c.final === f).length;
@@ -528,17 +588,27 @@ render.photos = async () => {
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
         <button class="btn" id="pTouchAll" ${n('keep') ? '' : 'disabled'} title="Automatic touch-up for every kept photo you have not edited yourself. Originals are not changed.">Touch up ${plural(n('keep'), 'keeper')}</button>
         <a class="btn" href="#cleanup/${all ? 'all' : shoot.id}" title="Review the rejected photos and the weaker frames of each set, move them to a To delete folder, and delete them when you are sure">Clean up weak photos…</a>
-        ${all ? '' : `<button class="btn" id="pExportAll" ${n('keep') ? '' : 'disabled'}>Export ${plural(n('keep'), 'keeper')}</button>`}
+        <button class="btn" id="pExport" aria-expanded="${!!state.pexport}" title="Copy the photos in view, the keepers, the best of each set or the standouts into one new folder, with a list of what the app knows about each">Export…</button>
       </div>
     </div>
+    ${state.pexport ? `<div class="panel pad ex-box" id="pExportBox">
+      <div><b>Export from ${lib.total === sum.total && all && !state.prange ? 'the whole library' : 'what is in view'}</b><p class="muted" style="font-size:12.5px;margin:4px 0 0">Copies go into one new folder inside <span class="mono">${esc(state.status?.config?.photos_root || 'your Photos folder')}</span>, in <span class="mono">Sets</span>, with their edits, next to <span class="mono">manifest.csv</span> and <span class="mono">manifest.json</span>: date, camera, genre, place, people, every score, the set each photo belongs to and where the original is. That folder is ready to hand to another tool or a stronger AI model. Your originals are only read.</p></div>
+      <div class="ex-row">
+        <label>Which photos<select class="input" id="exWhich">${[['all', 'All of them, rejected ones too'], ['keepers', 'Keepers'], ['picks', 'Best of each set (no near-duplicates, no rejects)'], ['top', 'Standouts: best composition, looks and subject']].map(([k, l]) => `<option value="${k}" ${(state.pexWhich || 'picks') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label id="exTopWrap" ${(state.pexWhich || 'picks') === 'top' ? '' : 'hidden'}>How many<input class="input" id="exTop" type="number" min="1" max="5000" value="${state.pexTop || 50}" style="width:90px"></label>
+        <label>Size<select class="input" id="exSize">${[['small', 'Small, 1280 px long edge (quick to upload to an AI)'], ['web', '2048 px wide'], ['full', 'Full size'], ['instagram', '1080 px wide']].map(([k, l]) => `<option value="${k}" ${(state.pexSize || 'small') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <button class="btn primary" id="exGo">Export</button><button class="btn ghost" id="exClose">Close</button>
+      </div></div>` : ''}
     <div class="stack" style="gap:8px">
       <div class="scenes" id="pGenres"><span class="dim" style="font-size:12px;min-width:64px">Genre</span><button class="chip ${state.pgenre ? '' : 'on'}" data-genre="">All</button>${genreChips.map(([k, l, c]) => `<button class="chip ${state.pgenre === k ? 'on' : ''}" data-genre="${k}">${esc(l)} <b>${c}</b></button>`).join('')}
-        <span class="row-sw" style="gap:8px;margin-left:auto"><span class="dim" style="font-size:12.5px">Best of each set only</span><button class="switch" role="switch" id="pPicks" aria-checked="${!!state.ppicks}" aria-label="Best of each set only"></button></span></div>
+        ${sum.people ? `<button class="chip ${state.ppeople ? 'on' : ''}" id="pPeople" aria-pressed="${!!state.ppeople}" title="Photos with people in them, whatever their genre: portraits, street scenes, a friend in front of a view">With people <b>${sum.people}</b></button>` : ''}
+        <span class="row-sw" style="gap:8px;margin-left:auto"><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Order<select class="input sm" id="pSortBy" style="width:auto">${[['date', 'When taken'], ['standout', 'Standouts first'], ['composition', 'Best composition'], ['interest', 'Most interesting subject'], ['looks', 'Best looking'], ['score', 'Sharpest and best lit']].map(([k, l]) => `<option value="${k}" ${(state.psort || 'date') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><span class="dim" style="font-size:12.5px">Best of each set only</span><button class="switch" role="switch" id="pPicks" aria-checked="${!!state.ppicks}" aria-label="Best of each set only"></button></span></div>
       <div class="scenes" id="pPlaces"><span class="dim" style="font-size:12px;min-width:64px">Place</span>${placeChip('', 'Anywhere', sum.total)}
         ${parks.length ? placeChip('any-park', 'Any national park', parks.reduce((a, p) => a + p.count, 0)) : ''}
         ${sum.places.map((p) => placeChip(p.name, p.name.replace(/ National Park$/, ''), p.count, `${sum.kind_names[p.kind] || ''}${p.estimated ? ` · ${p.estimated} placed from nearby shots` : ''}`)).join('')}
         ${sum.places.length ? '' : `<span class="dim" style="font-size:12px">No photos in a national park or other National Park Service site${sum.with_gps ? '' : ' (none of these photos have GPS)'}.</span>`}</div>
       ${state.pset ? `<div class="scenes"><span class="chip amber">Showing one set of similar shots</span><button class="btn ghost sm" id="pSetOff">Show all</button></div>` : ''}
+      <div class="tl" id="pTime" hidden></div>
     </div>
     <div data-jobs="sort vision photos analyze" hidden></div>
     <div class="ai-note">${ICON.spark}<span>Each photo is scored on focus and light, and sorted by genre and by the national park it was taken in, using its GPS or, without GPS, a drone or phone shot from the same shoot taken within an hour. Similar shots (bursts, and the same view recomposed) form a set, and the most pleasing sharp frame is picked. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
@@ -549,11 +619,25 @@ render.photos = async () => {
   $$('[data-genre]', v).forEach((b) => (b.onclick = () => { state.pgenre = b.dataset.genre || null; state.psel = 0; render.photos(); }));
   $$('[data-place]', v).forEach((b) => (b.onclick = () => { state.pplace = b.dataset.place || null; state.psel = 0; render.photos(); }));
   $('#pPicks').onclick = () => { state.ppicks = !state.ppicks; state.psel = 0; render.photos(); };
+  timeStrip($('#pTime'), tl.times, state.prange, (r) => { state.prange = r; state.psel = 0; render.photos(); });
+  if ($('#pPeople')) $('#pPeople').onclick = () => { state.ppeople = !state.ppeople; state.psel = 0; render.photos(); };
+  $('#pSortBy').onchange = (e) => { state.psort = e.target.value; state.psel = 0; render.photos(); };
+  $('#pExport').onclick = () => { state.pexport = !state.pexport; render.photos(); };
+  if ($('#pExportBox')) {
+    $('#exWhich').onchange = (e) => { state.pexWhich = e.target.value; $('#exTopWrap').hidden = e.target.value !== 'top'; };
+    $('#exSize').onchange = (e) => { state.pexSize = e.target.value; };
+    $('#exTop').onchange = (e) => { state.pexTop = Math.max(1, +e.target.value || 50); };
+    $('#exClose').onclick = () => { state.pexport = false; render.photos(); };
+    $('#exGo').onclick = async (e) => {
+      e.target.disabled = true;
+      const body = { ...picked, shoot: picked.shoot ? +picked.shoot : null, people: !!state.ppeople, which: $('#exWhich').value, size: $('#exSize').value, top: Math.max(1, +$('#exTop').value || 50) };
+      try { await api('/photos/export-set', { method: 'POST', body }); state.pexport = false; toast('Exporting. The folder is named in Activity when it is done.'); pollJobs(true); render.photos(); } catch (err) { toast(err.message); e.target.disabled = false; }
+    };
+  }
   if ($('#pSetOff')) $('#pSetOff').onclick = () => { state.pset = null; state.psel = 0; render.photos(); };
   if ($('#pVision')) $('#pVision').onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); state.sortAfterVision = true; toast('Downloading the image model. Your photos are sorted as soon as it is ready.'); pollJobs(true); } catch (err) { toast(err.message); } };
   if ($('#pSort')) $('#pSort').onclick = async (e) => { e.target.disabled = true; await api('/photos/sort', { method: 'POST' }).catch((err) => toast(err.message)); toast('Sorting your photos'); pollJobs(true); };
   if ($('#pTouchAll')) $('#pTouchAll').onclick = async (e) => { e.target.disabled = true; try { await api('/photos/touchup', { method: 'POST', body: all ? {} : { shoot: shoot.id } }); state.reloadPhotosAfterTouch = true; toast('Touching up your keepers. Photos you edited yourself are left alone.'); pollJobs(true); } catch (err) { toast(err.message); } };
-  if ($('#pExportAll')) $('#pExportAll').onclick = async () => { try { await api(`/shoots/${shoot.id}/photos/export`, { method: 'POST', body: { size: 'full' } }); toast('Exporting your keepers with their edits'); pollJobs(true); } catch (e) { toast(e.message); } };
   drawPhotos();
 };
 
@@ -585,7 +669,7 @@ function drawPhotoDetail() {
     <div style="display:flex;gap:8px"><button class="btn primary" style="flex:1;justify-content:center" id="pTouch" title="Works out white balance, tone, a level horizon, grain reduction and sharpening for this photo">${ICON.spark} Auto touch-up</button><button class="btn" style="flex:1;justify-content:center" id="pSide">Before and after</button></div>
     <div id="pDid"></div>
     <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px"><button class="linkish" data-camfix="${c.id}" data-cam="${esc(c.camera)}" title="Wrong camera? Click to correct it">${esc(c.camera)}</button> · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
-    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}</p>` : ''}
+    ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}${m.interest != null ? ` · Subject ${Math.round(m.interest)}` : ''}${c.standout != null && m.interest != null ? ` · Standout ${Math.round(c.standout)}` : ''}${m.people >= 0.65 ? ' · People in it' : ''}</p>` : ''}
     <div class="photo-facts">
       <label>Genre<select class="input" id="pGenre">${Object.entries(state.psum?.genre_names || {}).map(([k, l]) => `<option value="${k}" ${c.genre_final === k ? 'selected' : ''}>${esc(l)}${!c.user_genre && c.genre === k && c.genre_score != null ? ` (auto, ${Math.round(c.genre_score * 100)}%)` : ''}</option>`).join('')}${c.genre_final ? '' : '<option selected disabled>Not sorted yet</option>'}</select>${c.user_genre ? '<button class="btn ghost sm" id="pGenreAuto" title="Go back to the automatic genre">Auto</button>' : ''}</label>
       <span>${c.place ? `⛰ <b style="font-weight:500">${esc(c.place)}</b> <span class="dim">${c.place_from === 'gps' ? 'from this photo’s GPS' : `estimated from ${esc((c.place_from || '').slice(5))}, shot nearby in time`}</span>` : `<span class="dim">${c.lat != null ? 'Not in a national park or NPS site' : 'No GPS, and no GPS-tagged shot within an hour of it'}</span>`}</span>

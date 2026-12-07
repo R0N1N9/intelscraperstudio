@@ -180,6 +180,8 @@ def test_sorting_with_the_image_model(trip, monkeypatch):
     monkeypatch.setattr(vision, "embeddings", lambda clips: {k: v for k, v in vec.items() if k in {x["id"] for x in clips}})
     monkeypatch.setattr(sorting, "_genre_vectors", lambda: basis)
     monkeypatch.setattr(sorting, "looks", lambda v: 95.0 if v is vec[c["DSC0004.JPG"]["id"]] else 40.0)
+    monkeypatch.setattr(sorting, "people", lambda v: 0.1)
+    monkeypatch.setattr(sorting, "interest", lambda v: 50.0)
     r = sorting.sort_shoot(c["DSC0001.JPG"]["shoot_id"])
     assert r["genres"] and r["sets"] == 1
     with db.session() as con:
@@ -222,6 +224,85 @@ def test_photo_library_api(trip):
                 break
             time.sleep(0.1)
         assert j["status"] == "done" and j["result"]["photos"] == 6 and j["result"]["in_parks"] == 5, j
+
+
+def test_people_time_range_standouts_and_set_export(trip, monkeypatch, tmp_path):
+    """People are found whatever the genre, photos can be narrowed to a stretch of time and ranked, and a selection
+    is exported into one folder with a list for another tool to read."""
+    import csv
+    from fastapi.testclient import TestClient
+    from iss import config, jobs, server
+    c = trip
+    names = list(sorting.GENRES)
+    basis = {g: np.eye(len(names) + 8, dtype=np.float32)[i] for i, g in enumerate(names)}
+    order = ["DSC0001.JPG", "DSC0002.JPG", "DSC0003.JPG", "DSC0004.JPG", "DSC0005.JPG", "DJI_0001.JPG"]
+    vec = {}
+    for i, n in enumerate(order):  # every photo its own picture, so no sets but the burst the frames themselves show
+        v = basis["street" if n == "DSC0004.JPG" else "landscape"] * 0.8 + np.eye(len(names) + 8, dtype=np.float32)[len(names) + i] * 0.6
+        vec[c[n]["id"]] = v / np.linalg.norm(v)
+    who = {c["DSC0004.JPG"]["id"]: 0.7, c["DSC0005.JPG"]["id"]: 0.97}   # a street scene with people, and a picture of a person
+    rate = {c[n]["id"]: x for n, x in zip(order, (30, 35, 20, 60, 90, 50))}
+    by_vec = lambda table, default: (lambda v: next((table[k] for k, x in vec.items() if x is v and k in table), default))  # noqa: E731
+    monkeypatch.setattr(vision, "ready", lambda: True)
+    monkeypatch.setattr(vision, "embeddings", lambda clips: {k: v for k, v in vec.items() if k in {x["id"] for x in clips}})
+    monkeypatch.setattr(sorting, "_genre_vectors", lambda: basis)
+    monkeypatch.setattr(sorting, "looks", lambda v: 60.0)
+    monkeypatch.setattr(sorting, "people", by_vec(who, 0.05))
+    monkeypatch.setattr(sorting, "interest", by_vec(rate, 50))
+    config.save({"photos_root": str(tmp_path / "Out"), "sorted": sorting.VERSION})
+    sorting.sort_shoot(c["DSC0001.JPG"]["shoot_id"])
+    before = {n: Path(x["path"]).read_bytes() for n, x in c.items()}
+
+    def wait(job):
+        for _ in range(600):
+            j = jobs.get(job["id"])
+            if j["status"] in jobs.FINISHED:
+                return j
+            time.sleep(0.1)
+
+    with TestClient(server.app) as client:
+        ps = {p["src_name"]: p for p in client.get("/api/photos").json()["photos"]}
+        assert ps["DSC0005.JPG"]["genre_final"] == "portrait"       # mostly a person: a portrait, whatever else it looked like
+        assert ps["DSC0004.JPG"]["genre_final"] == "street"         # a street scene stays one, and still counts as people
+        assert ps["DJI_0001.JPG"]["genre_final"] == "aerial"
+        with_people = client.get("/api/photos", params={"people": True}).json()
+        assert {p["src_name"] for p in with_people["photos"]} == {"DSC0004.JPG", "DSC0005.JPG"}
+        assert client.get("/api/photos/summary").json()["people"] == 2
+
+        times = client.get("/api/photos/times").json()["times"]
+        assert len(times) == 6 and times == sorted(times) and times[-1] - times[0] == 4 * 3600
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))  # noqa: E731  the way a browser writes it
+        early = client.get("/api/photos", params={"since": iso(times[0]), "until": iso(times[0] + 600)}).json()
+        assert {p["src_name"] for p in early["photos"]} == {"DSC0001.JPG", "DSC0002.JPG", "DSC0003.JPG", "DSC0004.JPG"}
+        assert client.get("/api/photos", params={"since": iso(times[-1])}).json()["total"] == 1
+        assert client.get("/api/photos/summary", params={"until": iso(times[0] + 600)}).json()["total"] == 4
+        assert client.get("/api/photos", params={"since": "soon"}).status_code == 400
+
+        ranked = client.get("/api/photos", params={"sort": "interest"}).json()["photos"]
+        assert ranked[0]["src_name"] == "DSC0005.JPG" and ranked[0]["metrics"]["interest"] == 90
+        top = client.get("/api/photos", params={"sort": "standout"}).json()["photos"]
+        assert top[0]["standout"] >= top[1]["standout"] >= top[-1]["standout"]
+        assert client.get("/api/photos", params={"sort": "luck"}).status_code == 400
+
+        assert client.post("/api/photos/export-set", json={"which": "favourites"}).status_code == 400
+        assert client.post("/api/photos/export-set", json={"which": "all", "genre": "food"}).status_code == 400
+        j = wait(client.post("/api/photos/export-set", json={"which": "picks", "size": "small"}).json())
+        assert j["status"] == "done" and not j["result"]["errors"], j
+        out = Path(j["result"]["folder"])
+        assert out.parent == tmp_path / "Out" / "Sets" and (out / "manifest.json").exists() and (out / "About these files.txt").exists()
+        with open(out / "manifest.csv", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        picks = client.get("/api/photos", params={"picks": True}).json()["photos"]
+        assert len(rows) == j["result"]["exported"] == len([p for p in picks if p["final"] != "reject"]) < 6
+        assert all((out / r["file"]).exists() and int(r["width"]) <= 1280 and r["standout"] for r in rows)
+        person = next(r for r in rows if r["original_name"] == "DSC0005.JPG")
+        assert person["genre"] == "portrait" and float(person["people"]) == 0.97 and person["original_path"] == c["DSC0005.JPG"]["path"]
+
+        j = wait(client.post("/api/photos/export-set", json={"which": "top", "top": 2, "size": "small", "people": True}).json())
+        assert j["status"] == "done" and j["result"]["exported"] == 2 and "with people" in Path(j["result"]["folder"]).name
+        j = wait(client.post("/api/photos/export-set", json={"which": "all", "until": iso(times[0] + 600)}).json())
+        assert j["result"]["exported"] == 4
+    assert {n: Path(x["path"]).read_bytes() for n, x in c.items()} == before   # the originals were only read
 
 
 @pytest.mark.skipif(not os.environ.get("ISS_TEST_CLIP"), reason="set ISS_TEST_CLIP to a folder with the CLIP model files")
