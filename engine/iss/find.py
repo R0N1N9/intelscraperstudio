@@ -490,6 +490,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
               "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
+              "shape": story.orient(c) if c["kind"] == "video" else None,
               "type": sorts.get(c["id"], {}).get("type"), "moving": sorts.get(c["id"], {}).get("moving"),
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
     by_cam = Counter(i["camera"] for i in items)

@@ -480,3 +480,62 @@ def test_a_clip_has_several_good_moments_and_takes_yours_first(home):
     assert slow["speed"] == 0.5 and slow["length"] == 4.0                                             # 2 s at half speed fill 4 s
     more = story.more_moments({**c, "moments": [[1.0, 3.0, 0.5], [22.0, 24.0, 2]]}, slow, 1)
     assert more[0]["win"] == [22.0, 24.0] and more[0]["speed"] == 2 and more[0]["length"] == 1.0
+
+
+def test_vertical_and_horizontal_film_make_their_own_videos(tmp_path, home):
+    import time
+
+    import pytest
+    from conftest import ff
+    from fastapi.testclient import TestClient
+
+    from iss import db, jobs, media, server, story
+
+    assert media._rotation({"side_data_list": [{"rotation": -90}]}) == 270 and media._rotation({"tags": {"rotate": "90"}}) == 90
+    assert media._rotation({}) == 0
+    c = {"kind": "video", "width": 1920, "height": 1080, "meta": {"rotation": 0}}
+    assert story.orient(c) == "wide" and story.orient({**c, "meta": {"rotation": 270}}) == "tall"       # a phone held upright
+    assert story.orient({**c, "width": 1080, "height": 1920}) == "tall" and story.orient({**c, "height": 1920}) == "square"
+    d = tmp_path / "CARD" / "DCIM"
+    d.mkdir(parents=True)
+    for i, size in enumerate(("640x360", "640x360", "360x640", "360x640"), 1):
+        ff(["-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d=5", "-vf", f"hue=h={i * 60}", "-pix_fmt", "yuv420p", str(d / f"A00{i}.mp4")])
+    res = story.drive_pipeline(d.parent, stories=False)
+    assert res["indexed"] == 4
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep'")     # test patterns look alike; say they are all wanted
+        rows = {r["src_name"]: r for r in db.rows(con.execute("SELECT * FROM clips"))}
+    story.stories_for_shoots({r["shoot_id"] for r in rows.values()}, res)
+    ids = [r["id"] for r in rows.values()]
+    tall = {rows["A003.mp4"]["id"], rows["A004.mp4"]["id"]}
+    assert story.shapes_of(list(rows.values())) == {"wide": 2, "tall": 2}
+    # indexing made two videos: the wide one from the horizontal clips, a vertical one from the upright clips
+    made = {s["title"]: s for s in res["stories"]}
+    vert = next(s for t, s in made.items() if t.endswith("(vertical)"))
+    wide = next(s for t, s in made.items() if not t.endswith("(vertical)"))
+    with db.session() as con:
+        plans = {r["id"]: r["plan"] for r in db.rows(con.execute("SELECT id, plan FROM stories"))}
+    used = lambda p: {s["clip_id"] for sc in p["scenes"] for s in sc["segments"]}  # noqa: E731
+    assert used(plans[vert["id"]]) == tall and plans[vert["id"]]["render"]["aspect"] == "9:16"
+    assert used(plans[wide["id"]]) == set(ids) - tall and plans[wide["id"]]["render"]["aspect"] == "16:9"
+    info = media.run([media.tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", vert["path"]])
+    assert info.strip() == "1080,1920"
+    # mixing stays possible, and each way round on its own
+    assert used(story.plan_story(None, music=False, clip_ids=ids, shape="mix")) == set(ids)
+    p = story.plan_story(None, music=False, clip_ids=ids, shape="tall")
+    assert used(p) == tall and any("Vertical film only" in n for n in p["notes"])
+    with pytest.raises(ValueError, match="no vertical film"):
+        story.plan_story(None, music=False, clip_ids=sorted(set(ids) - tall), shape="tall")
+    with TestClient(server.app) as cl:
+        assert cl.post("/api/find/story", json={"ids": ids, "shape": "sideways"}).status_code == 400
+        before = len(cl.get("/api/stories").json())
+        j = cl.post("/api/find/story", json={"ids": ids, "title": "Both ways", "music": False, "shape": "split"}).json()
+        for _ in range(400):
+            js = cl.get("/api/jobs").json()
+            if all(x["status"] in jobs.FINISHED for x in js):
+                break
+            time.sleep(0.25)
+        new = cl.get("/api/stories").json()
+        assert len(new) == before + 2 and {s["title"] for s in new} >= {"Both ways", "Both ways (vertical)"}, j
+        assert {i["name"]: i["shape"] for i in cl.get("/api/find").json()["items"]}["A003.mp4"] == "tall"
+

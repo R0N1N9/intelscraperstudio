@@ -142,6 +142,7 @@ class Settings(BaseModel):
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
+    story_split_shapes: bool | None = None  # vertical film gets its own vertical video when stories are made automatically
     story_moves: bool | None = None     # cut on matching camera moves in an automatic cut
     story_variety: bool | None = None   # keep look-alike shots and two drone shots apart in an automatic cut
     index_story_use: str | None = None  # video | both | asis
@@ -513,6 +514,7 @@ class FindStoryIn(BaseModel):
     sfx: bool | None = None             # atmosphere and transition sounds where they fit
     mix: dict | None = None             # which devices the film comes from: {mode, weights}; None = use the selection as picked
     types: dict | None = None           # how often each sort of shot shows up, 0-100: {landscape: 50, still: 0, ...}
+    shape: str | None = None            # split (a wide video and a vertical one) | mix | wide | tall; None = mix
 
 
 @app.post("/api/find/story")
@@ -532,11 +534,29 @@ def find_story(body: FindStoryIn):
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
 
+    if body.shape not in (None, "split", *story.SHAPES):
+        raise HTTPException(400, f"shape must be one of split, {', '.join(story.SHAPES)}")
+    if body.shape == "split":   # a wide video from the horizontal film and a vertical one from the vertical film
+        with db.session() as con:
+            vids = []
+            for i in range(0, len(body.ids), 500):
+                part = body.ids[i:i + 500]
+                vids += db.rows(con.execute(f"SELECT * FROM clips WHERE kind='video' AND id IN ({','.join('?' * len(part))})", part))
+        n = story.shapes_of([c for c in vids if story._usable(c)])
+        if n["wide"] and n["tall"]:
+            first = find_story(body.model_copy(update={"shape": "wide"}))
+            try:
+                find_story(body.model_copy(update={"shape": "tall", "title": f"{title} (vertical)"}))
+            except HTTPException:
+                pass    # the wide one is still made
+            return first
+        body = body.model_copy(update={"shape": "tall" if n["tall"] and not n["wide"] else None})
+
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
                                 songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
-                                speed=body.speed, types=types)
+                                speed=body.speed, types=types, shape=body.shape)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None

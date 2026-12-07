@@ -32,6 +32,7 @@ def _defaults() -> dict:
         # unless this is on.
         "index_photo_stories": False,
         "story_recuts": True,   # a long clip gives more than one cut when the story would otherwise run short
+        "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other
         # A camera shutter sound as each photo comes in, for photo compilations made in bulk.

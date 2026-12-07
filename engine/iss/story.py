@@ -605,6 +605,56 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
     return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
+SHAPES = {"mix": "Vertical and horizontal together", "wide": "Horizontal footage only", "tall": "Vertical footage only"}
+
+
+def orient(c: dict, look: bool = False) -> str:
+    """Whether a clip or photo is "wide", "tall" or "square" as it plays. A phone held upright stores a wide picture
+    with a quarter turn, so the turn counts. With `look`, a video read before the turn was kept is read once more
+    (quickly, and remembered); the file is not changed."""
+    w, h = c.get("width") or 0, c.get("height") or 0
+    if not w or not h:
+        return "wide"
+    meta = c.get("meta") if isinstance(c.get("meta"), dict) else {}
+    turn = meta.get("rotation")
+    if turn is None and look and c.get("kind") == "video" and c.get("path") and Path(c["path"]).exists():
+        turn = media.rotation_of(c["path"])
+        meta = {**meta, "rotation": turn}
+        c["meta"] = meta
+        with db.session() as con:
+            con.execute("UPDATE clips SET meta=? WHERE id=?", (db.dumps(meta), c["id"]))
+    if turn in (90, 270):
+        w, h = h, w
+    return "tall" if h > w * 1.1 else "wide" if w > h * 1.1 else "square"
+
+
+def shapes_of(clips: list[dict]) -> dict[str, int]:
+    """How many of these videos are wide and how many tall (square ones count as both)."""
+    n = {"wide": 0, "tall": 0}
+    for c in clips:
+        if c["kind"] == "video":
+            o = orient(c, look=True)
+            for k in n:
+                n[k] += o in (k, "square")
+    return n
+
+
+def apply_shape(usable: list[dict], shape: str | None, notes: list[str] | None = None) -> list[dict]:
+    """Keep the film that is shot the way the video is: horizontal for a wide video, vertical for a vertical one.
+    Photos stay, since a photo is framed to fit either way."""
+    if shape in (None, "", "mix"):
+        return usable
+    if shape not in SHAPES:
+        raise ValueError(f"shape must be one of {', '.join(SHAPES)}")
+    keep = [c for c in usable if c["kind"] != "video" or orient(c, look=True) in (shape, "square")]
+    left = sum(1 for c in usable if c["kind"] == "video") - sum(1 for c in keep if c["kind"] == "video")
+    if not any(c["kind"] == "video" for c in keep) and any(c["kind"] == "video" for c in usable):
+        raise ValueError(f"There is no {'vertical' if shape == 'tall' else 'horizontal'} film here.")
+    if left and notes is not None:
+        notes.append(f"{'Vertical' if shape == 'tall' else 'Horizontal'} film only: {left} {'clip' if left == 1 else 'clips'} shot the other way left for {'a wide' if shape == 'tall' else 'a vertical'} video")
+    return keep
+
+
 SHOT_TYPES = {"opening": "Opening and aerial views", "landscape": "Landscapes and wide views", "people": "People",
               "action": "Things happening", "detail": "Objects and details", "macro": "Close-ups", "other": "Not sorted yet"}
 SHOT_MOTION = {"moving": "The camera moves", "still": "The camera holds still"}
@@ -945,8 +995,11 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
                sfx: bool | None = None, use: str | None = None, mix: dict | None = None,
-               speed: bool | None = None, types: dict | None = None) -> dict:
+               speed: bool | None = None, types: dict | None = None, shape: str | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
+
+    `shape` is "wide" (horizontal film only, a widescreen video), "tall" (vertical film only, a 9:16 video for
+    phones and reels) or "mix"/None (everything together, in the shape asked for).
 
     `use` chooses what it is made of: "video" (film only), "photos" (photos only) or "both" (film with photos
     of the place set between the clips). Left out, a shoot's film and photos are used as they come.
@@ -1035,6 +1088,9 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} story.")
     if mix is not None or not clip_ids:  # a hand-picked selection is used as picked, unless a mix was asked for
         usable = apply_mix(usable, mix if mix is not None else cfg.get("story_mix"), notes)
+    usable = apply_shape(usable, shape, notes)
+    if shape == "tall":
+        d.setdefault("aspect", "9:16")
     usable = apply_types(usable, types, notes)
     if not clip_ids:
         usable = _thin_photos(usable)
@@ -1475,7 +1531,25 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop)
                 except ValueError:              # no photos in this shoot to set between the clips
                     plan = plan_story(sid, use="video")
             else:
-                plan = plan_story(sid, use="video" if made_from == "video" else None)
+                use = "video" if made_from == "video" else None
+                shapes: list[str | None] = [None]
+                if config.load().get("story_split_shapes", True):
+                    # film shot upright makes its own vertical video; horizontal film makes the wide one
+                    with db.session() as con:
+                        vids = [c for c in db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? AND kind='video'", (sid,))) if _usable(c)]
+                    n = shapes_of(vids)
+                    if n["tall"] >= 2 and n["wide"] >= 2:
+                        shapes = ["wide", "tall"]
+                    elif n["tall"] >= 2 and not n["wide"]:
+                        shapes = ["tall"]
+                plan = None
+                for shp in shapes:
+                    plan = plan_story(sid, use=use, shape=shp)
+                    if shp == "tall" and len(shapes) > 1:
+                        plan["title"] = f"{plan['title']} (vertical)"
+                    if shp is not shapes[-1]:
+                        if sum(len(sc["segments"]) for sc in plan["scenes"]) >= 2:
+                            res["stories"].append(render_story(plan, sub))
             if sum(len(sc["segments"]) for sc in plan["scenes"]) < 2:
                 res["story_notes"].append(f"{plan['title']}: only one usable clip, no story made")
                 continue

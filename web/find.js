@@ -315,6 +315,10 @@ export function install(ctx) {
           <div class="field" style="grid-column:1/-1"><label for="fdMix">Which devices the film comes from</label>${ctx.mixHtml('fdMix', f.mix || null, 'Exactly what I selected')}</div>
           <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
+        ${(() => { const vids = chosen.filter((i) => i.kind === 'video'), tall = vids.filter((i) => i.shape === 'tall').length, wide = vids.filter((i) => i.shape === 'wide').length;
+          if (!tall) return '';
+          const cur = f.shape || 'split';
+          return `<div class="field"><label for="fdShape">Vertical and horizontal footage <span class="dim">(${plural(wide, 'horizontal clip')}, ${tall} vertical)</span></label><select class="input" id="fdShape">${[['split', wide ? 'Two videos: a wide one from the horizontal clips, a vertical one from the vertical clips' : 'A vertical video, for phones and reels'], ['mix', 'One video with both mixed together'], ...(wide ? [['wide', 'Only the horizontal clips, as a wide video'], ['tall', 'Only the vertical clips, as a vertical video']] : [])].map(([k, l]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`; })()}
         <div id="fdTypes"></div>
         <div id="fdBrief"></div>
         <label class="fd-check"><input type="checkbox" id="fdSpeed" ${f.speed ?? state.status?.config?.story_speed ? 'checked' : ''}> Slow motion and speed-ups where a shot suits them <span class="dim">(slow motion for footage filmed at 50 frames a second or more; long steady moves at double speed)</span></label>
@@ -357,6 +361,7 @@ export function install(ctx) {
     $('#fdVideos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'video').map((i) => i.id));
     $('#fdPhotos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'photo').map((i) => i.id));
     if ($('#fdIndex')) $('#fdIndex').onclick = async (ev) => { ev.target.disabled = true; try { await api('/find/index', { method: 'POST' }); toast('Looking at your library. Search again when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
+    if ($('#fdShape')) $('#fdShape').onchange = (e) => { f.shape = e.target.value; };
     drawTypes();
     drawBrief();
     stWire();
@@ -371,7 +376,7 @@ export function install(ctx) {
         }
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent() } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent(), shape: $('#fdShape') ? $('#fdShape').value : null } });
         toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;

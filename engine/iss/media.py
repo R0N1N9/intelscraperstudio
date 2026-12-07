@@ -458,6 +458,7 @@ def inspect(path: Path) -> dict:
 
     if vs:
         info["width"], info["height"] = vs.get("width"), vs.get("height")
+        info["meta"]["rotation"] = _rotation(vs)   # a phone held upright stores a wide picture and a quarter turn
         info["codec"] = vs.get("codec_name")
         pix = vs.get("pix_fmt") or ""
         info["bit_depth"] = 10 if "10" in pix else 12 if "12" in pix else 8
@@ -540,3 +541,27 @@ def device_name(make: str | None, model: str | None, file_name: str = "") -> str
 
 def is_log(profile: str | None) -> bool:
     return bool(profile) and any(k in profile for k in ("Log", "LOG", "log"))
+
+
+def _rotation(vs: dict) -> int:
+    """How far the player turns the picture: 0, 90, 180 or 270. Read from the stream's display matrix or rotate tag."""
+    turn = None
+    for sd in vs.get("side_data_list") or []:
+        if "rotation" in sd:
+            turn = sd["rotation"]
+    if turn is None:
+        turn = (vs.get("tags") or {}).get("rotate")
+    try:
+        return int(round(float(turn))) % 360
+    except (TypeError, ValueError):
+        return 0
+
+
+def rotation_of(path: str) -> int:
+    """The same, for a file already in the catalog that was read before this was kept."""
+    import json
+    try:
+        out = run([tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", path], timeout=30)
+        return _rotation((json.loads(out).get("streams") or [{}])[0])
+    except Exception:  # noqa: BLE001 - an unreadable file counts as not turned
+        return 0
