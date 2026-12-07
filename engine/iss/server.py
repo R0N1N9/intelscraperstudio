@@ -310,6 +310,23 @@ def cancel_job(jid: str):
     return j
 
 
+@app.post("/api/jobs/{jid}/pause")
+def pause_job(jid: str):
+    """Hold a job at its next step. What it has finished is kept, and Resume carries on from there."""
+    j = jobs.pause(jid, True)
+    if not j:
+        raise HTTPException(404, "No such job")
+    return j
+
+
+@app.post("/api/jobs/{jid}/resume")
+def resume_job(jid: str):
+    j = jobs.pause(jid, False)
+    if not j:
+        raise HTTPException(404, "No such job")
+    return j
+
+
 @app.delete("/api/jobs/{jid}")
 def delete_job(jid: str):
     try:

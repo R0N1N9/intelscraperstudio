@@ -341,3 +341,49 @@ def test_cuts_on_your_marks(library):
     sliver = [{"win": [0, 2.9], "length": 2.9}, {"win": [0, 8.0], "length": 3.0}, {"win": [0, 8.0], "length": 3.0}]
     story.cut_on_marks(sliver, [3.0])
     assert [round(s["length"], 2) for s in sliver] == [2.4, 0.6, 3.0]  # no 0.1 s flash before the mark
+
+
+def test_jobs_can_be_paused_and_resumed(home):
+    seen = []
+
+    def count(progress):
+        for i in range(40):
+            progress(i, 40, f"step {i}")
+            seen.append(i)
+            time.sleep(0.02)
+        return {"n": len(seen)}
+
+    def wait(jid, ok):
+        for _ in range(300):
+            j = jobs.get(jid)
+            if ok(j):
+                return j
+            time.sleep(0.02)
+        raise AssertionError(jobs.get(jid))
+
+    a = jobs.submit("demo", "Counting", count, pool="music")
+    b = jobs.submit("demo", "Behind it", lambda p: {"ok": 1}, pool="music")
+    wait(a["id"], lambda j: j["done"] >= 3)
+    with TestClient(server.app) as client:
+        assert client.post(f"/api/jobs/{a['id']}/pause").json()["paused"] is True
+        held = wait(a["id"], lambda j: j["held"])
+        at = len(seen)
+        time.sleep(0.4)
+        assert len(seen) == at and held["status"] == "running" and jobs.get(b["id"])["status"] == "queued"  # nothing moves
+        assert client.post("/api/jobs/nope/pause").status_code == 404 and client.post("/api/jobs/nope/resume").status_code == 404
+        assert client.post(f"/api/jobs/{a['id']}/resume").json()["paused"] is False
+    done = wait(a["id"], lambda j: j["status"] == "done")
+    assert done["result"] == {"n": 40} and seen == list(range(40)) and done["paused_for"] >= 0.35 and not done["held"]
+    wait(b["id"], lambda j: j["status"] == "done")
+    # a paused job can still be stopped, and a waiting job paused before its turn holds until resumed
+    c = jobs.submit("demo", "Again", count, pool="music")
+    d = jobs.submit("demo", "Waits", lambda p: {"ok": 2}, pool="music")
+    jobs.pause(d["id"])
+    jobs.pause(c["id"])
+    wait(c["id"], lambda j: j["held"])
+    jobs.cancel(c["id"])
+    assert wait(c["id"], lambda j: j["status"] == "cancelled")["held"] is False
+    assert wait(d["id"], lambda j: j["held"])["result"] is None
+    jobs.pause(d["id"], False)
+    assert wait(d["id"], lambda j: j["status"] == "done")["result"] == {"ok": 2}
+    assert jobs.pause(d["id"])["paused"] is False  # nothing to pause once it is finished

@@ -257,7 +257,7 @@ function shootCard(s) {
 const pace = new Map();       // job id -> where and when this stretch of progress began, for the time left
 const dismissed = new Set();
 function timeLeft(j) {
-  if (j.status !== 'running' || !j.total) { pace.delete(j.id); return ''; }
+  if (j.status !== 'running' || !j.total || j.paused) { pace.delete(j.id); return ''; }   // after a pause the estimate starts again
   const f = j.done / j.total, now = Date.now(), p = pace.get(j.id);
   if (!p || f < p.f) { pace.set(j.id, { f, t: now }); return 'estimating the time left'; }   // a new stage starts counting again
   if (f - p.f < 0.015 || now - p.t < 3000) return p.said || 'estimating the time left';
@@ -265,16 +265,17 @@ function timeLeft(j) {
   p.said = s < 50 ? 'under a minute left' : s < 5400 ? `about ${Math.max(1, Math.round(s / 60))} min left` : `about ${(s / 3600).toFixed(1)} h left`;
   return p.said;
 }
-const elapsed = (j) => { if (j.status !== 'running' || !j.run_started) return ''; const s = Date.now() / 1000 - j.run_started; return s < 10 ? '' : `${fmtDur(s)} so far`; };
+// time spent working: pauses are left out, and a finished job says how long it took
+const elapsed = (j) => { if (!j.run_started) return ''; const end = j.finished || (j.held && j.paused_at) || Date.now() / 1000; const s = Math.max(0, end - j.run_started - (j.paused_for || 0)); return j.finished ? (s < 1 ? '' : `took ${fmtDur(s)}`) : `${fmtDur(s)} so far`; };
 function jobRow(j, slim = false) {
   const pct = j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : j.status === 'done' ? 100 : 0;
   const busy = j.status === 'running' && !j.total;   // working, but there is nothing to count yet
   const left = timeLeft(j);
   const over = !['running', 'queued'].includes(j.status);
-  const right = j.status === 'running' ? (j.stopping ? 'stopping' : busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : j.status === 'cancelled' ? 'cancelled' : 'done';
+  const right = j.paused && !over && !j.stopping ? (j.held ? 'paused' : 'pausing') : j.status === 'running' ? (j.stopping ? 'stopping' : busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : j.status === 'cancelled' ? 'cancelled' : 'done';
   const act = over ? (slim ? '' : `<button class="jx" data-jdel="${j.id}" title="Remove from this list. Nothing it made is deleted." aria-label="Remove ${esc(j.title)} from the list">×</button>`)
-    : j.stopping ? '' : `<button class="jx word" data-jcancel="${j.id}" title="${j.status === 'queued' ? 'Take it out of the queue' : 'Stops at the next step. What is already finished is kept.'}">${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>`;
-  const text = j.status === 'done' ? summary(j) : j.status === 'queued' ? (j.stopping ? 'Cancelling' : 'Waiting for the task before it to finish') : j.stopping ? 'Stopping after the current step' : j.message;
+    : j.stopping ? '' : `<button class="jx word" data-jpause="${j.id}" data-on="${j.paused ? 0 : 1}" title="${j.paused ? 'Carry on from where it stopped' : 'Waits at the next step and keeps its place. Tasks queued behind it wait too.'}">${j.paused ? 'Resume' : 'Pause'}</button><button class="jx word" data-jcancel="${j.id}" title="${j.status === 'queued' ? 'Take it out of the queue' : 'Stops at the next step. What is already finished is kept.'}">${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>`;
+  const text = j.status === 'done' ? summary(j) : j.paused && !over && !j.stopping ? (j.held ? `Paused${j.total ? ` at ${j.done} of ${j.total}` : ''}. Press Resume to carry on.` : j.status === 'queued' ? 'Will wait when its turn comes' : 'Pausing after the current step') : j.status === 'queued' ? (j.stopping ? 'Cancelling' : 'Waiting for the task before it to finish') : j.stopping ? 'Stopping after the current step' : j.message;
   return `<div class="job ${j.status}" role="status">${slim ? '' : `<div class="row"><b style="font-weight:500">${esc(j.title)}</b><span class="jr"><span class="mono dim" style="font-size:11.5px">${right}</span>${act}</span></div>`}
     <span class="dim" style="font-size:12px">${esc(text)}${slim && j.status === 'running' && !busy ? ` · ${pct}%` : ''}${left && !j.stopping ? ` · ${left}` : ''}${elapsed(j) && !j.stopping ? ` · ${elapsed(j)}` : ''}${slim ? ' ' + act : ''}</span>
     <div class="meter ${busy ? 'busy' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${busy ? '' : `aria-valuenow="${pct}"`} aria-label="${esc(j.title)}"><i style="width:${j.status === 'done' ? 100 : busy ? 35 : pct}%"></i></div></div>`;
@@ -285,6 +286,7 @@ async function jobAct(path, method, said) {
 }
 function wireJobs(root) {
   $$('[data-jcancel]', root).forEach((b) => (b.onclick = (ev) => { ev.preventDefault(); b.disabled = true; jobAct(`/jobs/${b.dataset.jcancel}/cancel`, 'POST'); }));
+  $$('[data-jpause]', root).forEach((b) => (b.onclick = (ev) => { ev.preventDefault(); b.disabled = true; jobAct(`/jobs/${b.dataset.jpause}/${b.dataset.on === '1' ? 'pause' : 'resume'}`, 'POST'); }));
   $$('[data-jdel]', root).forEach((b) => (b.onclick = () => jobAct(`/jobs/${b.dataset.jdel}`, 'DELETE')));
 }
 function drawJobs() {

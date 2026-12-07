@@ -24,15 +24,35 @@ class Cancelled(Exception):
 def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]], dict], pool: str = "footage") -> dict:
     jid = uuid.uuid4().hex[:10]
     job = {"id": jid, "kind": kind, "title": title, "status": "queued", "done": 0, "total": 0, "stopping": False,
+           "paused": False, "held": False, "paused_for": 0.0, "paused_at": None,  # paused = asked to wait; held = waiting right now
            "message": "Waiting to start", "result": None, "error": None, "started": time.time(), "run_started": None, "finished": None}
     with _lock:
         _jobs[jid] = job
+
+    def hold() -> None:
+        """Wait here while the job is paused. Stop still works while it waits."""
+        since = None
+        while True:
+            with _lock:
+                if jid in _stop:
+                    if since is not None:
+                        job.update(held=False, paused_at=None, paused_for=job["paused_for"] + time.time() - since)
+                    raise Cancelled()
+                if not job["paused"]:
+                    if since is not None:
+                        job.update(held=False, paused_at=None, paused_for=job["paused_for"] + time.time() - since)
+                    return
+                if since is None:
+                    since = time.time()
+                    job.update(held=True, paused_at=since)
+            time.sleep(0.15)
 
     def progress(done: int, total: int, msg: str) -> None:
         with _lock:
             if jid in _stop:
                 raise Cancelled()
             job.update(done=done, total=total, message=msg, status="running")
+        hold()
 
     def run():
         with _lock:
@@ -42,9 +62,10 @@ def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]]
                 return
             job.update(status="running", run_started=time.time())
         try:
+            hold()  # paused while it waited in the queue
             res = fn(progress)
             with _lock:
-                job.update(status="done", result=res, finished=time.time())
+                job.update(status="done", result=res, finished=time.time(), paused=False, held=False)
         except Cancelled:
             with _lock:
                 job.update(status="cancelled", message="Stopped. What was already finished is kept.", finished=time.time())
@@ -91,6 +112,17 @@ def cancel(jid: str) -> dict | None:
         else:
             _stop.add(jid)
             job.update(stopping=True)
+        return dict(job)
+
+
+def pause(jid: str, on: bool = True) -> dict | None:
+    """Ask a job to wait at its next step, or let it carry on. It keeps its place, so jobs queued behind it wait too."""
+    with _lock:
+        job = _jobs.get(jid)
+        if not job:
+            return None
+        if job["status"] not in FINISHED and not job["stopping"]:
+            job.update(paused=bool(on))
         return dict(job)
 
 

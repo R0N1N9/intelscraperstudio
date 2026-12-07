@@ -385,3 +385,4 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
   background:linear-gradient(var(--accent),var(--accent)) left top/7px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) left bottom/7px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) right top/7px 2px no-repeat,linear-gradient(var(--accent),var(--accent)) right bottom/7px 2px no-repeat,rgba(232,176,74,.08)}
 .ribbon .mks{z-index:2}
 .usedin{white-space:nowrap}
+.jx+.jx{margin-left:4px}
