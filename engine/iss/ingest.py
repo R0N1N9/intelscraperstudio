@@ -392,9 +392,10 @@ def fingerprint(p: Path, size: int) -> str:
     return "q" + h.hexdigest()
 
 
-def index_source(source: str | Path, progress: Progress = _noop) -> dict:
+def index_source(source: str | Path, progress: Progress = _noop, kinds: list[str] | None = None) -> dict:
     """Catalog the media on a drive or folder where it sits. Read-only: nothing is copied,
-    and no file or folder on the source is created, changed, renamed or deleted."""
+    and no file or folder on the source is created, changed, renamed or deleted.
+    `kinds` keeps only files from those sorts of device (media.DEVICE_KINDS); the rest are left for another time."""
     cfg = config.load()
     root = Path(source)
     if not root.is_dir():
@@ -431,6 +432,14 @@ def index_source(source: str | Path, progress: Progress = _noop) -> dict:
 
     looked = _inspect_many([t[0] for t in todo], progress)
     infos = [(f, size, fp, looked[i]) for i, (f, size, fp) in enumerate(todo)]
+    left_out: dict[str, int] = {}
+    if kinds is not None:
+        wanted = set(kinds)
+        for x in infos:
+            k = media.device_kind(x[3].get("camera"))
+            if k not in wanted:
+                left_out[k] = left_out.get(k, 0) + 1
+        infos = [x for x in infos if media.device_kind(x[3].get("camera")) in wanted]
     infos.sort(key=lambda x: to_dt(x[3]["recorded_at"]))
 
     new_ids: list[int] = []
@@ -444,5 +453,5 @@ def index_source(source: str | Path, progress: Progress = _noop) -> dict:
     with db.session() as con:
         con.execute("DELETE FROM shoots WHERE id NOT IN (SELECT DISTINCT shoot_id FROM clips WHERE shoot_id IS NOT NULL)")
     progress(len(infos), len(infos), f"Indexed {len(new_ids)} files in place")
-    return {"indexed": len(new_ids), "skipped": skipped, "relinked": relinked,
+    return {"indexed": len(new_ids), "skipped": skipped, "relinked": relinked, "left_out": left_out,
             "bytes": sum(x[1] for x in infos), "clip_ids": new_ids}

@@ -498,3 +498,8 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .post-media video{width:100%;height:100%;object-fit:contain;background:#000}
 .post-play{position:absolute;inset:0;margin:auto;width:56px;height:56px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:20px;cursor:pointer;padding-left:4px}
 .post-play:hover,.post-play:focus-visible{background:var(--accent);color:var(--accent-ink)}
+.kind-row{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.kind-row:hover{border-color:var(--accent)}
+.kind-row input{margin-top:3px;accent-color:var(--accent)}
+.kind-row span{display:flex;flex-direction:column;gap:2px}
+.kind-row small{color:var(--mute);font-size:12px}

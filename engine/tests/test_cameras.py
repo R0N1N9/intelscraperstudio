@@ -363,3 +363,32 @@ def test_indexing_makes_video_only_stories_unless_told_otherwise(cards, home, tm
     assert c.put("/api/config", json={"index_story_use": "sideways"}).status_code == 400
     assert c.put("/api/config", json={"index_story_use": "both"}).status_code == 200
     assert config.load()["index_story_use"] == "both"
+
+
+def test_device_kinds_and_choosing_what_to_index(cards, dji_cards, home, tmp_path):
+    """Phones, drones, action cameras and cameras are told apart; indexing can take only some of them."""
+    from iss import find
+    kinds = {"Apple iPhone 16 Pro": "phone", "Google Pixel 10": "phone", "samsung SM-S918B": "phone",
+             "Sony ILCE-7CM2": "camera", "DJI Mavic 3": "drone", "DJI Osmo Action 3": "action",
+             "GoPro HERO12 Black": "action", "Unknown camera": "unknown", None: "unknown", "Canon EOS R5": "camera"}
+    assert {n: media.device_kind(n) for n in kinds} == kinds
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(dji_cards["action"], drive / "ACTION")
+    shutil.copytree(cards["dji"], drive / "DRONE")
+    c = TestClient(server.app)
+    assert c.post("/api/index", json={"path": str(drive), "kinds": ["boats"]}).status_code == 400
+    assert c.post("/api/index", json={"path": str(drive), "kinds": []}).status_code == 400
+    first = ingest.index_source(drive, kinds=["action"])
+    with db.session() as con:
+        cams = {r[0] for r in con.execute("SELECT camera FROM clips")}
+    assert first["indexed"] and {media.device_kind(x) for x in cams} == {"action"}
+    assert first["left_out"] and "action" not in first["left_out"] and sum(first["left_out"].values()) >= 5
+    rest = ingest.index_source(drive)   # later, everything else; what is already in is not taken twice
+    # (one drone file is a copy of an action-camera file, and a copy is never taken in twice)
+    assert sum(first["left_out"].values()) - 1 <= rest["indexed"] <= sum(first["left_out"].values()) and not rest["left_out"]
+    over = c.get("/api/find/overview").json()
+    assert set(over["device_kinds"]) == set(media.DEVICE_KINDS) and {d["sort"] for d in over["devices"]} >= {"action", "camera"}
+    got = c.get("/api/find", params={"sort": "action"}).json()
+    assert got["total"] == first["indexed"] and all(media.device_kind(i["camera"]) == "action" for i in got["items"])
+    assert find.search(sort="phone")["total"] == 0

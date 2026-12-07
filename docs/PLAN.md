@@ -198,3 +198,6 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   where it fell in time; photos taken away from any filming join the nearest scene that has film. A shoot's photos
   are thinned so they never outnumber its clips. Stories made from a hand-picked selection are not woven.
 - **Loading bar**: it shows that the app is waiting, not how far along it is; a search does not report progress.
+- **Kinds of device** are decided from the device's name. A phone video that was sent through a chat app or
+  re-saved by an editor has usually lost its make and model and shows as an unknown device. A DJI file that names
+  no model and is not a drone's counts as an action camera. Indexing started by plugging a drive in takes every kind.

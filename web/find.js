@@ -13,7 +13,7 @@ export function install(ctx) {
     draw();   // show the choice and "Searching" at once; the results follow
     const p = new URLSearchParams();
     if (f.q.trim()) p.set('q', f.q.trim());
-    for (const k of ['start', 'end', 'device', 'kind']) if (f[k]) p.set(k, f[k]);
+    for (const k of ['start', 'end', 'device', 'kind', 'sort']) if (f[k]) p.set(k, f[k]);
     try {
       const res = await api('/find?' + p);
       if (mine !== asked) return;   // a newer choice was made while this one was on its way
@@ -110,17 +110,19 @@ export function install(ctx) {
           <button class="btn primary" style="flex:none">Find</button>${f.res ? '<button type="button" class="btn ghost" id="fdClear" style="flex:none">Clear</button>' : ''}</form>
         <span class="dim" style="font-size:12.5px">Type a time, a subject, a camera, or any mix of them. Times can be a month, a year, a season, a day, or a stretch such as “June 2023 to August 2023” or “last 3 months”.</span>
         ${years.size ? `<div class="stack" style="gap:6px"><span class="eyebrow">By month</span>${[...years].map(([y, ms]) => `<div class="fd-year"><button class="chip ${f.start === y + '-01-01' && f.end === (+y + 1) + '-01-01' ? 'on' : ''}" data-year="${y}"><b>${y}</b></button>${MONTH.map((n, i) => { const m = ms.get(i + 1); return m ? `<button class="chip ${active(m.month) ? 'on' : ''}" data-month="${m.month}" title="${plural(m.videos, 'video')}, ${plural(m.photos, 'photo')}">${n} <b>${m.videos + m.photos}</b></button>` : `<span class="chip off">${n}</span>`; }).join('')}</div>`).join('')}</div>` : ''}
-        ${o.devices.length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By device</span><div class="vibe-filter">${o.devices.map((d) => `<button class="chip ${f.device === d.name ? 'on' : ''}" data-device="${esc(d.name)}" title="${plural(d.videos, 'video')}, ${plural(d.photos, 'photo')} · ${fmtDate(d.first)} to ${fmtDate(d.last)}">${esc(d.name)} <b>${d.videos + d.photos}</b></button>`).join('')}</div>
+        ${o.devices.length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By kind of device</span><div class="vibe-filter">${Object.entries(o.device_kinds || {}).map(([k, l]) => { const ds = o.devices.filter((d) => d.sort === k); const n = ds.reduce((a, d) => a + d.videos + d.photos, 0); return n ? `<button class="chip ${f.sort === k ? 'on' : ''}" data-sort="${k}" title="${esc(ds.map((d) => d.name).join(', '))}">${esc(l)} <b>${n}</b></button>` : ''; }).join('')}</div></div>
+        <div class="stack" style="gap:6px"><span class="eyebrow">By device</span><div class="vibe-filter">${o.devices.map((d) => `<button class="chip ${f.device === d.name ? 'on' : ''}" data-device="${esc(d.name)}" title="${plural(d.videos, 'video')}, ${plural(d.photos, 'photo')} · ${fmtDate(d.first)} to ${fmtDate(d.last)}">${esc(d.name)} <b>${d.videos + d.photos}</b></button>`).join('')}</div>
           <span class="dim" style="font-size:12px">Read from each file's own details: the camera model a photo records, a phone's name in its videos, a drone's flight log, a Sony camera's sidecar file. Files that say nothing show as Unknown camera.</span></div>` : ''}
       </div>
       <div id="fdBusy" class="loading" ${f.busy ? '' : 'hidden'}><div class="meter busy"><i style="width:35%"></i></div><span class="dim">Searching your library…</span></div>
       <div id="fdResults" class="stack ${f.busy ? 'stale' : ''}"></div>`;
     $('#fdForm').onsubmit = (ev) => { ev.preventDefault(); f.q = $('#fdQ').value; f.kind = $('#fdKind').value; f.title = null; run(); };
     $('#fdKind').onchange = () => { f.kind = $('#fdKind').value; f.q = $('#fdQ').value; run(); };
-    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', kind: '', res: null, title: null }); draw(); };
+    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', kind: '', res: null, title: null }); draw(); };
     const span = (a, b) => { f.q = $('#fdQ').value; f.title = null; if (f.start === a && f.end === b) { f.start = f.end = ''; } else { f.start = a; f.end = b; } run(); };
     $$('[data-month]', v).forEach((b) => (b.onclick = () => span(b.dataset.month + '-01', nextMonth(b.dataset.month))));
     $$('[data-year]', v).forEach((b) => (b.onclick = () => span(b.dataset.year + '-01-01', (+b.dataset.year + 1) + '-01-01')));
+    $$('[data-sort]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.sort = f.sort === b.dataset.sort ? '' : b.dataset.sort; run(); }));
     $$('[data-device]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.device = f.device === b.dataset.device ? '' : b.dataset.device; run(); }));
     drawResults();
   }

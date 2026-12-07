@@ -194,8 +194,37 @@ async function startImport(path) {
   try { await api('/import', { method: 'POST', body: { path } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
+const DEVICE_KINDS = [['camera', 'Cameras', 'Sony, Canon, Fujifilm and other cameras'], ['phone', 'Phones and tablets', 'iPhone, Pixel, Galaxy and other phones'], ['drone', 'Drones', 'Mavic, Mini, Air and other drones'], ['action', 'Action cameras', 'GoPro, Osmo Action, Insta360'], ['unknown', 'Unknown devices', 'files that do not say what made them']];
+// Before indexing: which sorts of device to take in. Resolves to a list, null for everything, or false if cancelled.
+function askDeviceKinds(path) {
+  return new Promise((resolve) => {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('iss.indexKinds') || 'null'); } catch { /* start with everything */ }
+    const on = new Set(Array.isArray(saved) && saved.length ? saved : DEVICE_KINDS.map((k) => k[0]));
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="What to index" style="max-width:520px">
+      <div class="head"><div class="t"><h2>What to index</h2><span class="dim mono" style="font-size:12px;overflow-wrap:anywhere">${esc(path)}</span></div></div>
+      <div class="stack" style="gap:8px">${DEVICE_KINDS.map(([k, l, h]) => `<label class="kind-row"><input type="checkbox" data-kind="${k}" ${on.has(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div>
+      <span class="dim" style="font-size:12px">Each file says which device made it. Files from the sorts you leave out are skipped for now; index the same drive again to take them in later. Nothing on the drive is changed.</span>
+      <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Start indexing</button></span></div></div>`;
+    document.body.append(bg);
+    const picked = () => $$('[data-kind]:checked', bg).map((x) => x.dataset.kind);
+    const check = () => { const n = picked().length; $('[data-ok]', bg).disabled = !n; $('[data-none]', bg).textContent = n ? '' : 'Choose at least one'; };
+    const close = (v) => { bg.remove(); removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') close(false); };
+    addEventListener('keydown', onKey);
+    $$('[data-kind]', bg).forEach((x) => (x.onchange = check));
+    $('[data-cancel]', bg).onclick = () => close(false);
+    bg.onclick = (e) => { if (e.target === bg) close(false); };
+    $('[data-ok]', bg).onclick = () => { const p = picked(); localStorage.setItem('iss.indexKinds', JSON.stringify(p)); close(p.length === DEVICE_KINDS.length ? null : p); };
+    check(); $('[data-ok]', bg).focus();
+  });
+}
 async function startIndex(path) {
-  try { await api('/index', { method: 'POST', body: { path } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  const kinds = await askDeviceKinds(path);
+  if (kinds === false) return;
+  try { await api('/index', { method: 'POST', body: kinds ? { path, kinds } : { path } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startStory(shootId, prompt = '', use = '') {

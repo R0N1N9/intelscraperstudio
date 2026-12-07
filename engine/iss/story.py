@@ -944,10 +944,11 @@ def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:
 
 # ---------------------------------------------------------------- plug in and go
 
-def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool = True) -> dict:
+def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool = True,
+                   kinds: list[str] | None = None) -> dict:
     """Index a drive in place, score what's new, and cut a story for every shoot that changed."""
     root = Path(source)
-    res = ingest.index_source(root, progress)
+    res = ingest.index_source(root, progress, kinds)
     with db.session() as con:  # includes clips left unscored by an interrupted earlier run
         pending = [r[0] for r in con.execute(
             "SELECT id FROM clips WHERE linked=1 AND source_root=? AND status IN ('imported','analyzing')",

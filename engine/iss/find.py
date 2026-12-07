@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db, ingest, vision
+from . import db, ingest, media, vision
 
 MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
 MONTHS.update({m.lower(): i for i, m in enumerate(calendar.month_abbr) if m})
@@ -190,7 +190,8 @@ def devices() -> list[dict]:
     with db.session() as con:
         for r in con.execute("SELECT camera, kind, recorded_at FROM clips"):
             name = r["camera"] or "Unknown camera"
-            d = out.setdefault(name, {"name": name, "videos": 0, "photos": 0, "first": r["recorded_at"], "last": r["recorded_at"]})
+            d = out.setdefault(name, {"name": name, "sort": media.device_kind(name), "videos": 0, "photos": 0,
+                                      "first": r["recorded_at"], "last": r["recorded_at"]})
             d["videos" if r["kind"] == "video" else "photos"] += 1
             if r["recorded_at"]:
                 d["first"] = min(d["first"] or r["recorded_at"], r["recorded_at"])
@@ -221,7 +222,7 @@ FLOOR, NEAR = 0.243, 0.05  # measured on real photos with CLIP ViT-B/32: unrelat
 
 
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
-           kind: str | None = None, limit: int = 1500, today: date | None = None) -> dict:
+           kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day."""
     text = (text or "").strip()
     notes: list[str] = []
@@ -250,6 +251,8 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         pool = [c for c in pool if a <= _local_day(c["recorded_at"]) < b]
     if cams:
         pool = [c for c in pool if (c["camera"] or "Unknown camera") in cams]
+    if sort in media.DEVICE_KINDS:  # every phone, every drone...
+        pool = [c for c in pool if media.device_kind(c["camera"]) == sort]
     if kind:
         pool = [c for c in pool if c["kind"] == kind]
 

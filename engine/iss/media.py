@@ -368,6 +368,28 @@ def is_drone(camera: str | None) -> bool:
     return bool(_DRONE_WORDS.search(camera or ""))
 
 
+DEVICE_KINDS = {"camera": "Cameras", "phone": "Phones and tablets", "drone": "Drones", "action": "Action cameras",
+                "unknown": "Unknown devices"}
+_PHONE_WORDS = re.compile(r"\b(iphone|ipad|ipod|pixel|galaxy|oneplus|xiaomi|redmi|poco|huawei|honor|oppo|vivo|realme|"
+                          r"motorola|moto|nokia|nothing phone|xperia|fairphone|phone|sm-[a-z]\d{3}\w*|gt-[a-z]\d{4}\w*)\b", re.I)
+_ACTION_WORDS = re.compile(r"\b(gopro|hero\s?\d+|osmo action|action \d|osmo pocket|pocket \d|insta360|akaso|action cam(era)?)\b", re.I)
+_PHONE_MAKERS = ("apple", "google", "samsung", "oneplus", "xiaomi", "huawei", "oppo", "motorola")
+
+
+def device_kind(camera: str | None) -> str:
+    """What sort of device a camera name is: camera, phone, drone, action or unknown."""
+    name = (camera or "").strip()
+    if not name or name.lower().startswith("unknown"):
+        return "unknown"
+    if is_drone(name):
+        return "drone"
+    if _ACTION_WORDS.search(name) or name == DJI_OTHER:  # a DJI device that is not a drone: an Osmo of some kind
+        return "action"
+    if _PHONE_WORDS.search(name) or name.lower() in _PHONE_MAKERS:
+        return "phone"
+    return "camera"
+
+
 def dji_model(text: str) -> str | None:
     """The DJI product named in a file's own details, or None when they do not say."""
     up = (text or "").upper()

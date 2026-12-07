@@ -24,8 +24,8 @@ from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jo
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
-def start_drive_job(root: Path, stories: bool = True) -> dict:
-    return jobs.submit("index", f"Indexing {root.name or root}", lambda p: story.drive_pipeline(root, p, stories))
+def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = None) -> dict:
+    return jobs.submit("index", f"Indexing {root.name or root}", lambda p: story.drive_pipeline(root, p, stories, kinds))
 
 
 def drive_tick(seen: set[str]) -> list[dict]:
@@ -335,6 +335,7 @@ def start_import(body: PathIn):
 class IndexIn(BaseModel):
     path: str
     stories: bool = True
+    kinds: list[str] | None = None  # camera | phone | drone | action | unknown; left out = everything
 
 
 @app.post("/api/index")
@@ -343,7 +344,9 @@ def start_index(body: IndexIn):
     src = Path(body.path)
     if not src.is_dir():
         raise HTTPException(400, f"Folder not found: {body.path}")
-    return start_drive_job(src, body.stories)
+    if body.kinds is not None and (not body.kinds or any(k not in media.DEVICE_KINDS for k in body.kinds)):
+        raise HTTPException(400, f"kinds must be one or more of {sorted(media.DEVICE_KINDS)}")
+    return start_drive_job(src, body.stories, body.kinds)
 
 
 @app.post("/api/music/import")
@@ -419,17 +422,18 @@ def clear_jobs():
 # ---------------------------------------------------------------- find: by date, subject and device
 
 @app.get("/api/find")
-def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
+def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
                kind: str | None = None, limit: int = 1500):
     try:
-        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)))
+        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort)
     except ValueError as e:
         raise HTTPException(400, f"Could not read that date: {e}")
 
 
 @app.get("/api/find/overview")
 def find_overview():
-    return {"months": find.timeline(), "devices": find.devices(), "content_search": vision.status()}
+    return {"months": find.timeline(), "devices": find.devices(), "device_kinds": media.DEVICE_KINDS,
+            "content_search": vision.status()}
 
 
 @app.post("/api/find/index")
