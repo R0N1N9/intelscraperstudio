@@ -1,7 +1,7 @@
 // The video editor, post approval, schedule and blog screens. Nothing here uploads anything:
 // posting is done by you, on the platform's own page, with the caption already copied.
 export function install(ctx) {
-  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS } = ctx;
+  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS } = ctx;
 
   const LOOK_NAMES = { '': 'Natural', warm: 'Warm', cool: 'Cool', vivid: 'Vivid', bw: 'Black & white' };
   const ASPECT_NAMES = { '16:9': 'Widescreen 16:9', '9:16': 'Vertical 9:16', '1:1': 'Square 1:1' };
@@ -56,7 +56,10 @@ export function install(ctx) {
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', sync: plan.sync || 'off',
       camera_sound: plan.render?.camera_sound !== false, sel: 0,
+      music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
+      sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
     };
+    state.ed.lib = (await api('/sfx').catch(() => ({ sounds: [] }))).sounds;
     drawEditor();
   };
 
@@ -95,7 +98,23 @@ export function install(ctx) {
           <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select></div>
           <div class="field"><label for="edSync">Cuts and the beat</label><select class="input" id="edSync" ${e.track_id ? '' : 'disabled'}>${Object.entries(SYNC_NAMES).map(([k, n]) => `<option value="${k}" ${e.sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <span class="dim" style="font-size:11.5px">Anything but “Ignore the beat” moves your cut points onto the song’s beats, so lengths may shift a little.</span></div>
+          <div class="field"><label for="edSongs">Songs</label><select class="input" id="edSongs" ${e.track_id ? '' : 'disabled'}>${SONGS.map(([k, n]) => `<option value="${k}" ${e.songs === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+            <span class="dim" style="font-size:11.5px">With more than one, the song above plays first and the app picks what follows.</span></div>
+          <div class="field"><label for="edIn2">The music comes in</label><select class="input" id="edIn2" ${e.track_id ? '' : 'disabled'}>${MUSIC_IN.map(([k, n]) => `<option value="${k}" ${e.music_in === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="edOut2">The music goes out</label><select class="input" id="edOut2" ${e.track_id ? '' : 'disabled'}>${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${e.music_out === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="row-sw"><span>Keep the camera sound</span><button class="switch" role="switch" id="edCam" aria-checked="${e.camera_sound}" aria-label="Keep the camera sound"></button></div>
+          <div class="sep"></div>
+          <div class="stack" style="gap:8px"><b style="font-weight:500">Sound effects</b>
+            ${e.sfx.map((x, i) => { const s = e.lib.find((l) => l.key === x.key); return `<div class="ed-fx" data-fx="${i}">
+              <select class="input" data-k="key" aria-label="Sound">${e.lib.map((l) => `<option value="${esc(l.key)}" ${l.key === x.key ? 'selected' : ''}>${esc(l.name)}${l.own ? ' (yours)' : ''}</option>`).join('')}</select>
+              <label class="ed-num">At<input class="input mono" type="number" step="0.1" min="0" max="${total.toFixed(1)}" data-k="at" value="${x.at}"></label>
+              ${s?.kind === 'ambience' ? `<label class="ed-num">For<input class="input mono" type="number" step="0.5" min="1" data-k="length" value="${x.length ?? Math.max(1, +(total - x.at).toFixed(1))}"></label>` : '<span></span>'}
+              <label class="ed-num">Vol<input class="input mono" type="number" step="0.05" min="0.05" max="1.5" data-k="volume" value="${x.volume ?? s?.volume ?? 0.4}"></label>
+              <button class="btn ghost sm" data-hear title="Listen">▶</button><button class="btn ghost sm" data-fxrm title="Remove">✕</button></div>`; }).join('') || '<span class="dim" style="font-size:12px">None yet.</span>'}
+            <div class="row-in"><select class="input" id="edFxAdd" aria-label="Sound to add">${e.lib.map((l) => `<option value="${esc(l.key)}">${esc(l.name)}${l.kind === 'ambience' ? ' · atmosphere' : ''}${l.own ? ' (yours)' : ''}</option>`).join('')}</select><button class="btn" id="edFxBtn" title="Placed at the start of the clip you selected">Add at clip ${e.segs.length ? e.sel + 1 : ''}</button></div>
+            <label class="fd-check"><input type="checkbox" id="edFxAuto" ${e.sfx_auto ? 'checked' : ''}> Also add automatic ones where they fit</label>
+            <span class="dim" style="font-size:11.5px">“At” and “For” are seconds into the video. Clip ${e.sel + 1} starts at ${e.segs.slice(0, e.sel).reduce((a, s) => a + s.length, 0).toFixed(1)} s.</span>
+          </div>
           <div class="sep"></div>
           <span class="dim" style="font-size:12px">Total ${fmtDur(total)}. Click a row to preview it. In the player, pause where you want a clip to start or end and use the buttons under it.</span>
         </div>
@@ -129,11 +148,28 @@ export function install(ctx) {
     $('#edLook').onchange = (ev) => (e.look = ev.target.value);
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; drawEditor(); };
     $('#edSync').onchange = (ev) => (e.sync = ev.target.value);
+    $('#edSongs').onchange = (ev) => (e.songs = ev.target.value);
+    $('#edIn2').onchange = (ev) => (e.music_in = ev.target.value);
+    $('#edOut2').onchange = (ev) => (e.music_out = ev.target.value);
+    $('#edFxAuto').onchange = (ev) => (e.sfx_auto = ev.target.checked);
+    $('#edFxBtn').onclick = () => {
+      const l = e.lib.find((x) => x.key === $('#edFxAdd').value);
+      if (!l) return;
+      const at = +e.segs.slice(0, e.sel).reduce((a, s) => a + s.length, 0).toFixed(1);
+      e.sfx.push({ key: l.key, at: l.kind === 'oneshot' && l.key !== 'impact' && l.key !== 'shutter' && l.key !== 'chime' ? Math.max(0, +(at - 0.4).toFixed(1)) : at, volume: l.volume, ...(l.kind === 'ambience' ? { length: +(e.segs[e.sel]?.length || 4).toFixed(1) } : {}) });
+      drawEditor();
+    };
+    $$('.ed-fx', v).forEach((row) => {
+      const x = e.sfx[+row.dataset.fx];
+      $$('[data-k]', row).forEach((inp) => (inp.onchange = () => { x[inp.dataset.k] = inp.dataset.k === 'key' ? inp.value : Math.max(0, +inp.value || 0); if (inp.dataset.k === 'key') { delete x.length; x.volume = e.lib.find((l) => l.key === x.key)?.volume; } drawEditor(); }));
+      $('[data-fxrm]', row).onclick = () => { e.sfx.splice(+row.dataset.fx, 1); drawEditor(); };
+      $('[data-hear]', row).onclick = () => { const a = new Audio(`/api/sfx/audio?key=${encodeURIComponent(x.key)}`); a.volume = Math.min(1, x.volume || 0.5); a.play().catch(() => {}); };
+    });
     $('#edCam').onclick = (ev) => { e.camera_sound = !e.camera_sound; ev.target.setAttribute('aria-checked', e.camera_sound); };
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
-        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length }) => ({ clip_id, start, length })), track_id: e.track_id || null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound } });
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length }) => ({ clip_id, start, length })), track_id: e.track_id || null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
         toast('Rendering the new version. It appears on the Stories screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }

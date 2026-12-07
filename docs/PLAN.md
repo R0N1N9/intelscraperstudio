@@ -170,3 +170,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   audio output delay (Bluetooth speakers can add a noticeable one). Snap to beat or half speed helps.
 - **Clean up** handles photos only (not video clips), and each file on its own: the raw and JPEG of one shot are
   judged separately, and sidecar files (.xmp) are not moved with their photo.
+- **Sound effects** are rule-based synthesis and have not been judged by ear in testing (only measured: level,
+  length, no click where a loop repeats). Automatic atmosphere relies on the image model's guess of what a
+  picture shows. Exported editor timelines do not carry sound effects or a second song.
+- **Several songs**: songs are matched to a part by tempo only, and a part is never shorter than 20 seconds.

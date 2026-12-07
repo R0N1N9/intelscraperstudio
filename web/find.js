@@ -54,8 +54,12 @@ export function install(ctx) {
             <optgroup label="Compose a new atmospheric track">${Object.entries(ctx.VIBES).map(([k, n]) => `<option value="gen:${k}" ${f.music === 'gen:' + k ? 'selected' : ''}>New ${n.toLowerCase()} track</option>`).join('')}</optgroup>
             ${state.tracks.some((t) => t.status === 'analyzed') ? `<optgroup label="From your music library">${state.tracks.filter((t) => t.status === 'analyzed').map((t) => `<option value="${t.id}" ${String(f.music) === String(t.id) ? 'selected' : ''}>${esc(t.title)} · ${fmtDur(t.duration)}</option>`).join('')}</optgroup>` : ''}</select></div>
           <div class="field"><label for="fdSync">How cuts follow the music</label><select class="input" id="fdSync"><option value="">As set in Settings</option>${ctx.SYNCS.map(([k, n, about]) => `<option value="${k}" ${f.sync === k ? 'selected' : ''} title="${esc(about)}">${n}${k === 'marks' ? ` (${state.tracks.filter((t) => (t.marks || []).length).length} marked ${state.tracks.filter((t) => (t.marks || []).length).length === 1 ? 'song' : 'songs'})` : ''}</option>`).join('')}</select></div>
+          <div class="field"><label for="fdSongs">Songs</label><select class="input" id="fdSongs"><option value="">As set in Settings</option>${ctx.SONGS.map(([k, n]) => `<option value="${k}" ${f.songs === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="fdIn">The music comes in</label><select class="input" id="fdIn"><option value="">As set in Settings</option>${ctx.MUSIC_IN.map(([k, n]) => `<option value="${k}" ${f.min === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="fdOut">The music goes out</label><select class="input" id="fdOut"><option value="">As set in Settings</option>${ctx.MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${f.mout === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="fdHold">Each photo stays for</label><select class="input" id="fdHold">${[['', 'Automatic'], [1, '1 second'], [1.5, '1½ seconds'], [2.5, '2½ seconds'], [4, '4 seconds'], [6, '6 seconds']].map(([v, l]) => `<option value="${v}" ${String(f.hold || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdShutter" ${f.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in <span class="dim">(for photo reels and galleries)</span></label>
+          <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdSfx" ${f.sfx ?? state.status?.config?.story_sfx ? 'checked' : ''}> Add sound effects where they fit <span class="dim">(atmosphere under silent shots, a whoosh between scenes)</span></label>
           <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -67,7 +71,7 @@ export function install(ctx) {
         <div data-jobs="story" hidden></div>
       </div>
       ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
-    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; };
+    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; };
     $$('[data-pick]', el).forEach((b) => (b.onclick = () => { keep(); const id = +b.dataset.pick; f.picked.has(id) ? f.picked.delete(id) : f.picked.add(id); const y = $('#main').scrollTop; drawResults(); $('#main').scrollTop = y; }));
     const set = (ids) => { keep(); f.picked = new Set(ids); drawResults(); };
     $('#fdAll').onclick = () => set(r.items.filter((i) => i.usable).map((i) => i.id));
@@ -80,7 +84,7 @@ export function install(ctx) {
       try {
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx } });
         toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;

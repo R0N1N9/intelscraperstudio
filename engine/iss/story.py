@@ -115,9 +115,9 @@ def _scene_label(scene: list[dict]) -> str:
 def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None, marked: bool = False) -> dict | None:
     with db.session() as con:
         if track_id:
-            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also, marks FROM tracks WHERE id=?",
+            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE id=?",
                                       (track_id,)).fetchone())
-        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also, marks FROM tracks WHERE status='analyzed'"))
+        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
     from . import music
     ts = [t for t in ts if vibe in music.categories(t)] or ts  # a song counts for every category it is filed under
@@ -185,6 +185,133 @@ def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, 
         return note
     what = SYNC_NOTES[sync] if not every else "a cut every beat" if every == 1 else f"a cut every {every} beats"
     return f"Music: {what} ({landed} of {len(segs) - 1} cuts landed on a beat)"
+
+
+XFADE = 1.5  # one song hands over to the next across this long
+MUSIC_IN = {"quick": 0.3, "soft": 3.0, "slow": 8.0}    # the song comes in over this many seconds
+MUSIC_OUT = {"quick": 1.0, "soft": 2.5, "slow": 6.0}   # and goes out over this many
+PART_MIN = 20.0  # no song plays for less than this
+
+
+def _liveliness(track: dict) -> float:
+    """How lively a song is, to compare one song with another: its tempo. (A song's energy curve only compares
+    the parts of that one song.)"""
+    return float(track.get("bpm") or 100.0)
+
+
+def _song_parts(scene_segs: list[list[dict]], first: dict, vibe: str | None) -> list[tuple[int, dict]]:
+    """Which scene each song starts on. A video gets a second or third song when it is long enough, has more
+    than one scene, and the library has a song that suits the pace of that part."""
+    from . import music
+    starts, t = [], 0.0
+    for g in scene_segs:
+        starts.append(t)
+        t += sum(s["length"] for s in g)
+    total = t
+    n = min(3, len(scene_segs), int(total // 30))
+    cuts = [0]
+    for k in range(1, max(n, 1)):
+        i = min(range(1, len(starts)), key=lambda i: abs(starts[i] - total * k / n))
+        if i not in cuts and starts[i] - starts[cuts[-1]] >= PART_MIN and total - starts[i] >= PART_MIN:
+            cuts.append(i)
+    if len(cuts) < 2:
+        return [(0, first)]
+    with db.session() as con:
+        pool = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks "
+                                   "FROM tracks WHERE status='analyzed' AND id<>?", (first["id"],)))
+    pool = [p for p in pool if (p["duration"] or 0) >= PART_MIN and Path(p["path"]).exists()]
+    wanted = {vibe} if vibe else set(music.categories(first))
+    pool = [p for p in pool if wanted & set(music.categories(p))] or pool  # songs of the same kind first
+
+    def pace(a: int, b: int) -> float:  # cuts per second across scenes a..b
+        segs = [s for g in scene_segs[a:b] for s in g]
+        return len(segs) / max(1e-6, sum(s["length"] for s in segs))
+    bounds = cuts + [len(scene_segs)]
+    base, chosen = pace(bounds[0], bounds[1]), {}
+    later = sorted(zip(bounds[1:], bounds[2:]), key=lambda ab: -pace(*ab))  # the fastest part picks first
+    for a, b in later[:len(pool)]:
+        need = (starts[b] if b < len(starts) else total) - starts[a]
+        fits = [p for p in pool if p["duration"] >= need] or pool
+        want = min(190.0, max(55.0, _liveliness(first) * pace(a, b) / max(base, 1e-6)))  # a faster part wants a livelier song
+        chosen[a] = min(fits, key=lambda p: abs(_liveliness(p) - want))
+        pool.remove(chosen[a])
+    out = [(0, first)]
+    for a in bounds[1:-1]:  # a part left without a song stays with the one before it
+        if a in chosen:
+            out.append((a, chosen[a]))
+    return out
+
+
+def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, hi: float, every: int | None = None,
+              several: bool = False, vibe: str | None = None) -> tuple[list[dict], list[str]]:
+    """Put the music under the cut and move the cuts onto it. Returns the songs in order and lines about them.
+
+    Each song is {"id", "title", "path", "offset" (where in the song it starts), "start" and "end" (when it plays
+    in the video; end None = to the end)}.
+    """
+    segs = [s for g in scene_segs for s in g]
+    brief = lambda t: {"id": t["id"], "title": t["title"], "path": t["path"]}  # noqa: E731
+    parts = _song_parts(scene_segs, first, vibe) if several and sync != "marks" and len(segs) > 1 else [(0, first)]
+    if len(parts) == 1:
+        said = follow_song(segs, first, sync, lo, hi, every)
+        return [{**brief(first), "offset": first.get("offset", 0.0), "start": 0.0, "end": None}], [said] if said else []
+    on_grid = bool(every) or sync in EVERY or sync in SYNC_NOTES
+    first_seg = [sum(len(g) for g in scene_segs[:i]) for i, _ in parts]  # the shot each song starts on
+    planned, t = [], 0.0
+    for i, s in enumerate(segs):
+        if i in first_seg:
+            planned.append(t)
+        t += s["length"]
+    total = t
+    beats: list[float] = []
+    energy = [0.5] * (int(total) + 2)
+    offs = []
+    for k, (_, song) in enumerate(parts):
+        a, b = planned[k], planned[k + 1] if k + 1 < len(planned) else total
+        sb = song.get("beats") or []
+        off = sb[0] if on_grid and sb and sb[0] < 3 else 0.0
+        offs.append(off)
+        beats += [round(x - off + a, 3) for x in sb if a - 1e-6 <= x - off + a < b]
+        se = song.get("energy") or []
+        for sec in range(int(a), min(int(b) + 1, len(energy))):
+            j = int(off + sec - a)
+            if 0 <= j < len(se):
+                energy[sec] = se[j]
+    grid = {"title": first["title"], "beats": sorted(beats), "energy": energy, "marks": None}
+    said = follow_song(segs, grid, sync, lo, hi, every)
+    actual, t = [], 0.0
+    for i, s in enumerate(segs):
+        if i in first_seg:
+            actual.append(t)
+        t += s["length"]
+    tracks = []
+    for k, (_, song) in enumerate(parts):
+        tracks.append({**brief(song), "offset": round(max(0.0, offs[k] + actual[k] - planned[k]), 3),
+                       "start": round(actual[k], 3), "end": round(actual[k + 1], 3) if k + 1 < len(actual) else None})
+    first["offset"] = tracks[0]["offset"]
+    notes = [f"Music: {len(tracks)} songs, changing with the scenes: " + " → ".join(f"“{x['title']}”" for x in tracks)]
+    return tracks, notes + ([said] if said else [])
+
+
+def _effects(scenes: list[dict], clips: dict[int, dict], camera_sound: bool, track: dict | None, auto: bool,
+             manual: list | None, notes: list[str]) -> list[dict]:
+    """The sound effects of a finished plan: the ones you placed, and the automatic ones when asked for."""
+    from . import sfx
+    segs, t = [], 0.0
+    for i, sc in enumerate(scenes):
+        for s in sc["segments"]:
+            segs.append({"clip_id": s["clip_id"], "kind": s["kind"], "aerial": s.get("aerial"), "at": t, "length": s["length"], "scene": i})
+            t += s["length"]
+    out = sfx.clean(manual, t)
+    if auto:
+        found = sfx.suggest(segs, clips, camera_sound, (track or {}).get("sections"), (track or {}).get("offset", 0.0))
+        out += found
+        air = sorted({e["name"] for e in found if "length" in e})
+        hits = sum(1 for e in found if "length" not in e)
+        notes.append("Sound effects: " + (", ".join(air).lower() if air else "no atmosphere that suits these pictures")
+                     + (f", and {hits} transition sound{'s' if hits != 1 else ''}" if hits else "") if found
+                     else "Sound effects: nothing in this cut called for one")
+    return sorted(out, key=lambda e: e["at"])
 
 
 def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None) -> int:
@@ -284,7 +411,9 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
 def plan_story(shoot_id: int | None, target: float | None = None, music: bool | None = None,
                track_id: int | None = None, request: dict | None = None, mode: str | None = None,
                clip_ids: list[int] | None = None, title: str | None = None,
-               photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None) -> dict:
+               photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
+               songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
+               sfx: bool | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     The story is cut from one shoot, or from `clip_ids`: any set of clips and photos from anywhere in the
@@ -307,6 +436,10 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     sync = d.get("sync") or sync or cfg["music_sync"]
     if sync not in SYNCS:
         raise ValueError(f"sync must be one of {', '.join(SYNCS)}")
+    songs = songs or cfg.get("music_songs", "one")
+    music_in, music_out = music_in or cfg.get("music_in", "quick"), music_out or cfg.get("music_out", "soft")
+    if songs not in ("one", "several") or music_in not in MUSIC_IN or music_out not in MUSIC_OUT:
+        raise ValueError("songs must be one or several; music_in and music_out must be quick, soft or slow")
     if mine:
         if "pace" not in d:  # hold shots as long as you usually do
             base = float(min(10.0, max(0.8, mine["shot"]["usual"])))
@@ -418,10 +551,11 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         track = pick_track(total, track_id, d.get("vibe"), marked=sync == "marks")
     if d.get("every"):  # "every 4 beats" only makes sense exactly on the grid
         sync = "tight"
-    if track and len(flat()) > 1:
-        said = follow_song(flat(), track, sync, lo, hi, d.get("every"))
-        if said and (asked_sync or sync == "marks"):
-            notes.append(said)
+    tracks: list[dict] = []
+    if track:
+        tracks, said = lay_music([sc["segments"] for sc in scenes], track, sync, lo, hi, d.get("every"),
+                                 several=songs == "several", vibe=d.get("vibe"))
+        notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x]
 
     t = 0.0
     for sc in scenes:
@@ -435,12 +569,15 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         notes.append("No song was added: the music library is empty")
     elif track and d.get("vibe") and d["vibe"] not in [track.get("vibe"), *(track.get("also") or [])]:
         notes.append(f"No {d['vibe']} song in the music library, so “{track['title']}” was used")
+    effects = _effects(scenes, {c["id"]: c for c in usable}, d.get("camera_sound", True), track,
+                       cfg.get("story_sfx", False) if sfx is None else sfx, None, notes)
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,
-            "track": {"id": track["id"], "title": track["title"], "path": track["path"],
-                      "offset": track.get("offset", 0.0)} if track else None,
+            "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
+            "tracks": tracks, "sfx": effects,
             "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"),
-                       "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter)},
+                       "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter),
+                       "music_in": music_in, "music_out": music_out},
             "mode": "mine" if mine else "recommended", "sync": sync if track else None,
             "prompt": request.get("prompt"), "understood": request.get("understood", []),
             "reader": request.get("reader"), "notes": notes}
@@ -580,18 +717,39 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
                 t += s["length"]
         shutter = bool((plan.get("render") or {}).get("shutter")) and clicks
         mix, labels = [f"[0:a]volume={0.3 if track else 1.0}[cam]"], ["[cam]"]
-        if track:
-            fade = min(2.5, total / 3)
-            cmd += ["-i", track["path"]]
-            mix.append(f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
-                       f"atrim={track.get('offset', 0):.3f}:{track.get('offset', 0) + total:.3f},asetpts=PTS-STARTPTS,"
-                       f"afade=t=in:d=0.3,afade=t=out:st={total - fade:.3f}:d={fade:.3f},volume=0.85[song]")
-            labels.append("[song]")
+        look = plan.get("render") or {}
+        songs = plan.get("tracks") or ([{**track, "start": 0.0, "end": None}] if track else [])
+        songs = [x for x in songs if float(x.get("start") or 0) < total - 0.5]
+        n_in = 1
+        for k, x in enumerate(songs):  # each song plays its part; one hands over to the next
+            a = float(x.get("start") or 0)
+            last = k == len(songs) - 1
+            b = total if last else min(total, float(x["end"]))
+            dur = b - a + (0 if last else XFADE)
+            off = float(x.get("offset") or 0)
+            fin = min(MUSIC_IN.get(look.get("music_in"), 0.3), dur / 3) if k == 0 else min(XFADE, dur / 3)
+            fout = min(MUSIC_OUT.get(look.get("music_out"), 2.5), total / 3, dur / 2) if last else min(XFADE, dur / 3)
+            cmd += ["-i", x["path"]]
+            mix.append(f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                       f"atrim={off:.3f}:{off + dur:.3f},asetpts=PTS-STARTPTS,"
+                       f"afade=t=in:d={fin:.3f},afade=t=out:st={max(0.0, dur - fout):.3f}:d={fout:.3f},"
+                       f"adelay={round(a * 1000)}:all=1,volume=0.85[song{k}]")
+            labels.append(f"[song{k}]")
+            n_in += 1
         if shutter:
             from . import compose_music
             cmd += ["-i", str(compose_music.shutter_track(clicks, total, work / "shutter.wav"))]
-            mix.append(f"[{2 if track else 1}:a]aformat=channel_layouts=stereo,volume=0.9[click]")
+            mix.append(f"[{n_in}:a]aformat=channel_layouts=stereo,volume=0.9[click]")
             labels.append("[click]")
+            n_in += 1
+        if plan.get("sfx"):
+            from . import sfx as sfx_lib
+            bed = sfx_lib.mix(plan["sfx"], total, work / "sfx.wav")
+            if bed:
+                cmd += ["-i", str(bed)]
+                mix.append(f"[{n_in}:a]aformat=channel_layouts=stereo[sfx]")
+                labels.append("[sfx]")
+                n_in += 1
         if len(labels) > 1:
             cmd += ["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0[a]",
                     "-map", "0:v:0", "-map", "[a]"]
@@ -727,11 +885,21 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
             raise ValueError("That song is no longer in the music library")
     sync = edit.get("sync") if edit.get("sync") in SYNCS else "off"
     notes = []
+    old_render = old.get("render") or {}
+    music_in = edit.get("music_in") if edit.get("music_in") in MUSIC_IN else old_render.get("music_in", "quick")
+    music_out = edit.get("music_out") if edit.get("music_out") in MUSIC_OUT else old_render.get("music_out", "soft")
+    tracks: list[dict] = []
     if track:
         lo = min(s["length"] for s in segs)
-        said = follow_song(segs, track, sync, max(0.5, lo * 0.6), max(s["length"] for s in segs))
-        if said:
-            notes.append(said)
+        groups: list[list[dict]] = []
+        for s, label in zip(segs, labels):
+            if not groups or label != was:
+                groups.append([])
+            groups[-1].append(s)
+            was = label
+        tracks, said = lay_music(groups, track, sync, max(0.5, lo * 0.6), max(s["length"] for s in segs),
+                                 several=edit.get("songs") == "several")
+        notes += said
 
     scenes: list[dict] = []
     t = 0.0
@@ -741,14 +909,16 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
             scenes.append({"label": label, "start": round(t, 2), "segments": []})
         scenes[-1]["segments"].append(s)
         t += s["length"]
-    old_render = old.get("render") or {}
     aspect = edit.get("aspect") if edit.get("aspect") in SIZES else old_render.get("aspect", "16:9")
     look = edit.get("look") if edit.get("look") in LOOKS else None
     title = " ".join(str(edit.get("title") or src["title"]).split())[:120] or src["title"]
+    camera_sound = edit.get("camera_sound", True) is not False
+    effects = _effects(scenes, clips, camera_sound, track, bool(edit.get("sfx_auto")), edit.get("sfx"), notes)
     return {"shoot_id": src["shoot_id"], "title": title, "started_at": old.get("started_at"),
             "duration": round(t, 2), "scenes": scenes,
-            "track": {"id": track["id"], "title": track["title"], "path": track["path"],
-                      "offset": track.get("offset", 0.0)} if track else None,
-            "render": {"aspect": aspect, "look": look, "camera_sound": edit.get("camera_sound", True) is not False},
+            "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
+            "tracks": tracks, "sfx": effects,
+            "render": {"aspect": aspect, "look": look, "camera_sound": camera_sound,
+                       "music_in": music_in, "music_out": music_out},
             "mode": old.get("mode", "recommended"), "sync": sync if track else None, "edited_from": story_id,
             "prompt": None, "understood": [], "reader": None, "notes": ["Edited by hand", *notes]}

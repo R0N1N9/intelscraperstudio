@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, cleanup, config, db, find, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, speech, story, style, timeline, vision
+from . import __version__, analyze, cleanup, config, db, find, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -116,6 +116,11 @@ class Settings(BaseModel):
     scene_gap_minutes: float | None = None
     story_mode: str | None = None
     music_sync: str | None = None
+    music_in: str | None = None      # quick | soft | slow
+    music_out: str | None = None
+    music_songs: str | None = None   # one | several
+    story_sfx: bool | None = None    # add atmosphere and transition sounds where they fit
+    sfx_root: str | None = None      # a folder of your own sound effects
 
 
 @app.get("/api/filetypes")
@@ -132,6 +137,12 @@ def put_config(s: Settings):
         known = media.VIDEO_EXT | media.PHOTO_EXT | music.AUDIO_EXT
         if set(s.skip_types) - known:
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
+    if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
+        raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    if s.music_songs not in (None, "one", "several"):
+        raise HTTPException(400, "music_songs must be one or several")
+    if s.sfx_root and not Path(s.sfx_root).is_dir():
+        raise HTTPException(400, "That sound effects folder does not exist")
     if s.story_mode not in (None, "recommended", "mine"):
         raise HTTPException(400, "story_mode must be recommended or mine")
     if s.music_sync is not None and s.music_sync not in story.SYNCS:
@@ -391,6 +402,10 @@ class FindStoryIn(BaseModel):
     shutter: bool = False               # a camera shutter sound where each photo comes in
     generate: str | None = None         # a vibe: compose a new backing track for this video
     sync: str | None = None             # how cuts follow the song; None = as set in Settings
+    songs: str | None = None            # one | several
+    music_in: str | None = None         # quick | soft | slow
+    music_out: str | None = None
+    sfx: bool | None = None             # atmosphere and transition sounds where they fit
 
 
 @app.post("/api/find/story")
@@ -407,7 +422,8 @@ def find_story(body: FindStoryIn):
 
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
-                                photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync)
+                                photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
+                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -581,7 +597,8 @@ def list_stories():
     for s in out:
         s["exists"] = Path(s["path"]).exists()
         plan = s.pop("plan") or {}
-        s["track"] = (plan.get("track") or {}).get("title")
+        s["track"] = " → ".join(x["title"] for x in plan.get("tracks") or []) or (plan.get("track") or {}).get("title")
+        s["sfx"] = len(plan.get("sfx") or [])
         s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes", "mode", "sync")})
         s["aspect"] = (plan.get("render") or {}).get("aspect", "16:9")
         s["scenes"] = [{"label": sc["label"], "start": sc.get("start", 0), "clips": len(sc["segments"]),
@@ -718,6 +735,11 @@ class StoryEditIn(BaseModel):
     look: str | None = None
     sync: str | None = None
     camera_sound: bool = True
+    songs: str | None = None       # one | several
+    music_in: str | None = None
+    music_out: str | None = None
+    sfx: list[dict] | None = None  # effects you placed: {key, at, length, volume}
+    sfx_auto: bool = False         # also add the automatic ones
 
 
 @app.get("/api/stories/{story_id}/plan")
@@ -1279,15 +1301,44 @@ def list_tracks():
         made = db.rows(con.execute("SELECT id, title, duration, track_id, plan FROM stories WHERE track_id IS NOT NULL ORDER BY id"))
     used: dict[int, list[dict]] = {}  # the part of each song that your videos play
     for s in made:
-        start = float(((s["plan"] or {}).get("track") or {}).get("offset") or 0)
-        used.setdefault(s["track_id"], []).append({"story": s["id"], "title": s["title"], "start": round(start, 2),
-                                                   "end": round(start + float(s["duration"] or 0), 2)})
+        plan, total = s["plan"] or {}, float(s["duration"] or 0)
+        for x in plan.get("tracks") or [{**(plan.get("track") or {}), "id": s["track_id"], "start": 0.0, "end": None}]:
+            start, a = float(x.get("offset") or 0), float(x.get("start") or 0)
+            b = total if x.get("end") is None else min(total, float(x["end"]))
+            used.setdefault(x["id"], []).append({"story": s["id"], "title": s["title"], "start": round(start, 2),
+                                                 "end": round(start + max(0.0, b - a), 2)})
     for t in ts:
         t["categories"] = music.categories(t)
         t["tags"] = t["tags"] or {}
         t["marks"] = t["marks"] or []
         t["used"] = used.get(t["id"], [])
     return ts
+
+
+@app.get("/api/sfx")
+def list_sfx():
+    """The sound effects library: the built-in sounds, then your own files."""
+    return {"sounds": sfx.library(), "folder": config.load().get("sfx_root") or ""}
+
+
+@app.get("/api/sfx/audio")
+def sfx_audio(key: str):
+    """A sound to listen to. An atmosphere plays for eight seconds."""
+    try:
+        data = sfx.samples(key, 8.0 if sfx.kind_of(key) == "ambience" else None)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    import io
+    import wave
+
+    import numpy as np
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sfx.SR)
+        w.writeframes((np.clip(data, -1, 1) * 32767).astype("<i2").tobytes())
+    return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "max-age=600"})
 
 
 @app.get("/api/music/{tid}/beats")

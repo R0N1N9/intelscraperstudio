@@ -49,6 +49,14 @@ def _defaults() -> dict:
         # How cuts follow the song: "off", "loose" (nudge to nearby beats), "tight" (every cut on a
         # beat) or "energy" (on the beat, and quicker where the song is louder).
         "music_sync": "loose",
+        # How the music comes in and goes out: "quick", "soft" or "slow".
+        "music_in": "quick",
+        "music_out": "soft",
+        # "one" song per video, or "several": a new song where the scene changes, matched to the pace of the cut.
+        "music_songs": "one",
+        # Add atmosphere and transition sounds where they fit. Your own sound files: a folder of them.
+        "story_sfx": False,
+        "sfx_root": "",
         # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
         "scene_gap_minutes": 20,
         # "recommended" = the tool's own cut. "mine" = follow the style learned from your finished videos.

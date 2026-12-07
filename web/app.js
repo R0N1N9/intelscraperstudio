@@ -894,7 +894,9 @@ render.music = () => {
     </div>
     <div data-jobs="compose music" hidden></div>
     <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there; <kbd>Space</kbd> pauses and plays.</span>
-    <div class="panel"><div class="tracks" id="trackList"></div></div>`;
+    <div class="panel"><div class="tracks" id="trackList"></div></div>
+    <details class="types" id="sfxBox" ${state.sfxOpen ? 'open' : ''}><summary><span>Sound effects library</span><span class="chip" id="sfxSum">…</span></summary><div id="sfxList" class="sfx-list"></div></details>`;
+  drawSfx();
   $('#genGo').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await api('/music/generate', { method: 'POST', body: { vibe: $('#genVibe').value, seconds: +$('#genLen').value } }); toast('Composing. The new track appears in the list when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
   $('#musSort').onchange = () => { state.musSort = $('#musSort').value; drawTracks(); };
@@ -999,10 +1001,39 @@ function drawTracks() {
   }));
 }
 
+// ---- the sound effects library: listen to each sound
+const sfxPlayer = new Audio();
+async function drawSfx() {
+  const box = $('#sfxBox');
+  if (!box) return;
+  box.ontoggle = () => { state.sfxOpen = box.open; };
+  const lib = (state.sfx = await api('/sfx').catch(() => null));
+  if (!lib || !$('#sfxList')) return;
+  const own = lib.sounds.filter((x) => x.own);
+  $('#sfxSum').textContent = `${lib.sounds.length - own.length} built in${own.length ? ` · ${own.length} of yours` : ''}`;
+  const row = (x) => `<div class="sfx-row"><button class="pbtn" data-sfx="${esc(x.key)}" aria-label="Play ${esc(x.name)}">▶</button><span><b style="font-weight:500">${esc(x.name)}</b><br><span class="dim" style="font-size:12px">${esc(x.about)}</span></span></div>`;
+  const part = (title, list) => list.length ? `<span class="eyebrow" style="flex-basis:100%">${title}</span>${list.map(row).join('')}` : '';
+  $('#sfxList').innerHTML = part('Atmosphere · plays under a stretch of the video', lib.sounds.filter((x) => x.kind === 'ambience' && !x.own)) +
+    part('Transitions and accents · one sound at one moment', lib.sounds.filter((x) => x.kind === 'oneshot' && !x.own)) + part('Your own files', own) +
+    `<span class="dim" style="font-size:12px;flex-basis:100%">The built-in sounds are made in the app from noise and simple tones, so they are plain and free to use anywhere. To use your own recordings, choose a folder of sound files in <a href="#settings">Settings</a>${lib.folder ? ` (now: <span class="mono">${esc(lib.folder)}</span>)` : ''}. Add effects to a video in the editor, or let the app place them: tick it when you make a video, or turn it on for every story in Settings.</span>`;
+  $$('#sfxList [data-sfx]').forEach((b) => (b.onclick = () => {
+    const on = b.classList.contains('on');
+    $$('#sfxList [data-sfx]').forEach((o) => { o.classList.remove('on'); o.textContent = '▶'; });
+    sfxPlayer.pause();
+    if (on) return;
+    sfxPlayer.src = `/api/sfx/audio?key=${encodeURIComponent(b.dataset.sfx)}`; sfxPlayer.play().catch(() => {});
+    b.classList.add('on'); b.textContent = '■';
+    sfxPlayer.onended = () => { b.classList.remove('on'); b.textContent = '▶'; };
+  }));
+}
+
 // ---- cut marks: play a song and tap where the cuts should be
 const SYNCS = [['off', 'Off', 'cut where the clips say, ignore the beat'], ['loose', 'Loose', 'nudge cuts onto nearby beats'], ['tight', 'On the beat', 'every cut lands on a beat'],
   ['energy', 'Follow the energy', 'on the beat, quicker where the song is louder'], ['beat', 'Every beat', 'a cut on each beat, very fast'], ['beat2', 'Every 2 beats', 'a cut on every second beat'],
   ['bar', 'Every bar', 'a cut every 4 beats'], ['bar2', 'Every 2 bars', 'a cut every 8 beats, slow and steady'], ['marks', 'On my marks', 'cut where you tapped on the song (Music library → Mark cuts)']];
+const MUSIC_IN = [['quick', 'Straight in'], ['soft', 'Soft to loud, 3 seconds'], ['slow', 'Slow build, 8 seconds']];
+const MUSIC_OUT = [['quick', 'Quick, 1 second'], ['soft', 'Loud to soft, 2½ seconds'], ['slow', 'Long fade, 6 seconds']];
+const SONGS = [['one', 'One song'], ['several', 'More than one, changing with the scenes']];
 let tapBeats = [], tapTimer = null, tapKeyAt = 0;
 const tapOrder = [];  // the marks you tapped, in the order you tapped them
 const tapHistory = [];
@@ -1147,6 +1178,13 @@ render.settings = () => {
       <div class="field"><label for="musicSync">How cuts follow the music</label><select class="input" id="musicSync" style="max-width:520px">
         ${SYNCS.map(([k, n, about]) => `<option value="${k}" ${c.music_sync === k ? 'selected' : ''}>${n}: ${about}</option>`).join('')}</select></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <div class="field"><label for="musicIn">The music comes in</label><select class="input" id="musicIn">${MUSIC_IN.map(([k, n]) => `<option value="${k}" ${(c.music_in || 'quick') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="musicOut">The music goes out</label><select class="input" id="musicOut">${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${(c.music_out || 'soft') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="musicSongs">Songs in one video</label><select class="input" id="musicSongs">${SONGS.map(([k, n]) => `<option value="${k}" ${(c.music_songs || 'one') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      </div>
+      ${sw('swSfx', c.story_sfx, 'Add sound effects to stories', 'Atmosphere under shots that have no sound of their own (sea, rain, forest, city, wind) when the picture shows it, a whoosh on each change of scene, and a riser into the song’s biggest lift. All sounds are made in the app.')}
+      <div class="field"><label for="sfxRoot">Your own sound effects: a folder of sound files (optional)</label><div class="row-in"><input class="input mono" id="sfxRoot" value="${esc(c.sfx_root || '')}" placeholder="None"><button class="btn" data-browse="sfxRoot">Browse…</button></div></div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
         <div class="field"><label for="storySec">Story length (seconds)</label><input class="input" id="storySec" type="number" min="10" max="900" step="5" value="${c.story_seconds ?? 90}" style="max-width:120px"></div>
         <div class="field"><label for="sceneGap">New scene after a break of (minutes)</label><input class="input" id="sceneGap" type="number" min="1" max="240" step="1" value="${c.scene_gap_minutes ?? 20}" style="max-width:120px"></div>
       </div>
@@ -1161,7 +1199,7 @@ render.settings = () => {
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };
@@ -1258,8 +1296,8 @@ function drawTopo() {
 }
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
-installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS });
-const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS });
+installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS });
+const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS });
 
 // ------------------------------------------------------------ boot
 (async function boot() {

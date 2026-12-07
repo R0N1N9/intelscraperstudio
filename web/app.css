@@ -411,3 +411,8 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
 .btn.danger:disabled{opacity:.4}
 .cu-pick span{min-width:0;overflow:hidden}
 .cu-pick b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sfx-list{display:flex;flex-wrap:wrap;gap:10px 18px;padding:4px 0 12px}
+.sfx-row{display:flex;gap:10px;align-items:center;width:240px;font-size:13px}
+.ed-fx{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;padding:8px;border:1px solid var(--line);border-radius:6px}
+.ed-fx select{flex-basis:100%}
+.ed-fx .ed-num{width:58px}
