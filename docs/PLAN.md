@@ -194,3 +194,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   resolution. Log footage gets the same quick normalise as previews, not a LUT.
 - **Usage meters** need `psutil` (in requirements.txt; without it they stay hidden). On Windows a helper program
   that starts and ends between two readings (2 seconds apart) is not counted. Disk read and write speed is not shown.
+- **Video and photos, woven**: photos keep their own order and clips theirs, but a photo is no longer exactly
+  where it fell in time; photos taken away from any filming join the nearest scene that has film. A shoot's photos
+  are thinned so they never outnumber its clips. Stories made from a hand-picked selection are not woven.
+- **Loading bar**: it shows that the app is waiting, not how far along it is; a search does not report progress.

@@ -289,3 +289,58 @@ def test_song_variety_and_change_song(cards, home, tmp_path):
     assert [s["clip_id"] for sc in new["plan"]["scenes"] for s in sc["segments"]] == [s["clip_id"] for sc in first["plan"]["scenes"] for s in sc["segments"]]
     assert wait(c.post(f"/api/stories/{first['id']}/recut", json={"track_id": used}).json())["status"] == "done"
     assert c.post(f"/api/stories/{first['id']}/recut", json={"track_id": 99999}).status_code == 400
+
+
+def test_stories_by_what_they_are_made_of(cards, home, tmp_path):
+    """Film only, photos only, or film with photos woven in; and the list says which is which."""
+    from iss import analyze, config, jobs, photo, story
+    config.save({"stories_root": str(tmp_path / "Stories")})
+    card = tmp_path / "mix"
+    shutil.copytree(cards["sony"], card / "A7C")
+    for i in range(3):
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=1600x1200,hue=h={i * 90}", "-frames:v", "1", "-q:v", "2", str(card / f"IMG_000{i}.JPG")])
+    res = ingest.index_source(card)
+    analyze.analyze_many(res["clip_ids"])
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep'")
+        cs = db.rows(con.execute("SELECT * FROM clips"))
+        sid = cs[0]["shoot_id"]
+        con.execute("UPDATE clips SET shoot_id=?", (sid,))
+    vids = [c for c in cs if c["kind"] == "video"]
+    assert len(vids) >= 2 and sum(c["kind"] == "photo" for c in cs) == 3
+
+    def kinds(plan):
+        return [s["kind"] for sc in plan["scenes"] for s in sc["segments"]]
+
+    assert set(kinds(story.plan_story(sid, use="video", music=False))) == {"video"}
+    assert set(kinds(story.plan_story(sid, use="photos", music=False))) == {"photo"}
+    both = story.plan_story(sid, use="both", music=False)
+    k = kinds(both)
+    assert k[0] == "video" and k[-1] == "video" and "photo" in k, k
+    assert story.made_of(both)["made_of"] == "both" and story.made_of(both)["photos"] == k.count("photo")
+    # woven: with more clips than photos no two photos touch
+    segs = [{"kind": "video", "n": i} for i in range(5)] + [{"kind": "photo", "n": i} for i in range(3)]
+    w = [s["kind"][0] for s in story.weave(segs)]
+    assert w[0] == "v" and w[-1] == "v" and "pp" not in "".join(w) and w.count("p") == 3, w
+    assert [s["n"] for s in story.weave(segs) if s["kind"] == "photo"] == [0, 1, 2]
+    with pytest.raises(ValueError):
+        story.plan_story(sid, use="sideways")
+
+    c = TestClient(server.app)
+
+    def wait(job):
+        for _ in range(900):
+            j = jobs.get(job["id"])
+            if j["status"] in jobs.FINISHED:
+                return j
+            __import__("time").sleep(0.2)
+
+    assert c.post(f"/api/shoots/{sid}/story", json={"use": "sideways"}).status_code == 400
+    for use in ("both", "photos"):
+        j = wait(c.post(f"/api/shoots/{sid}/story", json={"use": use, "music": False}).json())
+        assert j["status"] == "done", j
+    listed = c.get("/api/stories").json()
+    assert [s["made_of"] for s in listed] == ["photos", "both"] and listed[1]["videos"] and listed[1]["photos"]
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='reject' WHERE kind='photo'")
+    assert c.post(f"/api/shoots/{sid}/story", json={"use": "both"}).status_code == 400   # nothing to weave in

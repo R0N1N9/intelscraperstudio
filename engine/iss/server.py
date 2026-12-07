@@ -572,6 +572,7 @@ class StoryIn(BaseModel):
     track_id: int | None = None
     mode: str | None = None    # "recommended" or "mine"; default is the saved setting
     prompt: str | None = None  # a typed request, e.g. "30 second vertical reel, fast cuts, no music"
+    use: str | None = None     # video | photos | both: what the story is made of
 
 
 @app.get("/api/prompt/status")
@@ -594,15 +595,17 @@ def make_story(sid: int, body: StoryIn | None = None):
         r = con.execute("SELECT name FROM shoots WHERE id=?", (sid,)).fetchone()
     if not r:
         raise HTTPException(404, "No such shoot")
+    if body.use is not None and body.use not in story.USES:
+        raise HTTPException(400, f"use must be one of {sorted(story.USES)}")
     if body.prompt and body.prompt.strip():
         def work(progress):  # reading the request may use the local model, so it runs in the job
             progress(0, 0, "Reading your request")
             request = prompt.interpret(body.prompt)
             return story.render_story(
-                story.plan_story(sid, body.seconds, body.music, body.track_id, request, body.mode), progress)
+                story.plan_story(sid, body.seconds, body.music, body.track_id, request, body.mode, use=body.use), progress)
         return jobs.submit("story", f"Story · {r['name']}", work)
     try:
-        plan = story.plan_story(sid, body.seconds, body.music, body.track_id, mode=body.mode)  # fail fast
+        plan = story.plan_story(sid, body.seconds, body.music, body.track_id, mode=body.mode, use=body.use)  # fail fast
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {r['name']}", lambda p: story.render_story(plan, p))
@@ -663,6 +666,8 @@ def list_stories():
                         "cover": sc["segments"][0]["clip_id"] if sc["segments"] else None}
                        for sc in plan.get("scenes", [])]
         s["clips"] = sum(sc["clips"] for sc in s["scenes"])
+        s.update(story.made_of(plan))
+        s["started_at"] = plan.get("started_at")
     return out
 
 

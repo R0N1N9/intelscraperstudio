@@ -20,12 +20,32 @@ const ICON = {
 const state = { status: null, shoots: [], tracks: [], stories: [], jobs: [], sources: [], shootId: null, clips: [], sel: 0, filter: 'all', vibe: 'all', playing: null };
 
 // ------------------------------------------------------------ helpers
-async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
-  return data;
+// A thin bar along the top while the app waits for an answer you asked for (not for its own background checks).
+const loading = { n: 0, t: 0 };
+const QUIET = ['/jobs', '/status', '/usage', '/sources'];
+function waitBar(d) {
+  loading.n = Math.max(0, loading.n + d);
+  const bar = $('#loadbar');
+  if (!bar) return;
+  clearTimeout(loading.t);
+  if (loading.n) loading.t = setTimeout(() => bar.classList.add('on'), 120);   // quick answers never flash it
+  else { bar.classList.remove('on'); $$('.pressed').forEach((x) => x.classList.remove('pressed')); }
 }
+async function api(path, opts = {}) {
+  const shown = !QUIET.some((q) => path.startsWith(q));
+  if (shown) waitBar(1);
+  try {
+    const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+    return data;
+  } finally { if (shown) waitBar(-1); }
+}
+// What you click lights up at once, before its answer arrives.
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('button.chip, .seg button, .nav a');
+  if (b && !b.disabled) { b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 4000); }
+}, true);
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2800); }
 const fmtBytes = (b) => { if (!b) return '0 GB'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(b < 10 && i > 2 ? 1 : 0)} ${u[i]}`; };
 const fmtDur = (s) => { if (s == null) return '–'; s = Math.round(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -178,8 +198,8 @@ async function startIndex(path) {
   try { await api('/index', { method: 'POST', body: { path } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
-async function startStory(shootId, prompt = '') {
-  try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: prompt.trim() ? { prompt } : {} }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
+async function startStory(shootId, prompt = '', use = '') {
+  try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: { ...(prompt.trim() ? { prompt } : {}), ...(use ? { use } : {}) } }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startMusic(path) {
@@ -1024,14 +1044,18 @@ function stylePanel() {
 
 render.stories = () => {
   const v = $('#v-stories');
-  const made = state.stories;
+  const KINDS = { video: 'Video only', photos: 'Photos only', both: 'Video and photos' };
+  const SORTS = { newest: ['Newest first', (a, b) => b.id - a.id], oldest: ['Oldest first', (a, b) => a.id - b.id], shot: ['Date shot, latest first', (a, b) => String(b.started_at || '').localeCompare(String(a.started_at || ''))], long: ['Longest first', (a, b) => (b.duration || 0) - (a.duration || 0)], short: ['Shortest first', (a, b) => (a.duration || 0) - (b.duration || 0)], title: ['Title, A to Z', (a, b) => String(a.title).localeCompare(String(b.title))] };
+  const every = state.stories;
+  if (state.skind && !every.some((s) => s.made_of === state.skind)) state.skind = '';
+  const made = every.filter((s) => !state.skind || s.made_of === state.skind).sort(SORTS[state.ssort || 'newest'][1]);
   const busy = new Set(state.jobs.filter((j) => j.kind === 'story' && (j.status === 'running' || j.status === 'queued')).map((j) => j.title));
   const ps = state.promptStatus;
   const cards = made.map((s) => `
     <div class="panel story">
       <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
       <div class="body">
-        <div class="row-sw"><b>${esc(s.title)}</b><span style="display:flex;gap:8px;align-items:center"><span class="chip ${s.mode === 'mine' ? 'amber' : ''}">${s.mode === 'mine' ? 'My style' : 'Recommended'}</span><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></span></div>
+        <div class="row-sw"><b>${esc(s.title)}</b><span style="display:flex;gap:8px;align-items:center"><span class="chip info" title="${s.made_of === 'both' ? `${plural(s.videos, 'clip')} and ${plural(s.photos, 'photo')}` : ''}">${KINDS[s.made_of] || ''}</span><span class="chip ${s.mode === 'mine' ? 'amber' : ''}">${s.mode === 'mine' ? 'My style' : 'Recommended'}</span><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></span></div>
         <div class="dim" style="font-size:12px">${plural(s.clips, 'clip')} · ${plural(s.scenes.length, 'scene')}${s.track ? ` · ♪ ${esc(s.track)}` : ''}</div>
         ${s.prompt ? `<div class="asked"><span class="dim">You asked:</span> “${esc(s.prompt)}”<div class="scenes" style="margin-top:6px">${(s.understood || []).map((u) => `<span class="chip amber">${esc(u)}</span>`).join('') || '<span class="dim">Nothing in that request was recognised, so the usual cut was made.</span>'}</div></div>` : ''}
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
@@ -1042,13 +1066,15 @@ render.stories = () => {
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
-    const n = made.filter((x) => x.shoot_id === s.id).length;
+    const n = every.filter((x) => x.shoot_id === s.id).length;
     const usable = s.keep + s.review + s.photos;
+    const mixable = s.clips > 0 && s.photos > 0;
     const working = busy.has(`Story · ${s.name}`);
     return `<div class="card-detect">
       <div class="ico">${ICON.film}</div>
       <div class="txt"><b>${esc(s.name)}</b><small>${fmtDate(s.started_at)} · ${plural(s.keep, 'keeper')}${s.review ? ` · ${plural(s.review, 'close call')}` : ''}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}${s.pending ? ` · ${s.pending} still analyzing` : ''}${n ? ` · ${plural(n, 'story', 'stories')} made` : ''}</small></div>
       <a class="btn ghost sm" href="#review/${s.id}">Review clips</a>
+      ${mixable ? `<select class="input sm" data-use="${s.id}" aria-label="What the story is made of" style="width:auto" title="This shoot has film and photos. Video and photos sets the photos between the clips: film, a photo of the place, back to film."><option value="">Film and photos as they come</option><option value="both">Video and photos, woven</option><option value="video">Video only</option><option value="photos">Photos only</option></select>` : ''}
       <button class="btn" data-story="${s.id}" ${usable && !s.pending && !working ? '' : 'disabled'}>${working ? 'Cutting…' : n ? 'Build again' : 'Build story'}</button>
     </div>`;
   }).join('');
@@ -1056,7 +1082,7 @@ render.stories = () => {
     <span>${ps.model ? `Requests are read by <b>${esc(ps.model)}</b>, running on this PC.` : 'Requests are read by built-in rules. For free-form wording, install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and one model; it is free and runs on this PC.'}</span>
     <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
-    <div class="head"><div class="t"><span class="eyebrow">${plural(made.length, 'story', 'stories')}</span><h1>Stories</h1></div>
+    <div class="head"><div class="t"><span class="eyebrow">${state.skind ? `${made.length} of ` : ''}${plural(every.length, 'story', 'stories')}</span><h1>Stories</h1></div>
       <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end"><button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
@@ -1067,6 +1093,8 @@ render.stories = () => {
     </div>` : ''}
     ${stylePanel()}
     <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every story comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
+    ${every.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><div class="seg" id="sKinds"><button data-k="" class="${state.skind ? '' : 'on'}">All <span class="mono dim">${every.length}</span></button>${Object.entries(KINDS).map(([k, l]) => `<button data-k="${k}" class="${state.skind === k ? 'on' : ''}" ${every.some((s) => s.made_of === k) ? '' : 'disabled'}>${l} <span class="mono dim">${every.filter((s) => s.made_of === k).length}</span></button>`).join('')}</div>
+      <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-left:auto">Order<select class="input sm" id="sSort" style="width:auto">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${(state.ssort || 'newest') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>` : ''}
     ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
     ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build the standard cut</h2></div>${rows}</div>` : ''}`;
 
@@ -1088,7 +1116,9 @@ render.stories = () => {
   $$('#modeSeg button', v).forEach((b) => (b.onclick = async () => { await api('/config', { method: 'PUT', body: { story_mode: b.dataset.m } }); state.style.mode = b.dataset.m; render.stories(); toast(b.dataset.m === 'mine' ? 'New stories will follow your style' : 'New stories will use the recommended cut'); }));
   if ($('#learnStyle', v)) $('#learnStyle', v).onclick = async () => { const p = await pickFolder('Learn from my finished videos', 'Choose the folder with videos you have already edited. They are only read.'); if (!p) return; try { await api('/style/learn', { method: 'POST', body: { path: p } }); toast('Studying your videos: cuts, pacing, music and colour'); pollJobs(true); } catch (e) { toast(e.message); } };
   $$('[data-unlearn]', v).forEach((b) => (b.onclick = async () => { await api(`/style/videos/${b.dataset.unlearn}`, { method: 'DELETE' }); state.style = await api('/style'); render.stories(); }));
-  $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story); }));
+  $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story, '', $(`[data-use="${b.dataset.story}"]`, v)?.value || ''); }));
+  $$('#sKinds button', v).forEach((b) => (b.onclick = () => { state.skind = b.dataset.k; render.stories(); }));
+  if ($('#sSort', v)) $('#sSort', v).onchange = (e) => { state.ssort = e.target.value; render.stories(); };
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
   $$('[data-resolve]', v).forEach((b) => (b.onclick = async () => { try { const r = await api(`/stories/${b.dataset.resolve}/timeline`, { method: 'POST' }); toast(r.missing.length ? `Timeline saved, but ${plural(r.missing.length, 'source file')} can’t be found right now. Plug the drive in before opening it in Resolve.` : 'Timeline saved beside the video. In Resolve: File → Import → Timeline, and choose the .xml file.'); } catch (e) { toast(e.message); } }));

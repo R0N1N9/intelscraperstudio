@@ -6,15 +6,20 @@ export function install(ctx) {
   const nextMonth = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`; };
   const dayName = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
+  let asked = 0;
   async function run() {
     f.busy = true;
+    const mine = ++asked;
+    draw();   // show the choice and "Searching" at once; the results follow
     const p = new URLSearchParams();
     if (f.q.trim()) p.set('q', f.q.trim());
     for (const k of ['start', 'end', 'device', 'kind']) if (f[k]) p.set(k, f[k]);
     try {
-      f.res = await api('/find?' + p);
+      const res = await api('/find?' + p);
+      if (mine !== asked) return;   // a newer choice was made while this one was on its way
+      f.res = res;
       f.picked = new Set(f.res.items.filter((i) => i.usable).map((i) => i.id));  // what a video can use, to start with
-    } catch (e) { toast(e.message); }
+    } catch (e) { if (mine !== asked) return; toast(e.message); }
     f.busy = false;
     draw();
   }
@@ -108,7 +113,8 @@ export function install(ctx) {
         ${o.devices.length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By device</span><div class="vibe-filter">${o.devices.map((d) => `<button class="chip ${f.device === d.name ? 'on' : ''}" data-device="${esc(d.name)}" title="${plural(d.videos, 'video')}, ${plural(d.photos, 'photo')} · ${fmtDate(d.first)} to ${fmtDate(d.last)}">${esc(d.name)} <b>${d.videos + d.photos}</b></button>`).join('')}</div>
           <span class="dim" style="font-size:12px">Read from each file's own details: the camera model a photo records, a phone's name in its videos, a drone's flight log, a Sony camera's sidecar file. Files that say nothing show as Unknown camera.</span></div>` : ''}
       </div>
-      <div id="fdResults" class="stack">${f.busy ? '<p class="dim">Searching…</p>' : ''}</div>`;
+      <div id="fdBusy" class="loading" ${f.busy ? '' : 'hidden'}><div class="meter busy"><i style="width:35%"></i></div><span class="dim">Searching your library…</span></div>
+      <div id="fdResults" class="stack ${f.busy ? 'stale' : ''}"></div>`;
     $('#fdForm').onsubmit = (ev) => { ev.preventDefault(); f.q = $('#fdQ').value; f.kind = $('#fdKind').value; f.title = null; run(); };
     $('#fdKind').onchange = () => { f.kind = $('#fdKind').value; f.q = $('#fdQ').value; run(); };
     if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', kind: '', res: null, title: null }); draw(); };

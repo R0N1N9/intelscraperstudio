@@ -465,13 +465,45 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
     return out
 
 
+USES = {"video": "Video only", "photos": "Photos only", "both": "Video and photos"}
+
+
+def made_of(plan: dict | None) -> dict:
+    """What a story was cut from: film, photos, or both."""
+    kinds = [s.get("kind") for sc in (plan or {}).get("scenes", []) for s in sc.get("segments", [])]
+    v, p = kinds.count("video"), kinds.count("photo")
+    return {"made_of": "both" if v and p else "photos" if p else "video", "videos": v, "photos": p}
+
+
+def weave(segs: list[dict]) -> list[dict]:
+    """Film with photos set into it: the photos are spread between the clips, never two in a row while there is
+    film to put between them, and the scene opens and closes on film. Clips and photos each keep their own order."""
+    vids = [s for s in segs if s["kind"] == "video"]
+    pics = [s for s in segs if s["kind"] == "photo"]
+    if not vids or not pics:
+        return segs
+    gaps = max(1, len(vids) - 1)                 # the places between two clips
+    after: dict[int, list[dict]] = {}
+    for k, p in enumerate(pics):
+        slot = min(gaps - 1, int((k + 0.5) * gaps / len(pics))) if len(vids) > 1 else 0
+        after.setdefault(slot, []).append(p)
+    out = []
+    for i, v in enumerate(vids):
+        out.append(v)
+        out.extend(after.get(i, []))
+    return out
+
+
 def plan_story(shoot_id: int | None, target: float | None = None, music: bool | None = None,
                track_id: int | None = None, request: dict | None = None, mode: str | None = None,
                clip_ids: list[int] | None = None, title: str | None = None,
                photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
-               sfx: bool | None = None) -> dict:
+               sfx: bool | None = None, use: str | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
+
+    `use` chooses what it is made of: "video" (film only), "photos" (photos only) or "both" (film with photos
+    of the place set between the clips). Left out, a shoot's film and photos are used as they come.
 
     The story is cut from one shoot, or from `clip_ids`: any set of clips and photos from anywhere in the
     library (a month, a subject, a camera), named `title`. `photo_seconds` is how long each photo is held, and
@@ -485,6 +517,11 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     request = request or {}
     d = dict(request.get("directives", {}))
     notes = list(request.get("notes", []))
+    if use is not None:
+        if use not in USES:
+            raise ValueError(f"use must be one of {', '.join(USES)}")
+        if use != "both":
+            d["photos"] = "none" if use == "video" else "only"
     mine = style.profile() if (mode or cfg["story_mode"]) == "mine" else None
     if (mode or cfg["story_mode"]) == "mine" and not mine:
         notes.append("No editing style has been learned yet, so the recommended cut was used")
@@ -544,6 +581,12 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             raise ValueError(f"Nothing in {here} matches that request" +
                              (f" ({', '.join(request.get('understood', []))})." if request.get("understood") else "."))
 
+    if use is not None:
+        kinds = {c["kind"] for c in usable}
+        lacking = "film" if use in ("video", "both") and "video" not in kinds else \
+                  "photos" if use in ("photos", "both") and "photo" not in kinds else None
+        if lacking:
+            raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} story.")
     if not clip_ids:  # a hand-picked selection is used as picked
         usable = _thin_photos(usable)
     arranged = d.get("order") in ("best_first", "reverse")
@@ -561,6 +604,18 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             segs.remove(lead)
             segs.insert(0, lead)
         scenes.append({"label": _scene_label(group), "segments": segs})
+    if use == "both" and not arranged:
+        # photos taken on their own, away from any filming, join the nearest scene that has film, so that
+        # every photo sits between clips
+        film = [i for i, sc in enumerate(scenes) if any(x["kind"] == "video" for x in sc["segments"])]
+        for i, sc in enumerate(scenes):
+            if i not in film:
+                near = min(film, key=lambda j: (abs(j - i), j))
+                scenes[near]["segments"] = (scenes[near]["segments"] + sc["segments"]) if near < i else (sc["segments"] + scenes[near]["segments"])
+        scenes = [scenes[i] for i in film]
+        for sc in scenes:
+            sc["segments"] = weave(sc["segments"])
+        notes.append("Video and photos: the photos are set between the clips")
     if d.get("order") == "best_first":
         best = sorted((s for sc in scenes for s in sc["segments"]), key=lambda s: -s["score"])
         scenes = [{"label": "Highlights", "segments": best}]
