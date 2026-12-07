@@ -331,3 +331,93 @@ def test_slow_motion_speed_ups_and_stretches_without_music(tmp_path, cards, home
             break
         time.sleep(0.2)
     assert j["status"] == "done" and abs(j["result"]["duration"] - 8) < 0.3, j
+
+
+def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
+    import time
+
+    import numpy as np
+    import pytest
+    from conftest import ff
+    from fastapi.testclient import TestClient
+
+    from iss import analyze, db, jobs, server, story
+
+    # the curve: the picture sliding left is the camera panning right; an unreadable frame takes its neighbour's move
+    vel = np.array([[0, 0], [-40, 0], [0, 0], [-40, 0], [0, 12]], np.float32)
+    conf = np.array([1, 1, 0, 1, 1], np.float32)
+    assert analyze.move_curve(vel, conf, 8.0, 320)[2][0] > 0.5
+    still = [[0.0, 0.0]] * 8
+
+    def clip(i, moves, dur=8.0, score=60):
+        return {"id": i, "kind": "video", "duration": dur, "score": score, "metrics": {"moves": moves}}
+
+    def seg(i):
+        return {"clip_id": i, "kind": "video", "win": [2.0, 6.0], "length": 3.0, "score": 60}
+    out_right = clip(1, still * 3 + [[0.9, 0.0]] * 4 + still[:1])          # 32 points over 8 s: pans right from 6 to 7 s
+    in_right = clip(2, [[0.8, 0.1]] * 4 + still * 3 + still[:4])            # arrives panning right in the first second
+    in_up = clip(3, [[0.0, -0.8]] * 4 + still * 3 + still[:4])
+    plain = clip(4, still * 4)
+    assert story.move_ends(out_right) == {"out": {"t": 6.375, "dir": "right"}} or story.move_ends(out_right)["out"]["dir"] == "right"
+    assert story.move_ends(in_right)["in"]["dir"] == "right" and story.move_ends(in_up)["in"]["dir"] == "up"
+    assert story.move_ends(plain) == {} and story.move_ends({**plain, "metrics": {}}) == {}
+    clips = {c["id"]: c for c in (out_right, in_right, in_up, plain)}
+    scenes = [{"segments": [seg(1), seg(3), seg(4), seg(2), seg(4)]}]
+    notes = []
+    assert story.match_moves(scenes, clips, 6.0, notes) == 1
+    a, b = scenes[0]["segments"][0], scenes[0]["segments"][1]
+    assert (a["clip_id"], b["clip_id"]) == (1, 2)                           # the partner moved up beside it
+    assert a["hold"] == "end" and a["win"][1] == story.move_ends(out_right)["out"]["t"] and abs(a["win"][1] - a["win"][0] - a["length"]) < 0.01
+    assert b["hold"] == "start" and b["join"] == "right" and b["win"][0] == story.move_ends(in_right)["in"]["t"]
+    assert "matching camera move" in notes[0]
+    assert story.match_moves([{"segments": [seg(1), seg(3), seg(4)]}], clips) == 0   # no pan the same way: left alone
+
+    # a real library: two clips, the first panning right at its end, the second at its start
+    d = tmp_path / "CARD" / "DCIM"
+    d.mkdir(parents=True)
+    pan = "crop=640:360:x='{}':y=60"
+    ff(["-f", "lavfi", "-i", "testsrc2=s=2400x480:r=30:d=6", "-vf", pan.format("if(lt(t,4.5),200,200+(t-4.5)*900)"), "-pix_fmt", "yuv420p", str(d / "A001.mp4")])
+    ff(["-f", "lavfi", "-i", "mandelbrot=s=2400x480:r=30", "-t", "6", "-vf", pan.format("if(lt(t,1.5),t*900,1350)"), "-pix_fmt", "yuv420p", str(d / "A002.mp4")])
+    ff(["-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=6", "-pix_fmt", "yuv420p", str(d / "A003.mp4")])
+    assert story.drive_pipeline(d.parent, stories=False)["indexed"] == 3
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep', score=CASE src_name WHEN 'A003.mp4' THEN 99 ELSE 60 END")   # A003 closes the story
+        rows = {c["src_name"]: c for c in db.rows(con.execute("SELECT * FROM clips"))}
+    assert story.move_ends(rows["A001.mp4"]).get("out", {}).get("dir") == "right", rows["A001.mp4"]["metrics"]["moves"]
+    assert story.move_ends(rows["A002.mp4"]).get("in", {}).get("dir") == "right", rows["A002.mp4"]["metrics"]["moves"]
+    plan = story.plan_story(rows["A001.mp4"]["shoot_id"], music=False)
+    segs = [s for sc in plan["scenes"] for s in sc["segments"]]
+    i = next(k for k, s in enumerate(segs) if s["clip_id"] == rows["A001.mp4"]["id"])
+    assert segs[i + 1]["clip_id"] == rows["A002.mp4"]["id"] and segs[i + 1].get("join") == "right"
+    assert abs(segs[i]["start"] + segs[i]["length"] - story.move_ends(rows["A001.mp4"])["out"]["t"]) < 0.01
+    assert segs[i + 1]["start"] == story.move_ends(rows["A002.mp4"])["in"]["t"] and any("matching camera move" in n for n in plan["notes"])
+
+    # clips analyzed before moves were kept are measured on request
+    with db.session() as con:
+        m = {k: v for k, v in rows["A003.mp4"]["metrics"].items() if k != "moves"}
+        con.execute("UPDATE clips SET metrics=? WHERE id=?", (db.dumps(m), rows["A003.mp4"]["id"]))
+    assert analyze.moves_waiting() == 1 and analyze.measure_moves() == {"measured": 1, "not_read": 0} and analyze.moves_waiting() == 0
+
+    # a new length: shorter drops and trims, longer brings in footage from around that time
+    two = story.plan_story(None, music=False, clip_ids=[rows["A001.mp4"]["id"], rows["A003.mp4"]["id"]], title="Two")
+    made = story.render_story(two)
+    with pytest.raises(ValueError, match="already that long"):
+        story.resize(made["id"], made["duration"])
+    longer = story.resize(made["id"], made["duration"] + 3)
+    used = [s["clip_id"] for sc in longer["scenes"] for s in sc["segments"]]
+    assert rows["A002.mp4"]["id"] in used and longer["duration"] > made["duration"] + 2 and longer["notes"][0].startswith("Made longer")
+    assert "1 more shot added from around that time" in longer["notes"]
+    much = story.resize(made["id"], 60)
+    assert much["duration"] <= 18.5 and any("only enough footage" in n for n in much["notes"])
+    shorter = story.resize(made["id"], 5)
+    assert abs(shorter["duration"] - 5) < 0.6 and shorter["notes"][0].startswith("Made shorter") and "Shots trimmed to fit" in shorter["notes"]
+    with TestClient(server.app) as c:
+        assert c.get("/api/moves").json() == {"waiting": 0} and c.post("/api/moves").status_code == 400
+        assert c.post("/api/stories/9999/length", json={"seconds": 30}).status_code == 404
+        j = c.post(f"/api/stories/{made['id']}/length", json={"seconds": 5}).json()
+        for _ in range(240):
+            j = c.get(f"/api/jobs/{j['id']}").json()
+            if j["status"] in jobs.FINISHED:
+                break
+            time.sleep(0.25)
+        assert j["status"] == "done" and abs(j["result"]["duration"] - 5) < 0.6, j

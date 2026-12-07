@@ -142,6 +142,7 @@ class Settings(BaseModel):
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
+    story_moves: bool | None = None     # cut on matching camera moves in an automatic cut
     story_variety: bool | None = None   # keep look-alike shots and two drone shots apart in an automatic cut
     index_story_use: str | None = None  # video | both | asis
     story_mix: dict | None = None       # which devices stories draw film from: {mode, weights}
@@ -1180,6 +1181,34 @@ def make_cut(body: StoryEditIn):
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
+
+
+class LengthIn(BaseModel):
+    seconds: float
+    hours: float = 6
+
+
+@app.post("/api/stories/{story_id}/length")
+def story_length(story_id: int, body: LengthIn):
+    """A new version of a story, longer (more footage from around that time) or shorter (the weakest shots go)."""
+    try:
+        plan = story.resize(story_id, body.seconds, body.hours)
+    except ValueError as e:
+        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
+
+
+@app.get("/api/moves")
+def moves_status():
+    return {"waiting": analyze.moves_waiting()}
+
+
+@app.post("/api/moves")
+def moves_measure():
+    """Measure camera moves in clips analyzed before they were kept, so cuts can be matched on them."""
+    if not analyze.moves_waiting():
+        raise HTTPException(400, "Every analyzed clip already has its camera moves measured")
+    return jobs.submit("analyze", "Measuring camera moves", analyze.measure_moves)
 
 
 class MoreIn(BaseModel):

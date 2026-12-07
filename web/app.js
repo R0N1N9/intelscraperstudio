@@ -1073,6 +1073,41 @@ const PRESETS = [
 const POST_LINKS = { 'YouTube video': ['YouTube upload page ↗', 'https://www.youtube.com/upload'], 'YouTube Short': ['YouTube upload page ↗', 'https://www.youtube.com/upload'], 'Instagram Reel': ['Instagram ↗', 'https://www.instagram.com/'], 'Instagram feed video': ['Instagram ↗', 'https://www.instagram.com/'] };
 let readTimer = 0;
 
+// Make a story longer or shorter: a slider for the length, then a new version is cut.
+function lengthDialog(id, now, title) {
+  const bg = document.createElement('div');
+  const top = Math.max(180, Math.ceil(now * 3 / 30) * 30), fmt = (t) => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}`;
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Change the length" style="max-width:520px">
+    <div class="head"><div class="t"><h2>Change the length</h2><span class="dim" style="font-size:12.5px">${esc(title || '')} · now ${fmt(now)}</span></div></div>
+    <div class="len-big mono" data-say>${fmt(now)}</div>
+    <input type="range" min="10" max="${top}" step="5" value="${Math.round(now / 5) * 5}" data-len aria-label="How long the video should be" style="width:100%;accent-color:var(--accent)">
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${[15, 30, 60, 90, 120, 180, 300].map((t) => `<button class="chip" data-to="${t}">${fmt(t)}</button>`).join('')}</div>
+    <span class="dim" data-what style="font-size:12.5px"></span>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" data-no>Cancel</button><button class="btn primary" data-go disabled>Make this version</button></div></div>`;
+  document.body.append(bg);
+  const r = $('[data-len]', bg), go = $('[data-go]', bg);
+  const show = () => {
+    const v = +r.value;
+    $('[data-say]', bg).textContent = fmt(v);
+    go.disabled = Math.abs(v - now) < 1;
+    go.textContent = v > now ? 'Extend to ' + fmt(v) : v < now ? 'Shorten to ' + fmt(v) : 'Make this version';
+    $('[data-what]', bg).textContent = go.disabled ? 'Drag to the length you want.' : v > now
+      ? 'Longer: the best unused footage shot within 6 hours of this video is added, each shot where it belongs in time. If there is not enough, the shots run longer. A new version is made; this one stays.'
+      : 'Shorter: the weakest shots are left out (never the first or the last), then the rest are trimmed. A new version is made; this one stays.';
+  };
+  r.oninput = show;
+  $$('[data-to]', bg).forEach((b) => (b.onclick = () => { if (+b.dataset.to > +r.max) r.max = b.dataset.to; r.value = b.dataset.to; show(); }));
+  const close = () => bg.remove();
+  $('[data-no]', bg).onclick = close;
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  go.onclick = async () => {
+    go.disabled = true;
+    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
+  };
+  show(); r.focus();
+}
+window.lengthDialog = lengthDialog;
 const resolveSay = (r) => `${r.missing.length ? `Saved, but ${plural(r.missing.length, 'source file')} can’t be found right now: plug the drive in before opening it. ` : ''}In DaVinci Resolve: File → Import → Timeline, and choose the .xml file. It opens with your original clips${r.music ? ' and the music on its own track' : ''}. Premiere Pro opens the same file.`;
 async function exportResolve(id) {
   try { const r = await api(`/stories/${id}/timeline`, { method: 'POST' }); toast(resolveSay(r)); } catch (e) { toast(e.message); }
@@ -1263,7 +1298,7 @@ render.stories = () => {
         ${s.exists ? packPanel(s) : ''}
         <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
-        <div class="st-btns"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
+        <div class="st-btns"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><button class="btn ghost sm" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
         ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
       </div>
     </div>`).join('');
@@ -1329,6 +1364,7 @@ render.stories = () => {
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
   $$('[data-resolve]', v).forEach((b) => (b.onclick = () => exportResolve(b.dataset.resolve)));
+  $$('[data-length]', v).forEach((b) => (b.onclick = () => lengthDialog(+b.dataset.length, +b.dataset.now, state.stories.find((x) => x.id === +b.dataset.length)?.title)));
   if ($('#allResolve')) $('#allResolve').onclick = async (ev) => {
     ev.target.disabled = true;
     try {
@@ -1724,6 +1760,8 @@ render.settings = () => {
       <div class="field"><label for="stMix">Which devices a story takes its film from</label>${mixHtml('stMix', c.story_mix || { mode: 'auto' })}<span class="dim" style="font-size:12px">Used when the app chooses the clips: stories made while indexing, <i>Build story</i> and <i>Describe the edit</i>. A video you make from clips you picked yourself uses what you picked, unless you choose a mix there.</span></div>
       <div class="field"><label for="idxUse">Stories made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Stories screen.</span></div>
       ${sw('swSpeed', c.story_speed, 'Slow motion and speed-ups where a shot suits them', 'In automatic cuts: at most one shot in four is slowed, and only footage filmed at 50 frames a second or more, so it stays smooth. Long steady moves (a drone pass, a walk) play at double speed. A shot whose speed changes plays without its own sound.')}
+      ${sw('swMoves', c.story_moves !== false, 'Cut on matching camera moves', 'When one shot ends on a quick pan or tilt and another starts on one the same way, they are set together and cut in the middle of the move, so the two read as one sweep. Inside a scene a shot may move a few places to sit after its partner.')}
+      <div id="movesWait" class="dim" style="font-size:12.5px" hidden></div>
       ${sw('swVariety', c.story_variety !== false, 'Vary the shots in an automatic cut', 'No two shots that look alike side by side, and no two drone shots in a row: one swaps places with a later shot of the same scene, and the same shot taken twice is used once. Videos made from clips you picked are left as picked.')}
       ${sw('swPhotoStories', c.index_photo_stories, 'Make photo compilations while indexing', 'Off: indexing makes stories from film only, and shoots that hold only photos wait for the “Make photo compilations” button on the Stories screen.')}
       <div class="field"><label for="shakeRule">Judge shake in video clips by</label><select class="input" id="shakeRule" style="max-width:420px"><option value="best" ${(c.shake_rule || 'best') === 'best' ? 'selected' : ''}>The best moment only (run-and-gun: move, settle, stop)</option><option value="whole" ${c.shake_rule === 'whole' ? 'selected' : ''}>The whole clip</option></select><span class="dim" style="font-size:12px">With “best moment”, a clip that shakes on the way in is kept if it settles for a couple of seconds, and that settled part is what stories use. Changing this re-scores every clip in a few seconds; your own Keep and Reject calls stay.</span></div>
@@ -1763,9 +1801,15 @@ render.settings = () => {
   $$('.switch', v).forEach((s) => (s.onclick = () => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true')));
   mixWire('stMix');
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
+  api('/moves').then((m) => {
+    const el = $('#movesWait'); if (!el || !m.waiting) return;
+    el.hidden = false;
+    el.innerHTML = `${plural(m.waiting, 'clip')} ${m.waiting === 1 ? 'was' : 'were'} analyzed before camera moves were kept, so ${m.waiting === 1 ? 'it' : 'they'} cannot be matched yet. <button class="btn sm" id="movesGo">Measure them now</button> <span class="dim">Each file is read once; nothing is changed on your drives.</span>`;
+    $('#movesGo').onclick = async (ev) => { ev.target.disabled = true; try { await api('/moves', { method: 'POST' }); toast('Measuring camera moves. New videos use them as they come in.'); pollJobs(true); } catch (e) { toast(e.message); } };
+  }).catch(() => {});
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', story_variety: $('#swVariety').getAttribute('aria-checked') === 'true', story_speed: $('#swSpeed').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', story_variety: $('#swVariety').getAttribute('aria-checked') === 'true', story_moves: $('#swMoves').getAttribute('aria-checked') === 'true', story_speed: $('#swSpeed').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };

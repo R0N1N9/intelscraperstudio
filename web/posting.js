@@ -440,7 +440,7 @@ export function install(ctx) {
               <span class="dim" style="font-size:12px">Posted ${fmtDate(p.posted_at)}</span>` : ''}
             ${p.scheduled_at && p.status === 'approved' ? `<span class="dim" style="font-size:12px">Scheduled for ${new Date(p.scheduled_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
             <div class="post-acts">
-              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>${p.kind === 'story' && p.exists ? `<a class="btn sm" href="#editor/${p.ref_id}" title="Open this video in the editor: change the clips, their order, the song. Rendering makes a new version.">Edit video</a>` : ''}
+              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>${p.kind === 'story' && p.exists ? `<a class="btn sm" href="#editor/${p.ref_id}" title="Open this video in the editor: change the clips, their order, the song. Rendering makes a new version.">Edit video</a><button class="btn sm" data-len="${p.ref_id}" title="Make the video longer with more footage from around that time, or shorter. The new version appears on the Stories screen.">Extend / shorten</button>` : ''}
               ${p.status === 'draft' ? '<button class="btn sm ghost" data-a="skip">Skip</button><button class="btn sm primary" data-a="approve">Approve</button>' : ''}
               ${p.status === 'approved' ? '<button class="btn sm ghost" data-a="draft">Back to review</button><button class="btn sm" data-a="post" ' + (p.exists ? '' : 'disabled') + '>Post now</button><button class="btn sm primary" data-a="posted">Mark posted</button>' : ''}
               ${p.status === 'posted' ? '<button class="btn sm ghost" data-a="approved">Not posted yet</button>' : ''}
@@ -463,6 +463,7 @@ export function install(ctx) {
       const words = () => { const b = { title: val('title'), caption: val('caption'), hashtags: tagsIn(val('hashtags')), platform: val('platform') }; if (val('link') !== undefined) b.link = val('link'); return b; };
       const save = (extra = {}) => api(`/posts/${id}`, { method: 'PATCH', body: { ...words(), ...extra } });
       $$('[data-f="title"],[data-f="caption"]', el).forEach((i) => (i.oninput = () => ($(`[data-count="${i.dataset.f}"]`, el).textContent = `${i.value.length}/${i.dataset.f === 'title' ? 100 : 2200}`)));
+      $$('[data-len]', el).forEach((b) => (b.onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === +b.dataset.len); if (!s) throw new Error('That video is no longer on the Stories screen'); window.lengthDialog(s.id, s.duration, s.title); } catch (e) { toast(e.message); } }));
       $$('[data-a]', el).forEach((b) => (b.onclick = async () => {
         const a = b.dataset.a;
         try {

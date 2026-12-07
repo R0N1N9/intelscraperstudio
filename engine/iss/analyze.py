@@ -97,6 +97,73 @@ def _moving_avg(x: np.ndarray, k: int) -> np.ndarray:
     return np.stack([np.convolve(xp[:, j], ker, mode="valid")[: len(x)] for j in range(x.shape[1])], 1)
 
 
+MOVE_POINTS = 240  # the camera-move curve keeps at most this many points for a clip
+
+
+def move_curve(vel: np.ndarray, conf: np.ndarray, fps: float, width: int) -> list[list[float]]:
+    """How the camera moves through the clip: [[x, y], ...] in picture-widths a second, evenly spaced in time.
+
+    x is positive when the camera pans right, y when it tilts down. A very fast pan blurs the picture so much that
+    the shift between two frames cannot be read; such a frame takes the move of the readable frame beside it."""
+    v = vel.astype(np.float32).copy()
+    ok = conf > 0.03
+    n = len(v)
+    for i in np.flatnonzero(~ok):
+        near = [j for j in (i - 1, i + 1, i - 2, i + 2) if 0 <= j < n and ok[j]]
+        v[i] = v[near[0]] if near else 0
+    if n >= 3:
+        v = _moving_avg(v, 3)
+    v = -v * fps / max(1, width)          # the picture slides left when the camera pans right
+    if n > MOVE_POINTS:
+        idx = np.linspace(0, n, MOVE_POINTS + 1).astype(int)
+        v = np.stack([v[a:b].mean(axis=0) for a, b in zip(idx[:-1], idx[1:])])
+    return [[round(float(x), 3), round(float(y), 3)] for x, y in v]
+
+
+def _velocity(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    n = len(frames)
+    vel, conf = np.zeros((n, 2), np.float32), np.zeros(n, np.float32)
+    if n > 1:
+        f32 = frames.astype(np.float32)
+        win = cv2.createHanningWindow((frames.shape[2], frames.shape[1]), cv2.CV_32F)
+        for i in range(1, n):
+            (dx, dy), r = cv2.phaseCorrelate(f32[i - 1], f32[i], win)
+            vel[i], conf[i] = (dx, dy), r
+        vel[0], conf[0] = vel[1], conf[1]
+    return vel, conf
+
+
+def measure_moves(progress: Progress = _noop) -> dict:
+    """Measure the camera moves of clips analyzed before this was kept. Reads each file once; changes no file."""
+    with db.session() as con:
+        todo = [c for c in db.rows(con.execute("SELECT id, path, width, height, duration, metrics FROM clips WHERE kind='video' AND status='analyzed'"))
+                if "moves" not in (c["metrics"] or {})]
+    done = missing = 0
+    for i, c in enumerate(todo):
+        progress(i, len(todo), f"Camera moves · {Path(c['path']).name}")
+        if not Path(c["path"]).exists():
+            missing += 1
+            continue
+        try:
+            frames, fps = read_frames(c["path"], c["width"] or 0, c["height"] or 0, c["duration"] or 0.0)
+            vel, conf = _velocity(frames)
+            m = {**(c["metrics"] or {}), "moves": move_curve(vel, conf, fps, frames.shape[2]) if len(frames) > 1 else []}
+        except Exception:  # noqa: BLE001 - one unreadable file does not stop the rest
+            missing += 1
+            continue
+        with db.session() as con:
+            con.execute("UPDATE clips SET metrics=? WHERE id=?", (db.dumps(m), c["id"]))
+        done += 1
+    progress(len(todo), len(todo), f"Camera moves measured in {done} clips")
+    return {"measured": done, "not_read": missing}
+
+
+def moves_waiting() -> int:
+    with db.session() as con:
+        return sum(1 for r in db.rows(con.execute("SELECT metrics FROM clips WHERE kind='video' AND status='analyzed'"))
+                   if "moves" not in (r["metrics"] or {}))
+
+
 def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) -> dict:
     n = len(frames)
     if n == 0:
@@ -120,6 +187,7 @@ def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) 
             conf[i] = r
         vel[0] = vel[1]
         conf[0] = conf[1]
+    moves = move_curve(vel, conf, fps, frames.shape[2]) if n > 1 else []
     reliable = conf > 0.03
     vel[~reliable] = 0
     k = max(3, int(round(fps * 0.75)) | 1)
@@ -185,7 +253,7 @@ def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) 
         "brightness": round(m, 3), "clipped_highlights": round(clip_hi, 4), "crushed_shadows": round(clip_lo, 4),
         "blocked": blocked, "best_start": best_start, "best_end": best_end, "best_frame": mid,
         "sample_fps": round(fps, 2), "frames": n,
-        "quality_curve": [round(float(x), 3) for x in _resample(q, 60)],
+        "quality_curve": [round(float(x), 3) for x in _resample(q, 60)], "moves": moves,
     }
 
 

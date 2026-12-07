@@ -1001,6 +1001,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         vary(scenes, fixed, notes=notes)
     if cfg.get("story_speed", False) if speed is None else speed:
         apply_speed(scenes, {c["id"]: c for c in usable}, hi, notes)
+    if cfg.get("story_moves", True) and not arranged:
+        match_moves(scenes, {c["id"]: c for c in usable}, hi, notes)
     if mine and "look" not in d:  # move each clip's colour toward your finished look
         thumbs = {c["id"]: c["thumb"] if c["kind"] == "video" else c["path"] for c in clips}
         for sc in scenes:
@@ -1056,7 +1058,9 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                 s["length"] = min(s["length"], (b - a) / sp) if sp > 1 else s["length"]
             use_ = s["length"] * (sp if s["kind"] == "video" else 1)   # how much of the clip the shot draws on
             s["length"] = round(s["length"], 3)
-            s["start"] = 0.0 if s["kind"] == "photo" else round(max(a, min(b - use_, (a + b - use_) / 2)), 3)
+            hold = s.pop("hold", None)   # a shot cut on a camera move keeps that end of its window
+            s["start"] = 0.0 if s["kind"] == "photo" else round(
+                a if hold in ("start", "both") else max(a, b - use_) if hold == "end" else max(a, min(b - use_, (a + b - use_) / 2)), 3)
             t += s["length"]
     if d.get("music") is not False and (d.get("vibe") or d.get("music")) and not track:
         notes.append("No song was added: the music library is empty")
@@ -1506,6 +1510,197 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
         "songs": "several" if len(old.get("tracks") or []) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
     plan["notes"] = [f"{len(pool)} more {what} {'clip' if len(pool) == 1 else 'clips'} added from around that time", *plan["notes"][1:]]
     plan["added"] = [c["id"] for c in pool]
+    return plan
+
+
+WHIP = 0.30        # the camera sweeps at least this many picture-widths a second: a quick pan or tilt
+WHIP_EDGE = 0.45   # a pan in counts when it is in this first part of the clip, a pan out when in this last part
+MOVE_WORD = {"right": "to the right", "left": "to the left", "up": "upwards", "down": "downwards"}
+
+
+def move_ends(c: dict) -> dict:
+    """The quick camera moves a clip opens and closes on: {"in": {...}, "out": {...}}, each {"t", "dir"} or missing.
+
+    "in" is a quick pan or tilt near the start (the camera arriving on its subject); "out" is one near the end (the
+    camera leaving it). `t` is the middle of the move, the moment a cut hides best."""
+    pts = (c.get("metrics") or {}).get("moves") or []
+    dur = float(c.get("duration") or 0)
+    if c.get("kind") != "video" or len(pts) < 4 or dur < 1.5:
+        return {}
+    step = dur / len(pts)
+
+    def way(x: float, y: float) -> str | None:
+        if max(abs(x), abs(y)) < WHIP:
+            return None
+        return ("right" if x > 0 else "left") if abs(x) >= abs(y) else ("down" if y > 0 else "up")
+    ways = [way(x, y) for x, y in pts]
+    runs, i = [], 0
+    while i < len(ways):
+        if ways[i]:
+            j = i
+            while j + 1 < len(ways) and ways[j + 1] == ways[i]:
+                j += 1
+            peak = max(range(i, j + 1), key=lambda k: abs(pts[k][0]) + abs(pts[k][1]))
+            runs.append({"t": round((peak + 0.5) * step, 3), "dir": ways[i], "a": i * step, "b": (j + 1) * step})
+            i = j + 1
+        else:
+            i += 1
+    out = {}
+    first = next((r for r in runs if r["a"] <= dur * WHIP_EDGE and r["t"] <= dur - 1.0), None)
+    last = next((r for r in reversed(runs) if r["b"] >= dur * (1 - WHIP_EDGE) and r["t"] >= 1.0), None)
+    if first:
+        out["in"] = {"t": first["t"], "dir": first["dir"]}
+    if last and (not first or last["t"] > first["t"] + 1.0):
+        out["out"] = {"t": last["t"], "dir": last["dir"]}
+    return out
+
+
+def match_moves(scenes: list[dict], clips: dict[int, dict], hi: float = MAX_SEG, notes: list[str] | None = None,
+                reorder: bool = True) -> int:
+    """Cut on matching camera moves: a shot that ends on a quick pan runs straight into one that starts on a pan
+    the same way, each cut in the middle of its move so the two read as one sweep.
+
+    Inside a scene a shot may move up to three places to sit after its partner (`reorder`). The first shot plays up
+    to the middle of its pan out; the second starts in the middle of its pan in."""
+    made = 0
+    ends = {cid: move_ends(c) for cid, c in clips.items()}
+    plain = lambda s: s["kind"] == "video" and not s.get("again") and clean_speed(s.get("speed")) == 1 and "win" in s  # noqa: E731
+    for sc in scenes:
+        segs = sc["segments"]
+        i = 0
+        while i < len(segs) - 1:
+            a = segs[i]
+            out = ends.get(a["clip_id"], {}).get("out") if plain(a) else None
+            if not out:
+                i += 1
+                continue
+            fits = lambda s: plain(s) and s["clip_id"] != a["clip_id"] and not s.get("join") and (ends.get(s["clip_id"], {}).get("in") or {}).get("dir") == out["dir"]  # noqa: E731,B023
+            j = next((k for k in range(i + 1, min(len(segs), i + (5 if reorder else 2))) if fits(segs[k]) and (k == i + 1 or k < len(segs) - 1)), None)
+            if j is None:
+                i += 1
+                continue
+            b = segs.pop(j)
+            segs.insert(i + 1, b)
+            into = ends[b["clip_id"]]["in"]
+            a0 = a["win"][0] if a.get("join") else max(0.0, out["t"] - max(a["length"], MIN_SEG))
+            if out["t"] - a0 < 1.0:
+                i += 1
+                continue
+            a["win"] = [round(a0, 3), out["t"]]
+            a["length"] = round(min(hi * 2, out["t"] - a0), 3) if a.get("join") else round(min(a["length"], out["t"] - a0), 3)
+            a["hold"] = "both" if a.get("join") else "end"
+            dur = float(clips[b["clip_id"]].get("duration") or 0)
+            b["win"] = [into["t"], round(min(dur, into["t"] + max(b["length"], b["win"][1] - b["win"][0])), 3)]
+            b["length"] = round(min(b["length"], b["win"][1] - b["win"][0]), 3)
+            b["hold"], b["join"] = "start", out["dir"]
+            made += 1
+            i += 1
+    if made and notes is not None:
+        notes.append(f"{made} {'cut' if made == 1 else 'cuts'} made on a matching camera move: one shot pans out, the next pans in the same way")
+    return made
+
+
+def resize(story_id: int, seconds: float, hours: float = 6) -> dict:
+    """A plan for a new version of a story at another length.
+
+    Longer: the best unused footage shot within `hours` of the story is added where it belongs in time; if that is
+    not enough, the shots already there run longer. Shorter: the weakest shots go (never the first or the last),
+    then the rest are trimmed. Song, format and look stay as the story had them."""
+    seconds = max(5.0, min(1800.0, float(seconds)))
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
+        old = src["plan"] or {}
+        was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
+        ids = sorted({s["clip_id"] for s in was})
+        if not ids:
+            raise ValueError("This story has no clips to go by")
+        marks = ",".join("?" * len(ids))
+        own = {c["id"]: c for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))}
+        span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
+        h = max(0.0, min(24.0 * 14, float(hours)))
+        near = db.rows(con.execute(
+            f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
+            (*ids, span[0], f"-{h + 24} hours", span[1], f"+{h + 24} hours"))) if span[0] else []
+    segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": float(s["length"]), "speed": s.get("speed", 1)} for s in was]
+    have = sum(s["length"] for s in segs)
+    if abs(seconds - have) < 1.0:
+        raise ValueError("The video is already that long")
+    stamp = lambda v: ingest.to_dt(v).timestamp()  # noqa: E731
+    at = {i: c["recorded_at"] for i, c in own.items()}
+    notes: list[str] = []
+    if seconds > have:
+        times = [stamp(v) for v in at.values() if v]
+        pool = []
+        if times:
+            lo, hi = min(times) - h * 3600, max(times) + h * 3600
+            only_photos = all(c["kind"] == "photo" for c in own.values())
+            pool = sorted((c for c in near if c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi and _usable(c)
+                           and (c["kind"] == "video") != only_photos), key=lambda c: -(c.get("score") or 0))
+        added = 0
+        when = lambda cid: stamp(at[cid]) if at.get(cid) else 0.0  # noqa: E731
+        for c in pool:
+            if have >= seconds - 1.0 or len(segs) >= MAX_SEGMENTS:
+                break
+            new = _segment(c)
+            length = min(new["length"], max(MIN_SEG / 2, seconds - have))
+            t = stamp(c["recorded_at"])
+            i = next((i for i, s in enumerate(segs) if s["clip_id"] in at and when(s["clip_id"]) > t), len(segs))
+            at[c["id"]] = c["recorded_at"]
+            segs.insert(i, {"clip_id": c["id"], "start": new["win"][0], "length": length, "speed": 1})
+            have += length
+            added += 1
+        if added:
+            notes.append(f"{added} more {'shot' if added == 1 else 'shots'} added from around that time")
+        if have < seconds - 1.0:   # nothing more to add: let the shots run longer, as far as each clip allows
+            for _ in range(4):
+                need = seconds - have
+                if need < 0.5:
+                    break
+                room = []
+                for s in segs:
+                    c = own.get(s["clip_id"])
+                    sp = clean_speed(s.get("speed"))
+                    cap = PHOTO_HOLD_MAX if not c or c["kind"] == "photo" else min(MAX_SEG * 2.5, (float(c["duration"] or 0) - float(s["start"] or 0)) / sp)
+                    room.append(max(0.0, cap - s["length"]))
+                total_room = sum(room)
+                if total_room < 0.5:
+                    break
+                for s, r in zip(segs, room):
+                    s["length"] = round(s["length"] + r * min(1.0, need / total_room), 3)
+                have = sum(s["length"] for s in segs)
+            notes.append("Shots run longer to reach the length")
+        if have < seconds - 2.0:
+            notes.append(f"There is only enough footage from around that time for {int(have // 60)}:{int(have % 60):02d}")
+    else:
+        score = lambda s: (own.get(s["clip_id"]) or {}).get("score") or 0  # noqa: E731
+        dropped = 0
+        while len(segs) > 2:
+            inner = segs[1:-1]
+            weakest = min(inner, key=score)
+            if have - weakest["length"] < seconds:
+                break
+            segs.remove(weakest)
+            have -= weakest["length"]
+            dropped += 1
+        if dropped:
+            notes.append(f"{dropped} of the weaker {'shots' if dropped != 1 else 'shot'} left out")
+        if have > seconds + 0.5:
+            floor = min(1.2, seconds / max(1, len(segs)))
+            k = seconds / have
+            for s in segs:
+                s["length"] = round(max(floor, s["length"] * k), 3)
+            have = sum(s["length"] for s in segs)
+            notes.append("Shots trimmed to fit")
+    r = old.get("render") or {}
+    plan = plan_from_edit(story_id, {
+        "segments": segs[:MAX_SEGMENTS], "track_id": (old.get("track") or {}).get("id"), "sync": old.get("sync"),
+        "aspect": r.get("aspect"), "look": r.get("look"), "camera_sound": r.get("camera_sound", True),
+        "songs": "several" if len(old.get("tracks") or []) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
+    was_len = sum(float(s["length"]) for s in was)
+    word = "Made longer" if seconds > was_len else "Made shorter"
+    plan["notes"] = [f"{word}: {int(was_len // 60)}:{int(was_len % 60):02d} to {int(plan['duration'] // 60)}:{int(plan['duration'] % 60):02d}", *notes, *plan["notes"][1:]]
     return plan
 
 
