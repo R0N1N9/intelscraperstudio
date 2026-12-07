@@ -353,50 +353,88 @@ const visible = () => state.clips.filter((c) => (state.filter === 'all' || c.fin
 
 // A strip of bars, one per stretch of time, that you drag across to keep only what was shot in that stretch.
 // times: seconds since 1970. range: {a, b} in seconds or null. onPick(range or null) is called when a drag ends.
+const tlStart = {};   // a start that was clicked and is waiting for its end, per strip
 function timeStrip(el, times, range, onPick, what = 'photo') {
   if (!el) return;
   const ts = times.filter(Number.isFinite).sort((x, y) => x - y);
   if (ts.length < 2 || ts[ts.length - 1] - ts[0] < 60) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
-  const t0 = ts[0], t1 = ts[ts.length - 1], span = t1 - t0, N = 72;
+  const t0 = ts[0], t1 = ts[ts.length - 1], span = t1 - t0, N = 72, fine = span < 3 * 86400;
   const bars = new Array(N).fill(0);
   ts.forEach((t) => bars[Math.min(N - 1, Math.floor(((t - t0) / span) * N))]++);
   const top = Math.max(...bars);
-  const when = (t) => { const d = new Date(t * 1000); const day = d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); return span < 3 * 86400 ? `${day}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : day; };
+  const when = (t) => { const d = new Date(t * 1000); const day = d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); return fine ? `${day}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : day; };
   const inside = (r) => ts.filter((t) => t >= r.a && t <= r.b).length;
-  el.innerHTML = `<div class="tl-top"><span class="dim">When</span><span class="tl-say" aria-live="polite"></span><button class="btn ghost sm tl-clear" hidden>Whole range</button></div>
-    <div class="tl-track" tabindex="0" role="slider" aria-label="Time range. Drag to choose, or use the arrow keys; Escape shows everything."><div class="tl-bars">${bars.map((b) => `<i style="height:${b ? Math.max(8, Math.round((b / top) * 100)) : 0}%"></i>`).join('')}</div><div class="tl-sel" hidden></div></div>
+  // the date boxes: whole days for a long stretch, day and time for a short one
+  const pad = (n) => String(n).padStart(2, '0');
+  const box = (t) => { const d = new Date(t * 1000); const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; return fine ? `${day}T${pad(d.getHours())}:${pad(d.getMinutes())}` : day; };
+  const unbox = (v, end) => { if (!v) return null; const d = new Date(fine ? v : `${v}T${end ? '23:59:59' : '00:00:00'}`); return Number.isNaN(+d) ? null : Math.floor(d / 1000) + (fine && end ? 59 : 0); };
+  const kind = fine ? 'datetime-local' : 'date';
+  el.innerHTML = `<div class="tl-top"><span class="dim">When</span><span class="tl-say" aria-live="polite"></span>
+      <label class="tl-date">From<input class="input sm" type="${kind}" data-tl="a" min="${box(t0)}" max="${box(t1)}"></label>
+      <label class="tl-date">To<input class="input sm" type="${kind}" data-tl="b" min="${box(t0)}" max="${box(t1)}"></label>
+      <button class="btn ghost sm tl-clear">Whole range</button></div>
+    <div class="tl-track" tabindex="0" role="group" aria-label="Time range. Drag either bracket, drag across the bars, or click where it should start and then where it should end. Arrow keys move the end, Shift and arrow keys the start, Escape shows everything."><div class="tl-bars">${bars.map((b) => `<i style="height:${b ? Math.max(8, Math.round((b / top) * 100)) : 0}%"></i>`).join('')}</div><div class="tl-sel"></div><div class="tl-mark" hidden></div><button class="tl-h l" data-edge="a" aria-label="Start of the range" tabindex="-1"></button><button class="tl-h r" data-edge="b" aria-label="End of the range" tabindex="-1"></button></div>
     <div class="tl-ends"><span>${when(t0)}</span><span>${when(t1)}</span></div>`;
-  const track = $('.tl-track', el), sel = $('.tl-sel', el), say = $('.tl-say', el), clear = $('.tl-clear', el);
-  const show = (r) => {
-    sel.hidden = !r; clear.hidden = !r;
-    if (r) { sel.style.left = `${((r.a - t0) / span) * 100}%`; sel.style.width = `${Math.max(0.6, ((r.b - r.a) / span) * 100)}%`; }
-    say.textContent = r ? `${when(r.a)} to ${when(r.b)} · ${plural(inside(r), what)}` : `Drag across the bars to keep one stretch of time · ${plural(ts.length, what)}`;
-    track.setAttribute('aria-valuetext', say.textContent);
+  const track = $('.tl-track', el), sel = $('.tl-sel', el), say = $('.tl-say', el), clear = $('.tl-clear', el), mark = $('.tl-mark', el);
+  const hA = $('.tl-h.l', el), hB = $('.tl-h.r', el), inA = $('[data-tl="a"]', el), inB = $('[data-tl="b"]', el);
+  const x = (t) => `${((Math.min(t1, Math.max(t0, t)) - t0) / span) * 100}%`;
+  const show = (r, hint) => {
+    const s = r || { a: t0, b: t1 };
+    sel.style.left = hA.style.left = x(s.a); sel.style.width = `${((Math.min(t1, s.b) - Math.max(t0, s.a)) / span) * 100}%`; hB.style.left = x(s.b);
+    sel.classList.toggle('all', !r); clear.disabled = !r;
+    if (document.activeElement !== inA) inA.value = box(Math.max(t0, s.a));
+    if (document.activeElement !== inB) inB.value = box(Math.min(t1, s.b));
+    say.textContent = hint || (r ? `${when(s.a)} to ${when(s.b)} · ${plural(inside(r), what)}` : `Everything · ${plural(ts.length, what)}. Drag a bracket in, or click a start and then an end.`);
   };
-  show(range);
+  // a choice that reaches both ends is "everything"; an empty one is refused
+  const pick = (r) => {
+    delete tlStart[el.id];
+    if (!r) return onPick(null);
+    r = { a: Math.floor(Math.max(t0, Math.min(r.a, r.b))), b: Math.ceil(Math.min(t1, Math.max(r.a, r.b))) };
+    if (r.a <= t0 && r.b >= t1) return onPick(null);
+    if (!inside(r)) { toast(`No ${what}s in that stretch`); show(range); return; }
+    onPick(r);
+  };
+  const pending = () => { const s = tlStart[el.id]; mark.hidden = s == null; if (s != null) { mark.style.left = x(s); show(range, `Starts ${when(s)}. Now click where it should end (Escape to cancel).`); } };
+  show(range); pending();
   const at = (e) => { const b = track.getBoundingClientRect(); return t0 + Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)) * span; };
-  let from = null, now = null;
-  track.onpointerdown = (e) => { from = at(e); now = null; track.setPointerCapture(e.pointerId); e.preventDefault(); track.focus(); };
-  track.onpointermove = (e) => { if (from == null) return; const t = at(e); now = { a: Math.floor(Math.min(from, t)), b: Math.ceil(Math.max(from, t)) }; show(now); };
-  track.onpointerup = () => {
-    if (from == null) return;
-    const picked = now && (now.b - now.a) / span > 0.01 ? now : null;   // a click without a drag shows everything again
-    from = null; now = null;
-    if (picked && !inside(picked)) { show(range); toast(`No ${what}s in that stretch`); return; }
-    onPick(picked);
+  let drag = null;   // {edge} while a bracket moves, {from, x0, moved} while dragging across the bars
+  track.onpointerdown = (e) => {
+    if (e.button) return;
+    const edge = e.target.dataset?.edge;
+    drag = edge ? { edge, cur: range ? { ...range } : { a: t0, b: t1 } } : { from: at(e), x0: e.clientX, moved: false };
+    track.setPointerCapture(e.pointerId); e.preventDefault(); track.focus();
   };
-  track.onpointercancel = () => { from = null; now = null; show(range); };
+  track.onpointermove = (e) => {
+    if (!drag) return;
+    const t = at(e);
+    if (drag.edge) { const min = span / 200; if (drag.edge === 'a') drag.cur.a = Math.min(t, drag.cur.b - min); else drag.cur.b = Math.max(t, drag.cur.a + min); show(drag.cur); return; }
+    if (Math.abs(e.clientX - drag.x0) > 4) drag.moved = true;
+    if (drag.moved) { mark.hidden = true; show({ a: Math.min(drag.from, t), b: Math.max(drag.from, t) }); }
+  };
+  track.onpointerup = (e) => {
+    if (!drag) return;
+    const d = drag, t = at(e); drag = null;
+    if (d.edge) return pick(d.cur);
+    if (d.moved) return pick({ a: d.from, b: t });
+    if (tlStart[el.id] == null) { tlStart[el.id] = t; pending(); return; }   // first click: the start
+    pick({ a: tlStart[el.id], b: t });                                          // second click: the end
+  };
+  track.onpointercancel = () => { drag = null; show(range); pending(); };
   track.onkeydown = (e) => {
     const step = span / N;
-    if (e.key === 'Escape' && range) { e.stopPropagation(); onPick(null); return; }
+    if (e.key === 'Escape') { if (tlStart[el.id] != null) { e.stopPropagation(); delete tlStart[el.id]; show(range); pending(); } else if (range) { e.stopPropagation(); pick(null); } return; }
     if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
     e.preventDefault(); e.stopPropagation();
-    const r = range ? { ...range } : { a: t0, b: t1 }, d = e.key === 'ArrowLeft' ? -step : step;
-    if (e.shiftKey) r.a = Math.min(r.b - step, Math.max(t0, r.a + d)); else r.b = Math.max(r.a + step, Math.min(t1, r.b + d));
-    onPick({ a: Math.floor(r.a), b: Math.ceil(r.b) });
+    const r = range ? { ...range } : { a: t0, b: t1 }, dlt = e.key === 'ArrowLeft' ? -step : step;
+    if (e.shiftKey) r.a = Math.min(r.b - step, Math.max(t0, r.a + dlt)); else r.b = Math.max(r.a + step, Math.min(t1, r.b + dlt));
+    tlStart['focus:' + el.id] = true; pick(r);
   };
-  clear.onclick = () => onPick(null);
+  const typed = () => { const a = unbox(inA.value, false), b = unbox(inB.value, true); if (a == null || b == null) return; if (a > b) { toast('The start is after the end'); show(range); return; } pick({ a, b }); };
+  inA.onchange = typed; inB.onchange = typed;
+  clear.onclick = () => pick(null);
+  if (tlStart['focus:' + el.id]) { delete tlStart['focus:' + el.id]; track.focus(); }
 }
 
 render.review = async () => {
