@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, cleanup, config, db, find, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, vision
+from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -651,6 +651,59 @@ def story_thumbnail(story_id: int):
     return FileResponse(t, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/api/fonts")
+def list_fonts():
+    """Fonts you imported."""
+    return {"fonts": fonts.library(), "folder": str(fonts.folder())}
+
+
+@app.put("/api/fonts")
+async def add_font(name: str, request: Request):
+    """Keep a copy of a .ttf or .otf font file. The body is the file."""
+    try:
+        return fonts.add(name, await request.body())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/fonts")
+def remove_font(family: str):
+    return {"removed": fonts.remove(family)}
+
+
+@app.get("/api/fonts/file")
+def font_file(family: str):
+    f = fonts.file_of(family)
+    if not f:
+        raise HTTPException(404, "No such font")
+    return FileResponse(f, media_type="font/otf" if f.suffix.lower() == ".otf" else "font/ttf")
+
+
+class ThumbIn(BaseModel):
+    title: str | None = None
+    style: str = "bold"     # plain | bold | banner | minimal | cinematic
+    place: str = "bottom"   # top | middle | bottom
+    at: float | None = None  # seconds into the video; None = the frame that best matches the title
+    font: str | None = None  # a font family; None = the look's own font
+
+
+@app.get("/api/stories/{story_id}/thumbnail/options")
+def thumbnail_options(story_id: int, title: str | None = None):
+    """The frames a thumbnail can use and the one that best matches the title."""
+    try:
+        return publish.title_frames(story_id, title)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/stories/{story_id}/thumbnail")
+def make_title_thumbnail(story_id: int, body: ThumbIn):
+    try:
+        return publish.title_thumbnail(story_id, body.title, body.style, body.place, body.at, body.font)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class PackIn(BaseModel):
     title: str | None = None
     caption: str | None = None
@@ -783,6 +836,7 @@ class LineIn(BaseModel):
     start: float
     end: float
     text: str = ""
+    pos: str | None = None  # where this caption sits in the picture; None = wherever the captions are set to go
 
 
 class ScriptIn(BaseModel):
@@ -798,6 +852,9 @@ class NarrateIn(BaseModel):
     captions: bool = True
     voice: bool = False
     own: bool = False  # use your recording for every line that has one
+    place: str = "bottom"  # where captions sit: top-left ... bottom-right
+    size: str = "normal"   # small | normal | large
+    font: str | None = None  # a font family: one you imported or one installed on this computer
 
 
 @app.get("/api/stories/{story_id}/script")
@@ -878,10 +935,12 @@ def render_script(story_id: int, body: NarrateIn | None = None):
             raise ValueError("Choose captions, a voiceover or both" if not b.own else "Record at least one line first")
         if b.voice and not narrate.voice_status()["engine"]:
             raise ValueError(narrate.voice_status()["why"])
+        if b.place not in narrate.PLACES or b.size not in narrate.SIZES:
+            raise ValueError(f"Captions can be placed {', '.join(narrate.PLACES)}, in size {', '.join(narrate.SIZES)}")
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {st['title']} (narrated)",
-                       lambda p: narrate.render(story_id, b.captions, b.voice, p, own=b.own))
+                       lambda p: narrate.render(story_id, b.captions, b.voice, p, own=b.own, place=b.place, size=b.size, font=b.font))
 
 
 @app.post("/api/voice/install")

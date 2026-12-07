@@ -171,7 +171,12 @@ def save(story_id: int, lines: list[dict], **extra) -> dict:
             continue
         if b - a < 0.5:
             raise ValueError("A line must be on screen for at least half a second")
-        clean.append({"start": round(a, 2), "end": round(b, 2), "text": text})
+        row = {"start": round(a, 2), "end": round(b, 2), "text": text}
+        if ln.get("pos"):  # this line has its own spot in the picture
+            if ln["pos"] not in PLACES:
+                raise ValueError(f"A caption can be placed: {', '.join(PLACES)}")
+            row["pos"] = ln["pos"]
+        clean.append(row)
     clean.sort(key=lambda x: x["start"])
     for p, q in zip(clean, clean[1:]):
         if q["start"] < p["end"] - 0.01:
@@ -196,6 +201,19 @@ def _stamp(t: float) -> str:
 
 def srt_text(lines: list[dict]) -> str:
     return "".join(f"{i}\n{_stamp(ln['start'])} --> {_stamp(ln['end'])}\n{ln['text']}\n\n" for i, ln in enumerate(lines, 1))
+
+
+# Where a caption can sit in the picture (the number is the subtitle renderer's code for that spot).
+PLACES = {"top-left": 7, "top": 8, "top-right": 9, "left": 4, "middle": 5, "right": 6,
+          "bottom-left": 1, "bottom": 2, "bottom-right": 3}
+SIZES = {"small": 0.8, "normal": 1.0, "large": 1.3}
+
+
+def burn_text(lines: list[dict], place: str = "bottom") -> str:
+    """The captions to draw into the picture: each line where it was put, or at `place` when it has no spot of its own."""
+    def tagged(ln: dict) -> str:
+        return "{\\an%d}%s" % (PLACES[ln.get("pos") or place], ln["text"].replace("{", "(").replace("}", ")"))
+    return "".join(f"{i}\n{_stamp(ln['start'])} --> {_stamp(ln['end'])}\n{tagged(ln)}\n\n" for i, ln in enumerate(lines, 1))
 
 
 # ---------------------------------------------------------------- voice
@@ -320,10 +338,13 @@ def delete_take(story_id: int, key: int) -> bool:
     return False
 
 
-def render(story_id: int, captions: bool = True, voice: bool = False, progress=lambda *a: None, own: bool = False) -> dict:
+def render(story_id: int, captions: bool = True, voice: bool = False, progress=lambda *a: None, own: bool = False,
+           place: str = "bottom", size: str = "normal", font: str | None = None) -> dict:
     """Make a new story from this one with burned-in captions and/or a spoken voiceover.
 
     `own` uses your recording for every line that has one; `voice` speaks the rest (or all) with the built-in voice."""
+    if place not in PLACES or size not in SIZES:
+        raise ValueError(f"Captions can be placed {', '.join(PLACES)}, in size {', '.join(SIZES)}")
     st = _story(story_id)
     script = st.get("script") or {}
     lines = script.get("lines") or []
@@ -389,10 +410,12 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
         else:
             maps += ["-map", bed]
         if captions:
-            (work / "subs.srt").write_text(srt_text(lines), encoding="utf-8")
-            size, margin = {"9:16": (11, 40), "1:1": (15, 26)}.get(aspect, (17, 22))
-            style = f"FontName=Arial,FontSize={size},Bold=1,Outline=1.4,Shadow=0.6,MarginV={margin},MarginL=24,MarginR=24"
-            filters.insert(0, f"[0:v]subtitles=subs.srt:force_style='{style}'[v]")
+            (work / "subs.srt").write_text(burn_text(lines, place), encoding="utf-8")
+            pt, margin = {"9:16": (11, 40), "1:1": (15, 26)}.get(aspect, (17, 22))
+            from . import fonts
+            fontsdir = fonts.stage(font, work)
+            style = f"FontName={font or 'Arial'},FontSize={round(pt * SIZES[size])},Bold={0 if fontsdir else 1},Outline=1.4,Shadow=0.6,MarginV={margin},MarginL=24,MarginR=24"
+            filters.insert(0, f"[0:v]subtitles=subs.srt{fontsdir}:force_style='{style}'[v]")
             maps[1] = "[v]"
             venc = story._encoder() + ["-pix_fmt", "yuv420p"]
         else:

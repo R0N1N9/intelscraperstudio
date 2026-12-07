@@ -187,7 +187,7 @@ export function install(ctx) {
     try { d = await api(`/stories/${arg}/script`); } catch (e) { v.innerHTML = `<div class="empty"><b>${esc(e.message)}</b><a class="btn" href="#stories">Back</a></div>`; return; }
     const have = d.script?.lines?.length;
     state.sc = { id: +arg, d, lines: have ? d.script.lines.map((l) => ({ ...l })) : d.slots.map((s) => ({ start: s.start, end: s.end, text: '' })),
-      tone: d.script?.tone || 'documentary', brief: d.script?.brief || '', captions: state.sc?.captions ?? true, voice: state.sc?.voice ?? false, own: Object.keys(d.takes || {}).length > 0, takes: { ...(d.takes || {}) }, dirty: false };
+      tone: d.script?.tone || 'documentary', brief: d.script?.brief || '', captions: state.sc?.captions ?? true, fonts: await ctx.fontList().catch(() => []), font: state.sc?.font || '', place: d.script?.place || state.sc?.place || 'bottom', size: d.script?.size || state.sc?.size || 'normal', voice: state.sc?.voice ?? false, own: Object.keys(d.takes || {}).length > 0, takes: { ...(d.takes || {}) }, dirty: false };
     drawScript();
   };
 
@@ -224,6 +224,9 @@ export function install(ctx) {
     mr.start();
   }
 
+  const PLACES = ['top-left', 'top', 'top-right', 'left', 'middle', 'right', 'bottom-left', 'bottom', 'bottom-right'];
+  const placeName = (p) => p.replace('-', ' ');
+
   function drawScript() {
     const v = $('#v-script');
     const s = state.sc, d = s.d;
@@ -243,6 +246,7 @@ export function install(ctx) {
             <div class="sc-row" data-i="${i}">
               <button class="btn ghost sm mono" data-seek title="Play from here">${clock(l.start)}–${clock(l.end)}</button>
               <textarea class="input" rows="2" maxlength="320" placeholder="${esc(d.slots.find((x) => Math.abs(x.start - l.start) < 0.05)?.label || 'What is said here')}">${esc(l.text)}</textarea>
+              <select class="input sc-pos" data-pos title="Where this line sits in the picture" aria-label="Where this line sits in the picture"><option value="">Usual place</option>${PLACES.map((p) => `<option value="${p}" ${l.pos === p ? 'selected' : ''}>${placeName(p)}</option>`).join('')}</select>
               <span class="mono dim sc-count" data-n>${count(l.text)}/${budget(l)}</span>
               <span class="sc-rec">${rec?.i === i ? `<button class="btn sm rec-on" data-stop>■ Stop <span class="mono" data-left></span></button>`
                 : `<button class="btn sm" data-rec title="Record yourself saying this line. The video plays silently from here so you can speak to the picture." ${rec ? 'disabled' : ''}>● ${s.takes[key(l)] ? 'Again' : 'Record'}</button>${s.takes[key(l)] ? `<button class="btn ghost sm" data-play title="Listen to your recording">▶ ${s.takes[key(l)].toFixed(1)}s</button><button class="btn ghost sm" data-drop title="Delete this recording" aria-label="Delete this recording">×</button>` : ''}`}</span>
@@ -257,6 +261,10 @@ export function install(ctx) {
           <span class="dim" style="font-size:11.5px">${d.model ? `Written by ${esc(d.model)} on this PC, from the facts of the shoot: date, place, time of day and what the pictures show.` : 'Written from a simple template. With <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> running, a local model writes it from the facts of the shoot and your note above.'} It cannot know what happened or how it felt: that part is yours to add.</span>
           <div class="sep"></div>
           <div class="row-sw"><span><b style="font-weight:500">Captions in the picture</b><br><span class="dim" style="font-size:12px">Burned in, for Reels and Shorts</span></span><button class="switch" role="switch" id="scCaptions" aria-checked="${s.captions}" aria-label="Captions in the picture"></button></div>
+          <div class="row-sw sc-where"><span><b style="font-weight:500">Where captions sit</b><br><span class="dim" style="font-size:12px">Click a spot. A line can have its own place, set beside the line.</span></span>
+            <span class="sc-grid" id="scPlace" role="radiogroup" aria-label="Where captions sit">${PLACES.map((p) => `<button role="radio" aria-checked="${s.place === p}" data-p="${p}" title="${placeName(p)}" aria-label="${placeName(p)}"></button>`).join('')}</span></div>
+          <div class="field"><label for="scFont">Caption font</label><select class="input" id="scFont">${ctx.fontOptions(s.fonts, s.font, 'Usual font (Arial)')}</select></div>
+          <div class="field"><label for="scSize">Caption size</label><select class="input" id="scSize">${[['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']].map(([k, n]) => `<option value="${k}" ${s.size === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="row-sw"><span><b style="font-weight:500">Spoken voiceover</b><br><span class="dim" style="font-size:12px">${vs.engine ? `${esc(vs.name)}. Music and camera sound dip under each line.` : esc(vs.why)}</span></span><button class="switch" role="switch" id="scVoice" aria-checked="${s.voice && !!vs.engine}" aria-label="Spoken voiceover" ${vs.engine ? '' : 'disabled'}></button></div>
           <div class="row-sw"><span><b style="font-weight:500">My own voice</b><br><span class="dim" style="font-size:12px">${recorded ? `Recorded for ${recorded} of ${plural(s.lines.length, 'line')}. ${recorded < s.lines.length ? 'The other lines use the voiceover above if it is on, or stay silent.' : ''}` : 'Press ● Record beside a line and read it aloud. Recordings stay on this PC.'}</span></span><button class="switch" role="switch" id="scOwn" aria-checked="${s.own && recorded > 0}" aria-label="Use my own voice" ${recorded ? '' : 'disabled'}></button></div>
           ${vs.piper && !vs.voice ? `<button class="btn sm" id="scVoiceGet">${vs.engine ? 'Get the better offline voice' : 'Set up the voice'} (one ${vs.download_mb} MB download)</button>` : ''}
@@ -265,12 +273,19 @@ export function install(ctx) {
         </div>
       </div>`;
     const vid = $('#scVid');
-    if (vid) vid.ontimeupdate = () => { const l = state.sc.lines.find((x) => vid.currentTime >= x.start && vid.currentTime < x.end); $('#scCap').textContent = l?.text || ''; };
+    const showCap = (l) => { const c = $('#scCap'); if (!c) return; c.textContent = l?.text || ''; c.className = `sc-cap p-${l?.pos || s.place} z-${s.size}`; c.style.fontFamily = s.font ? `'${s.font}', sans-serif` : ''; c.style.fontWeight = s.font ? 400 : ''; };
+    const capNow = () => showCap(vid ? s.lines.find((x) => vid.currentTime >= x.start && vid.currentTime < x.end) : null);
+    if (vid) vid.ontimeupdate = capNow;
+    showCap(null);
+    $$('#scPlace button', v).forEach((b) => (b.onclick = () => { s.place = b.dataset.p; $$('#scPlace button', v).forEach((x) => x.setAttribute('aria-checked', x === b)); capNow(); if (!$('#scCap').textContent) { showCap({ text: 'Captions go here' }); } }));
+    $('#scSize').onchange = (ev) => { s.size = ev.target.value; capNow(); };
+    $('#scFont').onchange = async (ev) => { const r = await ctx.fontPicked(ev.target, s.font); s.font = r.family; if (r.redraw) { s.fonts = await ctx.fontList(); drawScript(); } else capNow(); };
     $$('.sc-row', v).forEach((row) => {
       const l = s.lines[+row.dataset.i];
       $('textarea', row).oninput = (ev) => { l.text = ev.target.value; s.dirty = true; const n = count(l.text), b = budget(l); const el = $('[data-n]', row); el.textContent = `${n}/${b}`; el.classList.toggle('over', n > b); $('#scSave').disabled = $('#scRender').disabled = !s.lines.some((x) => x.text.trim()); };
       $('[data-n]', row).classList.toggle('over', count(l.text) > budget(l));
       $('[data-seek]', row).onclick = () => { if (vid) { vid.currentTime = l.start; vid.play().catch(() => {}); } };
+      $('[data-pos]', row).onchange = (ev) => { l.pos = ev.target.value || null; s.dirty = true; showCap(l); };
     });
     $$('.sc-row', v).forEach((row) => {
       const i = +row.dataset.i, l = s.lines[i], k = key(l), url = `/api/stories/${s.id}/script/takes/${k}`;
@@ -284,7 +299,7 @@ export function install(ctx) {
     $('#scTone').onchange = (ev) => (s.tone = ev.target.value);
     $('#scCaptions').onclick = (ev) => { s.captions = !s.captions; ev.target.setAttribute('aria-checked', s.captions); };
     $('#scVoice').onclick = (ev) => { s.voice = !s.voice; ev.target.setAttribute('aria-checked', s.voice); };
-    const save = async () => { const sc = await api(`/stories/${s.id}/script`, { method: 'PUT', body: { lines: s.lines.filter((l) => l.text.trim()) } }); s.dirty = false; return sc; };
+    const save = async () => { const sc = await api(`/stories/${s.id}/script`, { method: 'PUT', body: { lines: s.lines.filter((l) => l.text.trim()).map((l) => ({ start: l.start, end: l.end, text: l.text, pos: l.pos || null })) } }); s.dirty = false; return sc; };
     $('#scSave').onclick = () => save().then(() => toast('Script saved. The .srt file beside the video was updated.')).catch((e) => toast(e.message));
     $('#scDraft').onclick = async (ev) => {
       if (written && !confirm('Replace the lines here with a new draft?')) return;
@@ -300,7 +315,7 @@ export function install(ctx) {
     $('#scRender').onclick = async (ev) => {
       if (!s.captions && !(s.voice && vs.engine) && !(s.own && recorded)) return toast('Turn on captions, a voiceover or both');
       ev.target.disabled = true;
-      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine, own: s.own && recorded > 0 } }); toast('Making the narrated version. It appears on the Stories screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
+      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine, own: s.own && recorded > 0, place: s.place, size: s.size, font: s.font || null } }); toast('Making the narrated version. It appears on the Stories screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
       catch (e) { toast(e.message); ev.target.disabled = false; }
     };
     if ($('#scVoiceGet')) $('#scVoiceGet').onclick = async (ev) => { ev.target.disabled = true; try { await api('/voice/install', { method: 'POST' }); toast('Downloading the voice. This happens once. Come back to this screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };

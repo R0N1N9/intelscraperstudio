@@ -270,7 +270,26 @@ a.btn{text-decoration:none}
 /* script, subtitles, voiceover */
 .ed-view{position:relative}
 .ed-view.r9x16{aspect-ratio:9/16;max-height:70vh;margin:0 auto}.ed-view.r1x1{aspect-ratio:1;max-height:70vh;margin:0 auto}
-.sc-cap{position:absolute;left:6%;right:6%;bottom:16%;text-align:center;color:#fff;font-weight:700;font-size:17px;text-shadow:0 0 4px #000,0 1px 3px #000;pointer-events:none}
+.sc-cap{position:absolute;left:5%;right:5%;bottom:6%;text-align:center;color:#fff;font-weight:700;font-size:17px;text-shadow:0 0 4px #000,0 1px 3px #000;pointer-events:none}
+.sc-cap[class*="p-top"]{top:5%;bottom:auto}
+.sc-cap.p-left,.sc-cap.p-middle,.sc-cap.p-right{top:50%;bottom:auto;transform:translateY(-50%)}
+.sc-cap[class*="left"]{text-align:left}.sc-cap[class*="right"]{text-align:right}
+.sc-cap.z-small{font-size:14px}.sc-cap.z-large{font-size:22px}
+.sc-grid{display:grid;grid-template-columns:repeat(3,22px);gap:3px;padding:4px;border:1px solid var(--line);border-radius:6px;flex:none}
+.sc-grid button{height:15px;border:0;border-radius:3px;background:var(--raise);cursor:pointer;padding:0}
+.sc-grid button:hover{background:var(--line)}
+.sc-grid button[aria-checked="true"]{background:var(--accent)}
+.sc-pos{width:112px;font-size:12px;padding:4px 6px;text-transform:capitalize}
+.pack-th{display:flex;flex-direction:column;gap:6px;align-items:stretch;flex:none}
+.th-make{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line);border-radius:var(--r-sm)}
+.th-make[hidden]{display:none}
+.th-row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.th-row select{text-transform:none}
+.th-frames{display:flex;gap:6px;overflow-x:auto;padding:3px}
+.th-frames button{position:relative;flex:none;width:112px;aspect-ratio:16/9;padding:0;border:2px solid transparent;border-radius:6px;overflow:hidden;background:var(--raise);cursor:pointer}
+.th-frames button[aria-checked="true"]{border-color:var(--accent)}
+.th-frames img{width:100%;height:100%;object-fit:cover;display:block}
+.th-frames .badge{position:absolute;left:4px;bottom:4px;font-size:10px}
 .sc-row{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-bottom:1px solid var(--line)}
 .sc-row:last-child{border-bottom:0}
 .sc-row textarea{flex:1;min-width:0;resize:vertical}

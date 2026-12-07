@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db, ingest, media, prompt, vision
+from . import config, db, fonts, ingest, media, prompt, vision
 
 THUMB = {"16:9": (1280, 720), "9:16": (1080, 1920), "1:1": (1080, 1080)}
 # Things a clip might show, and the hashtag for each. Matched against the footage by vision.
@@ -146,6 +146,132 @@ def make_thumbnail(video: Path, f: dict) -> Path | None:
     except RuntimeError:
         return None
     return out
+
+
+# ---- a thumbnail with the title on it
+
+# name: (what it is, font, bold, size factor, letter spacing factor, upper case, primary, outline colour, outline, shadow, box)
+TITLE_STYLES = {
+    "bold": ("Bold: big white capitals with a black edge", "Impact", 0, 1.0, 0.0, True, "FFFFFF", "000000", 0.045, 0.02, False),
+    "banner": ("Banner: dark words on an amber band", "Arial", 1, 0.72, 0.0, False, "151515", "4AB0E8", 0.16, 0.0, True),
+    "minimal": ("Minimal: small clean words in a corner", "Arial", 1, 0.5, 0.0, False, "FFFFFF", "000000", 0.02, 0.03, False),
+    "cinematic": ("Cinematic: spaced capitals between black bars", "Georgia", 0, 0.5, 0.28, True, "FFFFFF", "000000", 0.015, 0.02, False),
+}
+TITLE_PLACES = ("top", "middle", "bottom")
+TITLE_MAX = 70
+
+
+def title_frames(story_id: int, title: str | None = None) -> dict:
+    """The frames a thumbnail can use, one per shot, and the one whose picture best matches the title."""
+    with db.session() as con:
+        story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not story:
+        raise ValueError("No such story")
+    f = _facts(story)
+    title = " ".join((title or (story.get("pack") or {}).get("title") or story["title"] or "").split())[:TITLE_MAX]
+    frames, t = [], 0.0
+    total = sum(s["length"] for s in f["segments"])
+    for s in f["segments"]:
+        at = min(max(t + s["length"] / 2, 0.7), max(0.1, total - 1.0))  # clear of the fades at both ends
+        frames.append({"at": round(at, 2), "clip_id": s["clip_id"], "name": s["name"], "kind": s["kind"], "score": s.get("score") or 0, "match": None})
+        t += s["length"]
+    matched = False
+    if title and frames and vision.ready():
+        try:
+            with db.session() as con:
+                ids = sorted({x["clip_id"] for x in frames})
+                clips = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids))
+            got = vision.scores(clips, [title])
+            for x in frames:
+                if x["clip_id"] in got:
+                    x["match"] = round(got[x["clip_id"]], 4)
+            matched = any(x["match"] is not None for x in frames)
+        except Exception:
+            matched = False
+    if matched:
+        best = max(range(len(frames)), key=lambda i: frames[i]["match"] if frames[i]["match"] is not None else -1)
+    else:  # the best-scored video shot, as the plain thumbnail uses
+        vids = [i for i, x in enumerate(frames) if x["kind"] == "video"]
+        best = max(vids, key=lambda i: frames[i]["score"]) if vids else 0
+    return {"title": title, "frames": frames, "best": best if frames else None, "matched": matched,
+            "styles": {k: v[0] for k, v in TITLE_STYLES.items()}, "places": list(TITLE_PLACES),
+            "now": (story.get("pack") or {}).get("thumb") or None}
+
+
+def _ass_title(text: str, style: str, place: str, w: int, h: int, own_font: str | None = None) -> str:
+    _, font, bold, k, spacing, upper, colour, edge, outline, shadow, box = TITLE_STYLES[style]
+    if own_font:  # your font is drawn as it is, without a made-up bold
+        font, bold = own_font, 0
+    text = " ".join(text.split())[:TITLE_MAX]
+    if upper:
+        text = text.upper()
+    n = max(8, len(text))
+    size = round(min(w, h * 1.4) * 0.17 * k * min(1.0, (16 / n) ** 0.5 + 0.12))  # longer titles are set smaller
+    align = {"top": 8, "middle": 5, "bottom": 2}[place] - (1 if style == "minimal" else 0)
+    margin_v = round(h * (0.17 if style == "cinematic" else 0.07))
+    margin_h = round(w * 0.06)
+    text = text.replace("\\", "/").replace("{", "(").replace("}", ")")
+    return (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+            "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: T,{font},{size},&H00{colour},&H00{colour},&H00{edge},&H80000000,{bold},0,0,0,100,100,{round(size * spacing)},0,"
+            f"{3 if box else 1},{max(1, round(size * outline))},{round(size * shadow)},{align},{margin_h},{margin_h},{margin_v},1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            f"Dialogue: 0,0:00:00.00,9:59:59.00,T,,0,0,0,,{text}\n")
+
+
+def title_thumbnail(story_id: int, title: str | None = None, style: str = "bold", place: str = "bottom",
+                    at: float | None = None, font: str | None = None) -> dict:
+    """Make the story's thumbnail from a chosen frame, with the title set on it. style "plain" leaves the words off."""
+    if style != "plain" and style not in TITLE_STYLES:
+        raise ValueError(f"style must be plain or one of {', '.join(TITLE_STYLES)}")
+    if place not in TITLE_PLACES:
+        raise ValueError(f"place must be one of {', '.join(TITLE_PLACES)}")
+    with db.session() as con:
+        story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not story or not Path(story["path"]).exists():
+        raise ValueError("Story file not found")
+    if not story.get("pack"):
+        build_pack(story_id)
+        with db.session() as con:
+            story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    opts = title_frames(story_id, title)
+    if style != "plain" and not opts["title"]:
+        raise ValueError("Type the words for the thumbnail")
+    total = float(story["duration"] or 0)
+    if at is None:
+        at = opts["frames"][opts["best"]]["at"] if opts["frames"] else min(1.0, total / 2)
+    at = max(0.0, min(float(at), max(0.0, total - 0.2)))
+    video = Path(story["path"])
+    aspect = ((story["plan"] or {}).get("render") or {}).get("aspect", "16:9")
+    w, h = THUMB.get(aspect, THUMB["16:9"])
+    out = video.with_suffix(".jpg")
+    work = config.cache_dir("render") / f"thumb{story_id}"
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        vf = f"scale={w}:{h},eq=contrast=1.06:saturation=1.12"
+        if style == "cinematic":
+            bar = round(h * 0.12)
+            vf += f",drawbox=x=0:y=0:w={w}:h={bar}:color=black:t=fill,drawbox=x=0:y={h - bar}:w={w}:h={bar}:color=black:t=fill"
+        if style != "plain":
+            (work / "title.ass").write_text(_ass_title(opts["title"], style, place, w, h, font), encoding="utf-8")
+            vf += ",subtitles=title.ass" + fonts.stage(font, work)
+        tmp = work / "thumb.jpg"
+        media.run([media.tool("ffmpeg"), "-v", "error", "-y", "-ss", f"{at:.2f}", "-i", str(video), "-frames:v", "1",
+                   "-vf", vf, "-q:v", "2", str(tmp)], timeout=90, cwd=work)
+        import os
+        os.replace(tmp, out)
+    except RuntimeError as e:
+        raise ValueError(f"The thumbnail could not be made: {str(e)[:160]}")
+    finally:
+        import shutil
+        shutil.rmtree(work, ignore_errors=True)
+    pack = story["pack"]
+    pack["thumbnail"] = str(out)
+    pack["thumb"] = {"title": opts["title"] if style != "plain" else "", "style": style, "place": place, "at": round(at, 2), "font": font or ""}
+    with db.session() as con:
+        con.execute("UPDATE stories SET pack=? WHERE id=?", (db.dumps(pack), story_id))
+    return pack
 
 
 def _write_text(video: Path, pack: dict) -> Path:

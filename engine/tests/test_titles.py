@@ -1,0 +1,140 @@
+"""Title thumbnails, captions placed around the frame, and imported fonts."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from iss import config, db, fonts, narrate, publish, server, story
+
+
+@pytest.fixture()
+def made(cards, home, tmp_path):
+    drive = tmp_path / "SSD"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "Mavic")
+    config.save({"story_music": False})
+    res = story.drive_pipeline(drive)
+    assert len(res["stories"]) == 1, res["story_notes"]
+    with db.session() as con:
+        return db.row(con.execute("SELECT * FROM stories").fetchone())
+
+
+def gray(path, at: float | None = None, size=(320, 180)) -> np.ndarray:
+    cmd = ["ffmpeg", "-v", "error"] + (["-ss", f"{at}"] if at is not None else []) + [
+        "-i", str(path), "-frames:v", "1", "-vf", f"scale={size[0]}:{size[1]}", "-pix_fmt", "gray", "-f", "rawvideo", "-"]
+    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.uint8).reshape(size[1], size[0]).astype(np.int16)
+
+
+def where(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """Centre (x, y as 0..1) of what differs between two pictures."""
+    d = np.abs(a - b) > 60
+    assert d.sum() > 30, "nothing was drawn"
+    ys, xs = np.nonzero(d)
+    return float(xs.mean() / a.shape[1]), float(ys.mean() / a.shape[0])
+
+
+def a_font() -> Path | None:
+    for root in ("/usr/share/fonts", "/Library/Fonts", "/System/Library/Fonts", "C:/Windows/Fonts"):
+        for f in sorted(Path(root).rglob("*.ttf")) if Path(root).exists() else []:
+            if fonts.family(f.read_bytes()):
+                return f
+    return None
+
+
+def test_title_thumbnail(made):
+    sid = made["id"]
+    opts = publish.title_frames(sid, "Morning at the lake")
+    assert opts["frames"] and opts["best"] is not None and set(opts["styles"]) == {"bold", "banner", "minimal", "cinematic"}
+    assert all(0 < f["at"] < made["duration"] for f in opts["frames"])
+    at = opts["frames"][0]["at"]
+    plain = publish.title_thumbnail(sid, None, "plain", "bottom", at)
+    thumb = Path(plain["thumbnail"])
+    assert thumb.exists() and plain["thumb"] == {"title": "", "style": "plain", "place": "bottom", "at": at, "font": ""}
+    base = gray(thumb)
+    top = publish.title_thumbnail(sid, "Morning at the lake", "bold", "top", at)
+    assert top["thumb"]["title"] == "Morning at the lake" and top["title"] == plain["title"]  # the post title is not changed
+    _, y_top = where(base, gray(thumb))
+    publish.title_thumbnail(sid, "Morning at the lake", "banner", "bottom", at)
+    _, y_bottom = where(base, gray(thumb))
+    assert y_top < 0.4 < 0.6 < y_bottom
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(thumb)],
+                         capture_output=True, check=True).stdout.decode().strip()
+    assert out == "1280,720"
+    with pytest.raises(ValueError):
+        publish.title_thumbnail(sid, "x", "neon", "top")
+    with pytest.raises(ValueError):
+        publish.title_thumbnail(sid, "x", "bold", "left")
+
+    c = TestClient(server.app)
+    r = c.get(f"/api/stories/{sid}/thumbnail/options", params={"title": "Lake"})
+    assert r.status_code == 200 and r.json()["title"] == "Lake" and r.json()["now"]["style"] == "banner"
+    r = c.post(f"/api/stories/{sid}/thumbnail", json={"title": "Lake", "style": "cinematic", "place": "middle"})
+    assert r.status_code == 200 and r.json()["thumb"]["style"] == "cinematic"
+    assert c.post(f"/api/stories/{sid}/thumbnail", json={"style": "nope"}).status_code == 400
+    # saving your own post wording keeps the thumbnail choice
+    kept = c.patch(f"/api/stories/{sid}/pack", json={"title": "New title"}).json()
+    assert kept["thumb"]["style"] == "cinematic"
+
+
+def test_captions_placed_around_the_frame(made):
+    sid, total = made["id"], made["duration"]
+    half = round(total / 2, 2)
+    with pytest.raises(ValueError):
+        narrate.save(sid, [{"start": 0, "end": half, "text": "Hello", "pos": "upstairs"}])
+    sc = narrate.save(sid, [{"start": 0, "end": half, "text": "Hello there"},
+                            {"start": half, "end": total, "text": "Goodbye now", "pos": "bottom-right"}])
+    assert "pos" not in sc["lines"][0] and sc["lines"][1]["pos"] == "bottom-right"
+    burn = narrate.burn_text(sc["lines"], "top-left")
+    assert "{\\an7}Hello there" in burn and "{\\an3}Goodbye now" in burn
+    assert "{" not in Path(made["path"]).with_suffix(".srt").read_text()  # the subtitle file beside the video stays plain
+
+    res = narrate.render(sid, captions=True, voice=False, place="top-left", size="large")
+    with db.session() as con:
+        new = db.row(con.execute("SELECT * FROM stories WHERE id=?", (res["id"],)).fetchone())
+    t1, t2 = half * 0.5, half + (total - half) * 0.5
+    x, y = where(gray(made["path"], t1), gray(new["path"], t1))
+    assert x < 0.4 and y < 0.3, (x, y)
+    x, y = where(gray(made["path"], t2), gray(new["path"], t2))
+    assert x > 0.6 and y > 0.7, (x, y)
+    with pytest.raises(ValueError):
+        narrate.render(sid, captions=True, place="nowhere")
+    c = TestClient(server.app)
+    assert c.post(f"/api/stories/{sid}/script/render", json={"captions": True, "place": "nowhere"}).status_code == 400
+    assert c.post(f"/api/stories/{sid}/script/render", json={"captions": True, "size": "huge"}).status_code == 400
+
+
+def test_import_fonts(made):
+    c = TestClient(server.app)
+    assert c.get("/api/fonts").json()["fonts"] == []
+    assert c.put("/api/fonts", params={"name": "notes.txt"}, content=b"hello").status_code == 400
+    assert c.put("/api/fonts", params={"name": "fake.ttf"}, content=b"this is not a font at all").status_code == 400
+    src = a_font()
+    if not src:
+        pytest.skip("no TrueType font on this computer to import")
+    before = src.read_bytes()
+    r = c.put("/api/fonts", params={"name": f"../../{src.name}"}, content=before)
+    assert r.status_code == 200, r.text
+    fam = r.json()["family"]
+    assert fam == fonts.family(before)
+    kept = fonts.folder() / r.json()["file"]
+    assert kept.exists() and kept.parent == fonts.folder() and src.read_bytes() == before
+    assert [f["family"] for f in c.get("/api/fonts").json()["fonts"]] == [fam]
+    assert c.get("/api/fonts/file", params={"family": fam}).content == before
+    assert c.get("/api/fonts/file", params={"family": "Nope"}).status_code == 404
+
+    sid = made["id"]
+    pack = publish.title_thumbnail(sid, "In my font", "bold", "middle", font=fam)
+    assert pack["thumb"]["font"] == fam and Path(pack["thumbnail"]).exists()
+    narrate.save(sid, [{"start": 0, "end": 2, "text": "In my font"}])
+    assert narrate.render(sid, captions=True, font=fam)["id"]
+    with pytest.raises(ValueError):
+        publish.title_thumbnail(sid, "x", "bold", "top", font="Bad,Name'")
+
+    assert c.delete("/api/fonts", params={"family": fam}).json()["removed"] == 1
+    assert c.get("/api/fonts").json()["fonts"] == [] and src.exists()

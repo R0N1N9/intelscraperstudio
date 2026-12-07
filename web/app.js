@@ -710,16 +710,96 @@ function packPanel(s) {
   return `<div class="pack" data-pack="${s.id}">
     <div class="row-sw"><span class="eyebrow">Ready to post</span><span class="scenes">${(p.fits || []).map((f) => `<span class="chip good">${esc(f)}</span>`).join('')}</span></div>
     <div class="pack-grid">
-      ${p.thumbnail ? `<img class="pack-thumb r${s.aspect.replace(':', 'x')}" src="/api/stories/${s.id}/thumbnail?v=${s.id}" alt="Thumbnail" loading="lazy">` : ''}
+      <div class="pack-th">${p.thumbnail ? `<img class="pack-thumb r${s.aspect.replace(':', 'x')}" src="/api/stories/${s.id}/thumbnail?v=${encodeURIComponent(JSON.stringify(p.thumb || s.id))}" alt="Thumbnail" loading="lazy">` : ''}<button class="btn sm" data-thumb>Title thumbnail…</button></div>
       <div class="stack" style="gap:8px;min-width:0;flex:1">
         <div class="field"><label>Title</label><input class="input" data-f="title" value="${esc(p.title)}" maxlength="100"></div>
         <div class="field"><label>Caption</label><textarea class="input" data-f="caption" rows="2">${esc(p.caption)}</textarea></div>
         <div class="field"><label>Hashtags</label><input class="input mono" data-f="hashtags" value="${esc((p.hashtags || []).join(' '))}" style="font-size:12px"></div>
       </div>
     </div>
+    <div class="th-make" data-thbox hidden></div>
     <div class="row-sw"><span class="dim" style="font-size:11.5px">Written by ${esc(p.writer === 'template' ? 'a simple template' : p.writer)} · saved beside the video as .jpg and .txt</span>
       <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn sm" data-save>Save</button><button class="btn sm" data-copy>Copy caption</button>${links.map((l) => `<a class="btn sm primary" href="${l[1]}" target="_blank" rel="noopener" data-post>${l[0]}</a>`).join('')}</span></div>
   </div>`;
+}
+
+// Fonts you imported. The picker lists them, loads them for previews, and can import more.
+const fontLib = { list: null, loaded: new Set() };
+async function fontList(fresh) {
+  if (!fontLib.list || fresh) fontLib.list = (await api('/fonts')).fonts;
+  for (const f of fontLib.list) {
+    if (fontLib.loaded.has(f.family)) continue;
+    fontLib.loaded.add(f.family);
+    new FontFace(f.family, `url(/api/fonts/file?family=${encodeURIComponent(f.family)})`).load().then((x) => document.fonts.add(x)).catch(() => {});
+  }
+  return fontLib.list;
+}
+const fontOptions = (list, cur, usual) => `<option value="">${usual}</option>${list.map((f) => `<option value="${esc(f.family)}" ${cur === f.family ? 'selected' : ''} style="font-family:'${esc(f.family)}'">${esc(f.family)}</option>`).join('')}<option value="+">Import font files…</option>${cur && list.some((f) => f.family === cur) ? '<option value="-">Remove this font from the app</option>' : ''}`;
+// Handles the two action rows of a font <select>. Returns the chosen family ('' = usual), or null when the list changed and must be redrawn.
+async function fontPicked(sel, cur) {
+  if (sel.value === '+') {
+    const files = await new Promise((done) => { const i = document.createElement('input'); i.type = 'file'; i.accept = '.ttf,.otf'; i.multiple = true; i.onchange = () => done([...i.files]); i.oncancel = () => done([]); i.click(); });
+    let last = cur, bad = 0;
+    for (const f of files) {
+      const res = await fetch(`/api/fonts?name=${encodeURIComponent(f.name)}`, { method: 'PUT', body: f });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) last = d.family; else { bad++; toast(d.detail || `${f.name} could not be imported`); }
+    }
+    if (files.length > bad) toast(`${plural(files.length - bad, 'font file')} imported. Your original files were not changed.`);
+    await fontList(true);
+    return { family: last, redraw: true };
+  }
+  if (sel.value === '-') {
+    await api(`/fonts?family=${encodeURIComponent(cur)}`, { method: 'DELETE' });
+    await fontList(true); toast('Removed from the app. Your original font file is untouched.');
+    return { family: '', redraw: true };
+  }
+  return { family: sel.value, redraw: false };
+}
+
+// Make a thumbnail with the title on it, from the frame that best matches the words.
+async function thumbMaker(el, id, title) {
+  const box = $('[data-thbox]', el);
+  if (!box.hidden) { box.hidden = true; return; }
+  box.hidden = false; box.innerHTML = '<span class="dim">Looking for the frame that fits the title…</span>';
+  let o;
+  try { o = await api(`/stories/${id}/thumbnail/options?title=${encodeURIComponent(title)}`); } catch (e) { box.innerHTML = `<span class="dim">${esc(e.message)}</span>`; return; }
+  const now = o.now || {};
+  let fl = await fontList().catch(() => []);
+  const t = { font: now.font && fl.some((f) => f.family === now.font) ? now.font : '', title: now.title || o.title, style: now.style && now.style !== 'plain' ? now.style : 'bold', place: now.place || 'bottom', pick: o.best };
+  if (now.at != null) { const i = o.frames.findIndex((f) => Math.abs(f.at - now.at) < 0.06); if (i >= 0) t.pick = i; }
+  const draw = () => {
+    box.innerHTML = `
+      <div class="th-row">
+        <div class="field" style="flex:2;min-width:180px"><label>Words on the thumbnail</label><input class="input" data-tt maxlength="70" value="${esc(t.title)}"></div>
+        <div class="field"><label>Look</label><select class="input" data-ts>${Object.entries(o.styles).map(([k, n]) => `<option value="${k}" ${t.style === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="plain" ${t.style === 'plain' ? 'selected' : ''}>No words: the frame only</option></select></div>
+        <div class="field"><label>Font</label><select class="input" data-tf style="max-width:190px">${fontOptions(fl, t.font, 'The look’s own font')}</select></div>
+        <div class="field"><label>Words sit at the</label><select class="input" data-tp>${o.places.map((k) => `<option value="${k}" ${t.place === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
+      </div>
+      <div class="field"><label>Frame · ${o.matched ? 'the one marked is the closest match to the words' : 'the one marked is the best-scored shot (turn on content search to match the words)'}</label>
+        <div class="th-frames" role="radiogroup">${o.frames.map((f, i) => `<button role="radio" aria-checked="${i === t.pick}" data-fr="${i}" title="${esc(f.name)} · ${fmtDur(f.at)}"><img src="/api/clips/${f.clip_id}/thumb" alt="${esc(f.name)}" loading="lazy">${i === o.best ? `<span class="badge">${o.matched ? 'Best match' : 'Best shot'}</span>` : ''}</button>`).join('')}</div></div>
+      <div class="row-sw"><button class="btn sm" data-tm>Find the frame for these words</button><span style="display:flex;gap:6px"><button class="btn sm ghost" data-tx>Close</button><button class="btn sm primary" data-tg>Make thumbnail</button></span></div>`;
+    $('[data-tt]', box).oninput = (ev) => (t.title = ev.target.value);
+    $('[data-ts]', box).onchange = (ev) => (t.style = ev.target.value);
+    $('[data-tp]', box).onchange = (ev) => (t.place = ev.target.value);
+    $('[data-tf]', box).onchange = async (ev) => { const r = await fontPicked(ev.target, t.font); t.font = r.family; if (r.redraw) { fl = fontLib.list; draw(); } };
+    $$('[data-fr]', box).forEach((b) => (b.onclick = () => { t.pick = +b.dataset.fr; $$('[data-fr]', box).forEach((x) => x.setAttribute('aria-checked', x === b)); }));
+    $('[data-tx]', box).onclick = () => (box.hidden = true);
+    $('[data-tm]', box).onclick = async () => { try { const n = await api(`/stories/${id}/thumbnail/options?title=${encodeURIComponent(t.title)}`); o.frames = n.frames; o.best = n.best; o.matched = n.matched; t.pick = n.best; draw(); } catch (e) { toast(e.message); } };
+    $('[data-tg]', box).onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const p = await api(`/stories/${id}/thumbnail`, { method: 'POST', body: { title: t.title, style: t.style, place: t.place, at: o.frames[t.pick]?.at ?? null, font: t.font || null } });
+        const s = state.stories.find((x) => x.id === +id); if (s) s.pack = p;
+        let img = $('.pack-thumb', el);
+        if (!img) { img = document.createElement('img'); img.className = `pack-thumb r${(s?.aspect || '16:9').replace(':', 'x')}`; img.alt = 'Thumbnail'; $('.pack-th', el).prepend(img); }
+        img.src = `/api/stories/${id}/thumbnail?v=${Date.now()}`;
+        toast('Thumbnail saved beside the video as a .jpg');
+      } catch (e) { toast(e.message); }
+      ev.target.disabled = false;
+    };
+  };
+  draw();
 }
 
 function stylePanel() {
@@ -812,6 +892,7 @@ render.stories = () => {
     const val = (f) => $(`[data-f="${f}"]`, el).value;
     const save = async () => { const p = await api(`/stories/${id}/pack`, { method: 'PATCH', body: { title: val('title'), caption: val('caption'), hashtags: val('hashtags').split(/[\s,]+/).filter(Boolean) } }); const s = state.stories.find((x) => x.id === +id); if (s) s.pack = p; $('[data-f="hashtags"]', el).value = p.hashtags.join(' '); return p; };
     const copy = async () => { const p = await save(); const txt = `${p.caption}\n\n${p.hashtags.join(' ')}`; try { await navigator.clipboard.writeText(txt); return true; } catch { return false; } };
+    $('[data-thumb]', el).onclick = () => thumbMaker(el, id, val('title'));
     $('[data-save]', el).onclick = () => save().then(() => toast('Saved. The .txt file beside the video was updated.')).catch((e) => toast(e.message));
     $('[data-copy]', el).onclick = async () => toast((await copy()) ? 'Caption and hashtags copied' : 'Could not copy. Select the text and copy it by hand.');
     $$('[data-post]', el).forEach((a) => (a.onclick = async () => { const ok = await copy().catch(() => false); api(`/stories/${id}/reveal`, { method: 'POST' }).catch(() => {}); toast(ok ? 'Caption copied and the video folder is open. Drop the file into the upload page.' : 'The video folder is open. Drop the file into the upload page.'); }));
@@ -1297,7 +1378,7 @@ function drawTopo() {
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS });
-const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS });
+const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked });
 
 // ------------------------------------------------------------ boot
 (async function boot() {
