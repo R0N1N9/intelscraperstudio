@@ -174,6 +174,8 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Variety in an automatic cut.** Stories made by the app keep look-alike shots apart and never set two drone shots side by side: the repeat changes places with a later shot of the same scene, and the same shot taken twice is used once. The note under the story says what was moved. It goes by the pictures content search has already looked at, so it is sharper once that has run. Settings has a switch for it; videos made from clips you picked are left as picked.
 
+**More than one cut from a long clip.** When a story would run short of its length, long clips give further cuts from their other good moments: as steady and sharp as the clip's best one (at least three quarters as good), well apart from it, in the order they were filmed, with another shot set between them where the scene has one. Up to three extra cuts a clip. A clip that is good only once is still used once.
+
 **What indexing makes.** Stories made while indexing are cut from video only. Settings has *Stories made while indexing are cut from* (video only, video with photos set between the clips, or film and photos as they come) and the *Make photo compilations while indexing* switch.
 
 **Small things.** Quit is red and Restart is amber, and both ask before they act, as does cancelling a task. *Mark cuts* in the music library is a filled button. The story list in the Video editor shows each story's thumbnail and the whole row opens it. Video posts in Approve posts play in place with the play button.

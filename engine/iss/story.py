@@ -531,6 +531,65 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
     return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
+RECUTS_MAX = 3     # extra cuts one clip can give
+RECUT_GOOD = 0.75  # an extra moment must be at least this good next to the clip's best one
+
+
+def more_moments(c: dict, seg: dict, want: int = RECUTS_MAX) -> list[dict]:
+    """Other good moments of a long clip, as extra cuts: the same length as its main cut, well apart from it and
+    from each other, and nearly as steady and sharp. Goes by the quality the analysis measured along the clip."""
+    q = (c.get("metrics") or {}).get("quality_curve") or []
+    dur, length = float(c.get("duration") or 0), float(seg["length"])
+    if c["kind"] != "video" or len(q) < 10 or dur < 2.5 * length + 2 or want < 1:
+        return []
+    per = dur / len(q)
+    w = max(1, round(length / per))
+    mean = lambda a: sum(q[a:a + w]) / w  # noqa: E731
+    a0 = seg["win"][0]
+    b0 = min(seg["win"][1], a0 + max(length, seg["win"][1] - seg["win"][0]))
+    main = max(mean(min(len(q) - w, max(0, int(a0 / per)))), 1e-6)
+    gap = max(3.0, length)
+    taken = [(a0, b0)]
+    out = []
+    for a in sorted(range(0, len(q) - w + 1), key=lambda a: -mean(a)):
+        if len(out) >= min(want, RECUTS_MAX) or mean(a) < RECUT_GOOD * main:
+            break
+        t0, t1 = a * per, min(dur, a * per + length)
+        if t1 - t0 < length - 0.05 or any(t0 < y + gap and t1 > x - gap for x, y in taken):
+            continue
+        taken.append((t0, t1))
+        out.append({**seg, "win": [round(t0, 3), round(t1, 3)], "length": length, "again": True})
+    return sorted(out, key=lambda s: s["win"][0])
+
+
+def add_recuts(scenes: list[dict], clips: dict[int, dict], need: float, notes: list[str] | None = None) -> int:
+    """Fill a story that would run short with further moments of its long clips. The cuts of one clip stay in the
+    order they were filmed, with another shot between them where the scene has one."""
+    added = 0
+    order = sorted(((sc, s) for sc in scenes for s in sc["segments"] if s["kind"] == "video"),
+                   key=lambda x: -float(clips.get(x[1]["clip_id"], {}).get("duration") or 0))
+    for sc, s in order:
+        if need <= 0:
+            break
+        c = clips.get(s["clip_id"])
+        if not c:
+            continue
+        extra = more_moments(c, s, min(RECUTS_MAX, int(-(-need // s["length"]))))
+        if not extra:
+            continue
+        segs = sc["segments"]
+        k = next(i for i, x in enumerate(segs) if x is s)
+        cuts = sorted([s, *extra], key=lambda x: x["win"][0])
+        segs.pop(k)
+        for n, x in enumerate(cuts):
+            segs.insert(min(len(segs), k + 2 * n), x)
+        need -= sum(x["length"] for x in extra)
+        added += len(extra)
+    if added and notes is not None:
+        notes.append(f"{added} more {'cut' if added == 1 else 'cuts'} taken from other good moments of the longer clips")
+    return added
+
+
 ALIKE = 0.90       # two pictures this close show much the same thing
 SAME_SHOT = 0.96   # and this close they are the same shot taken twice
 
@@ -582,7 +641,7 @@ def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = N
                 segs.insert(i, segs.pop(j))
                 moved += 1
                 i += 1
-            elif i and near(prev, segs[i]) >= SAME_SHOT and len(segs) > 2:
+            elif i and prev["clip_id"] != segs[i]["clip_id"] and near(prev, segs[i]) >= SAME_SHOT and len(segs) > 2:
                 weaker = i if segs[i]["score"] <= prev["score"] or id(prev) in keep or i == 1 else i - 1
                 segs.pop(weaker)
                 dropped += 1
@@ -738,6 +797,10 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             segs.remove(lead)
             segs.insert(0, lead)
         scenes.append({"label": _scene_label(group), "segments": segs})
+    if cfg.get("story_recuts", True):
+        have = sum(s["length"] for sc in scenes for s in sc["segments"])
+        if have < target * 0.9:
+            add_recuts(scenes, {c["id"]: c for c in usable}, target - have, notes)
     if use == "both" and not arranged:
         # photos taken on their own, away from any filming, join the nearest scene that has film, so that
         # every photo sits between clips

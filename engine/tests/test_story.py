@@ -207,3 +207,28 @@ def test_variety_keeps_look_alike_and_drone_shots_apart():
     # nothing alike: nothing changes; photos and film are never compared
     sc = [{"segments": [seg(1), seg(2, kind="photo"), seg(3)]}]
     assert story.vary(sc, vecs={1: a, 2: a, 3: b}) == {"moved": 0, "dropped": 0}
+
+
+
+def test_a_long_clip_gives_more_than_one_cut():
+    from iss import story
+
+    q = [0.2] * 60
+    for a in (5, 30, 50):                      # three good stretches in a two-minute clip
+        q[a:a + 4] = [0.9] * 4
+    long = {"id": 1, "kind": "video", "duration": 120.0, "metrics": {"quality_curve": q}}
+    seg = {"clip_id": 1, "kind": "video", "win": [10.0, 18.0], "length": 4.0, "score": 80, "aerial": False}
+    more = story.more_moments(long, seg)
+    assert [round(s["win"][0]) for s in more] == [60, 100] and all(s["again"] and s["length"] == 4.0 for s in more)
+    assert story.more_moments(long, seg, want=1)[0]["win"][0] in (60.0, 100.0)
+    assert story.more_moments({**long, "duration": 12.0}, seg) == []                 # too short to cut twice
+    flat = {**long, "metrics": {"quality_curve": [0.9] * 4 + [0.1] * 56}}
+    assert story.more_moments(flat, {**seg, "win": [0.0, 8.0]}) == []                # nothing else is good enough
+    other = {"clip_id": 2, "kind": "video", "win": [0.0, 3.0], "length": 3.0, "score": 50, "aerial": False}
+    third = {**other, "clip_id": 3}
+    scenes = [{"segments": [seg, other, third]}]
+    notes = []
+    assert story.add_recuts(scenes, {1: long, 2: {"id": 2, "kind": "video", "duration": 3.0}}, 6.0, notes) == 2
+    got = [(s["clip_id"], round(s["win"][0])) for s in scenes[0]["segments"]]
+    assert got == [(1, 10), (2, 0), (1, 60), (3, 0), (1, 100)] and "2 more cuts" in notes[0]   # in order, with shots between
+    assert story.add_recuts([{"segments": [dict(seg)]}], {1: long}, 0, []) == 0      # long enough already

@@ -211,3 +211,6 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   what is taken in goes by the time recorded inside the file. The two can differ for files that were copied or
   edited later. Every new file is still opened once to read its recorded time, so a narrow range on a very large
   drive saves the scoring time, not the look-through.
+- **Variety and extra cuts** judge pictures, not meaning. Look-alike is measured on one frame per clip (the one
+  content search looked at), so two different moments of one long take can still resemble each other; extra cuts
+  are chosen for steadiness, focus and light along the clip, not for what happens in them.
