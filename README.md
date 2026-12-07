@@ -441,6 +441,10 @@ it before you paste it if that matters.
 - **Touch up** (on a story and in the editor) makes a new version of the same cut with a mood (Polished, Golden
   hour, Moody, Cinema, Faded, Dreamy, Crisp and more: light colour grades), the clips matched to each other in
   colour and contrast, and optional 2.39:1 cinema bars. The default stays natural, as it came out of the camera.
+- **Automatic videos** (Studio, top of the Music library, and in the index and import dialogs): *One video from* each
+  shoot, or footage within a day, 3 days, a week, 2 weeks or a month, a *Length*, and *Made from*: video
+  clips only, video with photos, photos only, or everything in the order shot. The same bar is on the Studio
+  screen. Every video the app makes on its own goes by these.
 - Stories can be filtered by the song they use. **Regenerate** (on a story and in the editor) makes a fresh
   version with the same song: the cuts retimed, more footage from around that time, or both, always in the
   order it was filmed.

@@ -211,7 +211,7 @@ function installDrop() {
 async function startImport(path) {
   const ask = await askWhatToTake(path, 'import');
   if (ask === false) return;
-  try { await api('/import', { method: 'POST', body: { path, stories: ask.stories, ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
+  try { await api('/import', { method: 'POST', body: { path, stories: ask.stories, ...(ask.auto || {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 // Which devices a story draws its film from: a menu, and sliders for your own mix.
@@ -237,6 +237,21 @@ function mixWire(id, onChange = () => {}) {
   $('#' + id).onchange = () => { box.hidden = $('#' + id).value !== 'custom'; onChange(); };
   $$('[data-mix]', box).forEach((x) => (x.oninput = () => { shares(); onChange(); }));
 }
+// What one automatic video is made from, and how long it is. Kept in Settings; every automatic video goes by it.
+const SPAN_OPTS = [[0, 'each shoot on its own'], [1, 'footage within a day'], [3, 'footage within 3 days'], [7, 'footage within a week'], [14, 'footage within 2 weeks'], [30, 'footage within a month']];
+const USE_OPTS = [['video', 'video clips only'], ['both', 'video with photos between the clips'], ['photos', 'photos only'], ['asis', 'film and photos in the order shot']];
+const LEN_OPTS = [[0, 'as long as the footage makes it'], [15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes']];
+function autoHtml(c, id) {
+  const span = +(c.story_span_days || 0), secs = +(c.story_seconds || 0);
+  const use = c.index_story_use || 'video';
+  return `<span class="auto-opts" id="${id}"><label>Made from <select class="input sm" data-use style="width:auto">${USE_OPTS.map(([v, l]) => `<option value="${v}" ${v === use ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label>One video from <select class="input sm" data-span style="width:auto">${SPAN_OPTS.map(([v, l]) => `<option value="${v}" ${v === span ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label>Length <select class="input sm" data-secs style="width:auto">${LEN_OPTS.map(([v, l]) => `<option value="${v}" ${v === secs ? 'selected' : ''}>${l}</option>`).join('')}${LEN_OPTS.some(([v]) => v === secs) ? '' : `<option value="${secs}" selected>${fmtDur(secs)}</option>`}</select></label></span>`;
+}
+function autoRead(id) { const el = $('#' + id); return el ? { story_span_days: +$('[data-span]', el).value, story_seconds: +$('[data-secs]', el).value, index_story_use: $('[data-use]', el).value } : {}; }
+function autoWire(id) {
+  const el = $('#' + id);
+  if (el) $$('select', el).forEach((x) => (x.onchange = async () => { try { await api('/config', { method: 'PUT', body: autoRead(id) }); if (state.status?.config) Object.assign(state.status.config, autoRead(id)); toast('Automatic videos will go by that from now on.'); } catch (e) { toast(e.message); } }));
+}
 const DEVICE_KINDS = [['camera', 'Cameras', 'Sony, Canon, Fujifilm and other cameras'], ['phone', 'Phones and tablets', 'iPhone, Pixel, Galaxy and other phones'], ['drone', 'Drones', 'Mavic, Mini, Air and other drones'], ['action', 'Action cameras', 'GoPro, Osmo Action, Insta360'], ['unknown', 'Unknown devices', 'files that do not say what made them']];
 // Before indexing: which sorts of device to take in. Resolves to a list, null for everything, or false if cancelled.
 // Before an import or an index: which stretch of time to take in, and (for an index) which kinds of device.
@@ -260,10 +275,14 @@ function askWhatToTake(path, mode) {
       <span class="dim" style="font-size:12px">Each file says which device made it. Files from the sorts you leave out are skipped for now; index the same drive again to take them in later. Nothing on the drive is changed.</span>` : ''}
       ${index ? `<div class="stack" style="gap:6px"><b>What to do</b>
         <span class="dim" style="font-size:12.5px"><b>Index</b> lists the files chosen above in the app, without reading through them. <b>Analyze</b> scores what is indexed from here and not yet analyzed, and finds the best moments. <b>Make videos</b> cuts a video for each shoot from here that is analyzed and has none yet. <b>All three</b> does them one after another, which takes the longest. Any of them can be paused or cancelled from the progress bar once it is running.</span></div>` : ''}
+      <div class="stack" style="gap:6px"><b>Videos made here</b><div data-auto></div>
+        <span class="dim" style="font-size:12px">“Footage within a week” puts every shoot that began within a week of the first into one video, earliest first. Used when a video is made${index ? ' (Make videos, All three)' : ''}; also kept as the setting for every automatic video.</span></div>
       <div class="stack" style="gap:8px" ${index ? 'hidden' : ''}><b>Then</b>
         <label class="kind-row"><input type="checkbox" data-make ${localStorage.getItem('iss.takeStories') === '1' ? 'checked' : ''}><span><b>Also make a video of each shoot</b><small>Off: the files are ${index ? 'indexed' : 'imported'} and scored so they are in the app, and you make videos when you want them, in Find &amp; build or Stories. On: a video is cut for every shoot that gets new footage, which takes much longer.</small></span></label></div>
       <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button>${index ? `<button class="btn key" data-ok data-steps="index" title="List the files in the app. Nothing is scored and no video is made.">Index</button><button class="btn key" data-steps="analyze" title="Score what is already indexed from here and waiting. Nothing new is indexed.">Analyze</button><button class="btn key" data-steps="stories" title="Make a video for each shoot from here that is analyzed and has no video yet.">Make videos</button><button class="btn primary" data-steps="index,analyze,stories">All three</button>` : '<button class="btn primary" data-ok>Start importing</button>'}</span></div></div>`;
     document.body.append(bg);
+    $('[data-auto]', bg).innerHTML = autoHtml(state.status?.config || {}, 'takeAuto'); autoWire('takeAuto');
+    const auto = () => { const a = autoRead('takeAuto'); return a.story_span_days == null ? {} : { span_days: a.story_span_days, seconds: a.story_seconds, use: a.index_story_use }; };
     const picked = () => $$('[data-kind]:checked', bg).map((x) => x.dataset.kind);
     const check = () => { const n = index ? picked().length : 1; $('[data-ok]', bg).disabled = !n; const all = $('[data-steps="index,analyze,stories"]', bg); if (all) all.disabled = !n; $('[data-none]', bg).textContent = n ? '' : 'Choose at least one sort of device to index'; };
     const strip = (days) => {
@@ -291,7 +310,7 @@ function askWhatToTake(path, mode) {
     const go = (steps) => {
       const p = picked();
       localStorage.setItem('iss.indexKinds', JSON.stringify(p));
-      close({ kinds: p.length === DEVICE_KINDS.length || !p.length ? null : p, range, stories: steps.includes('stories'), steps });
+      close({ kinds: p.length === DEVICE_KINDS.length || !p.length ? null : p, range, stories: steps.includes('stories'), steps, auto: auto() });
     };
     if (index) $$('[data-steps]', bg).forEach((b) => (b.onclick = () => go(b.dataset.steps.split(','))));
     else $('[data-ok]', bg).onclick = () => {
@@ -299,7 +318,7 @@ function askWhatToTake(path, mode) {
       if (index) localStorage.setItem('iss.indexKinds', JSON.stringify(p));
       const make = $('[data-make]', bg).checked;
       localStorage.setItem('iss.takeStories', make ? '1' : '0');
-      close({ kinds: !index || p.length === DEVICE_KINDS.length ? null : p, range, stories: make });
+      close({ kinds: !index || p.length === DEVICE_KINDS.length ? null : p, range, stories: make, auto: auto() });
     };
     check(); $(index ? '[data-steps="index,analyze,stories"]' : '[data-ok]', bg).focus();
   });
@@ -307,7 +326,7 @@ function askWhatToTake(path, mode) {
 async function startIndex(path) {
   const ask = await askWhatToTake(path, 'index');
   if (ask === false) return;
-  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, steps: ask.steps, ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast(ask.steps.length === 1 && ask.steps[0] === 'analyze' ? 'Analyzing what is indexed from here.' : ask.steps.length === 1 && ask.steps[0] === 'stories' ? 'Making videos from what is analyzed. They appear on the Stories screen.' : 'Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, steps: ask.steps, ...(ask.auto || {}), ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast(ask.steps.length === 1 && ask.steps[0] === 'analyze' ? 'Analyzing what is indexed from here.' : ask.steps.length === 1 && ask.steps[0] === 'stories' ? 'Making videos from what is analyzed. They appear on the Stories screen.' : 'Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startStory(shootId, prompt = '', use = '') {
@@ -362,6 +381,7 @@ render.studio = () => {
       <div class="panel pad stack"><div class="t"><span class="eyebrow">Processing</span><h2>Jobs</h2></div><div id="jobList"></div></div>
     </div>
     <div class="stack">
+      <div class="auto-bar" style="margin-bottom:10px"><b style="font-weight:500">Automatic videos</b><span id="stuAutoBox"></span><span class="dim" style="font-size:12px">Used by “Check for new files”, indexing and importing whenever they make videos.</span></div>
       <div class="head"><h2>Your shoots</h2>${state.shoots.length ? `<a class="btn ghost sm" href="#review">Review clips</a>` : ''}</div>
       ${state.shoots.length ? `<div class="shoots">${state.shoots.map(shootCard).join('')}</div>` : `<div class="empty"><b>No shoots yet</b><span>Import a card or a folder of clips. intelscraperstudio copies and backs them up, then scores every clip.</span></div>`}
     </div>`;
@@ -370,6 +390,7 @@ render.studio = () => {
   $('[data-pick-index]', v).onclick = async () => { const p = await pickFolder('Index a drive in place', 'Choose a drive or folder. Files stay where they are; nothing on it is changed.'); if (p) startIndex(p); };
   $('[data-pick-footage]', v).onclick = async () => { const p = await pickFolder('Import a folder of clips', 'Choose a card, or any folder. Subfolders are included.'); if (p) startImport(p); };
   $('[data-pick-music]', v).onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
+  if ($('#stuAutoBox')) { $('#stuAutoBox').innerHTML = autoHtml(state.status?.config || {}, 'stuAuto'); autoWire('stuAuto'); }
   $$('[data-shoot]', v).forEach((b) => (b.onclick = () => {   // straight to that shoot: its clips, or its photos when it has no video
     const s = state.shoots.find((x) => x.id === +b.dataset.shoot);
     state.sel = 0; state.psel = 0; state.filter = 'all'; state.pfilter = 'all';
@@ -1730,11 +1751,13 @@ render.music = () => {
     <div data-jobs="compose music" hidden></div>
     <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there; <kbd>Space</kbd> pauses and plays.</span>
     <div class="panel"><div class="tracks" id="trackList"></div></div>
+    <div class="panel pad auto-bar"><b style="font-weight:500">Automatic videos</b><span id="musAutoBox"><span class="dim">…</span></span><span class="dim" style="font-size:12px">How far apart footage may have been shot to share one video, and how long each video is. Used whenever the app makes videos on its own: after indexing or importing, and Make videos.</span></div>
     <details class="types" id="plBox" ${state.plOpen ? 'open' : ''}><summary><span>Playlists from Spotify</span><span class="chip" id="plSum">…</span></summary><div id="plList" class="stack" style="gap:10px;padding:12px"></div></details>
     <details class="types" id="sfxBox" ${state.sfxOpen ? 'open' : ''}><summary><span>Sound effects library</span><span class="chip" id="sfxSum">…</span></summary><div id="sfxList" class="sfx-list"></div></details>`;
   drawSfx();
   drawPlaylists();
   $('#plBox').ontoggle = () => { state.plOpen = $('#plBox').open; };
+  $('#musAutoBox').innerHTML = autoHtml(state.status?.config || {}, 'musAuto'); autoWire('musAuto');
   $('#genGo').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await api('/music/generate', { method: 'POST', body: { vibe: $('#genVibe').value, seconds: +$('#genLen').value } }); toast('Composing. The new track appears in the list when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
   $('#musSort').onchange = () => { state.musSort = $('#musSort').value; drawTracks(); };
@@ -2073,7 +2096,7 @@ render.settings = () => {
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available. Turning this off makes analysis much faster; clips then play from the original files while reviewing.')}
       <div class="field"><label for="anWorkers">Files analyzed at the same time</label><select class="input" id="anWorkers" style="max-width:260px">${[[0, 'Automatic (from this computer’s processor)'], [1, '1 (slowest, lightest on the PC)'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8']].map(([k, n]) => `<option value="${k}" ${(c.analyze_workers || 0) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="field"><label for="stMix">Which devices a story takes its film from</label>${mixHtml('stMix', c.story_mix || { mode: 'auto' })}<span class="dim" style="font-size:12px">Used when the app chooses the clips: stories made while indexing, <i>Build story</i> and <i>Describe the edit</i>. A video you make from clips you picked yourself uses what you picked, unless you choose a mix there.</span></div>
-      <div class="field"><label for="idxUse">Stories made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Stories screen.</span></div>
+      <div class="field"><label for="idxUse">Stories made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['photos', 'Photos only'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Stories screen.</span></div>
       ${sw('swSpeed', c.story_speed, 'Slow motion and speed-ups where a shot suits them', 'In automatic cuts: at most one shot in four is slowed, and only footage filmed at 50 frames a second or more, so it stays smooth. Long steady moves (a drone pass, a walk) play at double speed. A shot whose speed changes plays without its own sound.')}
       ${sw('swShapes', c.story_split_shapes !== false, 'A vertical video from vertical footage', 'When stories are made automatically and a shoot holds both, the horizontal clips make the wide video and the clips filmed upright make their own vertical one for phones and reels. Off: everything goes into one wide video, with bars beside the upright clips.')}
       ${sw('swArc', c.story_arc !== false, 'Shape each video as a story', 'Each scene opens on a wide or aerial shot when it has one, wide, people and close shots alternate instead of standing three in a row, and the video ends on people walking away when the last scene has such a shot. Scenes stay in the order they were filmed and no shot moves more than a quarter of an hour, so the light and the time of day stay together.')}

@@ -548,3 +548,48 @@ def test_index_analyze_and_make_videos_one_step_at_a_time(home, cards, tmp_path)
     assert len(r["stories"]) == 1 and r["steps"] == ["stories"]
     with pytest.raises(ValueError):
         story.drive_pipeline(root, steps=["polish"])
+
+
+def test_automatic_videos_over_several_shoots_and_at_a_length(home, cards, tmp_path):
+    from iss import config, story
+    root = tmp_path / "drive"
+    shutil.copytree(cards["sony"], root)
+    story.drive_pipeline(root, steps=["index", "analyze"])
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND status='analyzed' ORDER BY id")]
+        con.execute("UPDATE clips SET user_verdict='keep', similar_to=NULL")
+        first = con.execute("SELECT shoot_id FROM clips WHERE id=?", (ids[0],)).fetchone()[0]
+        con.execute("UPDATE shoots SET started_at='2025-07-04T10:00:00+00:00' WHERE id=?", (first,))
+        second = con.execute("INSERT INTO shoots (name, started_at) VALUES ('Later', '2025-07-06T10:00:00+00:00')").lastrowid
+        far = con.execute("INSERT INTO shoots (name, started_at) VALUES ('Far', '2025-09-01T10:00:00+00:00')").lastrowid
+        con.execute("UPDATE clips SET recorded_at='2025-07-04T10:00:00+00:00'")
+        con.execute("UPDATE clips SET shoot_id=?, recorded_at='2025-07-06T10:00:00+00:00' WHERE id IN (?, ?)", (second, ids[-1], ids[-2]))
+    assert story.span_groups([far, second, first], 0) == [[first], [second], [far]]
+    assert story.span_groups([far, second, first], 1) == [[first], [second], [far]]
+    assert story.span_groups([far, second, first], 3) == [[first, second], [far]]
+    assert story.span_groups([far, second, first], 90) == [[first, second, far]]
+    res = story.stories_for_shoots({first, second}, {}, span_days=3, seconds=6)
+    assert len(res["stories"]) == 1 and res["stories"][0]["title"] == "Jul 4 – Jul 6, 2025"
+    assert res["stories"][0]["duration"] <= 8
+    with db.session() as con:
+        plan = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (res["stories"][0]["id"],)).fetchone())["plan"]
+    used = {s["clip_id"] for sc in plan["scenes"] for s in sc["segments"]}
+    assert used & {ids[-1], ids[-2]} and used - {ids[-1], ids[-2]}        # footage of both shoots
+    assert any("2 shoots" in n for n in plan["notes"])
+    config.save({"story_span_days": 0, "story_seconds": 0})
+    own = story.stories_for_shoots({first, second}, {})                 # the setting: each shoot its own video
+    assert all(s["shoot_id"] in (first, second) for s in own["stories"]) and own["stories"]
+    c = TestClient(server.app)
+    assert c.put("/api/config", json={"story_span_days": 7, "story_seconds": 60}).status_code == 200
+    assert config.load()["story_span_days"] == 7 and config.load()["story_seconds"] == 60
+    assert c.put("/api/config", json={"story_span_days": -1}).status_code == 400
+    assert c.put("/api/config", json={"story_seconds": 2}).status_code == 400
+    assert c.post("/api/index", json={"path": str(root), "span_days": 999}).status_code == 400
+    assert c.post("/api/index", json={"path": str(root), "use": "paintings"}).status_code == 400
+    assert c.put("/api/config", json={"index_story_use": "photos"}).status_code == 200
+    none = story.stories_for_shoots({first, second}, {})        # photos only, and these shoots hold no photos
+    assert not none["stories"]
+    assert story.stories_for_shoots({first}, {}, span_days=0, use="video")["stories"]
+    with pytest.raises(ValueError):
+        story.stories_for_shoots({first}, {}, use="paintings")
+

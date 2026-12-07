@@ -33,6 +33,8 @@ def _defaults() -> dict:
         "index_photo_stories": False,
         "story_recuts": True,   # a long clip gives more than one cut when the story would otherwise run short
         "music_playlists": True,    # prefer a song you added to a playlist around when the footage was shot
+        "story_span_days": 0,       # an automatic video takes: 0 = one shoot; else every shoot within this many days
+        "story_seconds": 0,         # how long an automatic video is; 0 = as long as the footage makes it
         "story_arc": True,          # scenes open wide, kinds of shot alternate, the video ends on people leaving
         "story_words": "none",      # none | title | stamps | both: words set on the picture of automatic stories
         "music_amount": "breaks",   # breaks | full | little | vary: how much of a story the music covers

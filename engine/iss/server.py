@@ -25,11 +25,12 @@ from . import __version__, analyze, brief, cleanup, config, db, find, fonts, ing
 WEB = Path(__file__).resolve().parents[2] / "web"
 
 def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = None, since: float | None = None,
-                    until: float | None = None, steps: list[str] | None = None) -> dict:
+                    until: float | None = None, steps: list[str] | None = None, span_days: float | None = None,
+                    seconds: float | None = None, use: str | None = None) -> dict:
     name = root.name or root
     title = {("index",): f"Indexing {name}", ("analyze",): f"Analyzing {name}", ("stories",): f"Making videos from {name}"}.get(
         tuple(steps or ()), f"Indexing {name}")
-    return jobs.submit("index", title, lambda p: story.drive_pipeline(root, p, stories, kinds, since, until, steps))
+    return jobs.submit("index", title, lambda p: story.drive_pipeline(root, p, stories, kinds, since, until, steps, span_days, seconds, use))
 
 
 def drive_tick(seen: set[str]) -> list[dict]:
@@ -145,6 +146,8 @@ class Settings(BaseModel):
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
     music_playlists: bool | None = None     # prefer a song added to a playlist around when the footage was shot
+    story_span_days: float | None = None    # an automatic video takes every shoot within this many days; 0 = one shoot
+    story_seconds: float | None = None      # how long an automatic video is; 0 = as the footage makes it
     story_arc: bool | None = None           # shape the cut: open wide, alternate kinds of shot, end on people leaving
     story_words: str | None = None          # none | title | stamps | both
     music_amount: str | None = None         # breaks | full | little | vary
@@ -191,6 +194,7 @@ def put_config(s: Settings):
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    _span(s.story_span_days, s.story_seconds)
     if s.story_words is not None and s.story_words not in story.WORDS:
         raise HTTPException(400, f"story_words must be one of {', '.join(story.WORDS)}")
     if s.music_amount is not None and s.music_amount not in ("breaks", "full", "little", "vary"):
@@ -200,8 +204,8 @@ def put_config(s: Settings):
             s.story_mix = story.clean_mix(s.story_mix)
         except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e))
-    if s.index_story_use not in (None, "video", "both", "asis"):
-        raise HTTPException(400, "index_story_use must be video, both or asis")
+    if s.index_story_use not in (None, *story.STORY_USES):
+        raise HTTPException(400, f"index_story_use must be one of {', '.join(story.STORY_USES)}")
     if s.shake_rule not in (None, "best", "whole"):
         raise HTTPException(400, "shake_rule must be best or whole")
     if s.analyze_workers is not None and not 0 <= s.analyze_workers <= 16:
@@ -345,6 +349,16 @@ class ImportIn(BaseModel):
     since: float | None = None  # seconds since 1970: only what was recorded from here…
     until: float | None = None  # …to here
     stories: bool = False       # also cut a video for every shoot that got new files
+    span_days: float | None = None
+    seconds: float | None = None
+    use: str | None = None      # video | both | photos | asis
+
+
+def _span(span_days: float | None, seconds: float | None) -> None:
+    if span_days is not None and not 0 <= span_days <= 366:
+        raise HTTPException(400, "span_days must be between 0 and 366")
+    if seconds is not None and seconds != 0 and not 5 <= seconds <= 1800:
+        raise HTTPException(400, "seconds must be 0, or between 5 and 1800")
 
 
 def _stretch(since: float | None, until: float | None) -> None:
@@ -374,9 +388,12 @@ def start_import(body: ImportIn):
             with db.session() as con:
                 marks = ",".join("?" * len(res["clip_ids"]))
                 touched = {r[0] for r in con.execute(f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({marks})", res["clip_ids"])}
-            story.stories_for_shoots(touched, res, progress)
+            story.stories_for_shoots(touched, res, progress, body.span_days, body.seconds, body.use)
         return res
 
+    _span(body.span_days, body.seconds)
+    if body.use not in (None, *story.STORY_USES):
+        raise HTTPException(400, f"use must be one of {', '.join(story.STORY_USES)}")
     return jobs.submit("import", f"Importing {src.name or src}", work)
 
 
@@ -387,6 +404,9 @@ class IndexIn(BaseModel):
     since: float | None = None      # seconds since 1970: only what was recorded from here…
     until: float | None = None      # …to here
     steps: list[str] | None = None  # index | analyze | stories: run only these; left out = index and analyze (and stories if on)
+    span_days: float | None = None  # one video takes every shoot that began within this many days; 0 = one shoot; left out = Settings
+    seconds: float | None = None    # how long each video is; 0 = as the footage makes it; left out = Settings
+    use: str | None = None          # video | both | photos | asis: what the videos are cut from; left out = Settings
 
 
 @app.post("/api/index")
@@ -400,7 +420,10 @@ def start_index(body: IndexIn):
     _stretch(body.since, body.until)
     if body.steps is not None and (not body.steps or any(s not in story.DRIVE_STEPS for s in body.steps)):
         raise HTTPException(400, f"steps must be one or more of {list(story.DRIVE_STEPS)}")
-    return start_drive_job(src, body.stories, body.kinds, body.since, body.until, body.steps)
+    _span(body.span_days, body.seconds)
+    if body.use not in (None, *story.STORY_USES):
+        raise HTTPException(400, f"use must be one of {', '.join(story.STORY_USES)}")
+    return start_drive_job(src, body.stories, body.kinds, body.since, body.until, body.steps, body.span_days, body.seconds, body.use)
 
 
 @app.get("/api/playlists")

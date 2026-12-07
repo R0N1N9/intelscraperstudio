@@ -656,3 +656,6 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .fd-total{font-size:13px;color:var(--mute)}.fd-total b{color:var(--fg);font-weight:600}
 .pl-foot{align-items:center}
 #plFoot{border:1px solid var(--line);border-radius:var(--r-sm);padding:10px}
+.auto-opts{display:inline-flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:13px}
+.auto-opts label{display:inline-flex;gap:6px;align-items:center}
+.auto-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center}

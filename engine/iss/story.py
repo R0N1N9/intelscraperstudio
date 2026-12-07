@@ -2007,7 +2007,8 @@ def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:
 
 def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool = True,
                    kinds: list[str] | None = None, since: float | None = None, until: float | None = None,
-                   steps: list[str] | None = None) -> dict:
+                   steps: list[str] | None = None, span_days: float | None = None, seconds: float | None = None,
+                   use: str | None = None) -> dict:
     """Index a drive in place, score what's new, and cut a story for every shoot that changed.
     `steps` runs only some of that: any of "index", "analyze", "stories" (DRIVE_STEPS). Left out, it indexes and
     scores, and makes stories when `stories` is on."""
@@ -2043,33 +2044,88 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
         touched |= {r[0] for r in con.execute(
             "SELECT DISTINCT shoot_id FROM clips WHERE linked=1 AND source_root=? "
             "AND shoot_id NOT IN (SELECT shoot_id FROM stories WHERE shoot_id IS NOT NULL)", (str(root),))}
-    stories_for_shoots(touched, res, progress)
+    stories_for_shoots(touched, res, progress, span_days, seconds, use)
     progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
     return res
 
 
 DRIVE_STEPS = ("index", "analyze", "stories")
+SPANS = {0: "each shoot on its own", 1: "footage within a day", 3: "footage within 3 days", 7: "footage within a week",
+         14: "footage within 2 weeks", 30: "footage within a month"}
 
 
-def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop) -> dict:
-    """Cut a story for each of these shoots, as indexing does. Adds "stories" and "story_notes" to `res`."""
+def span_groups(shoot_ids: list[int], days: float) -> list[list[int]]:
+    """Shoots gathered for one video each: a group starts with a shoot and takes every later one that began within
+    `days` days of it. With 0 every shoot is its own group. Earliest first."""
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, started_at FROM shoots"))
+    at = {r["id"]: ingest.to_dt(r["started_at"]).timestamp() for r in rows if r.get("started_at")}
+    ids = sorted((i for i in shoot_ids if i in at), key=lambda i: at[i]) + [i for i in shoot_ids if i not in at]
+    out: list[list[int]] = []
+    for i in ids:
+        if out and days > 0 and i in at and out[-1][0] in at and at[i] - at[out[-1][0]] <= days * 86400:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
+STORY_USES = ("video", "both", "photos", "asis")     # what an automatic video is cut from
+
+
+def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop, span_days: float | None = None,
+                       seconds: float | None = None, use: str | None = None) -> dict:
+    """Cut a story for each of these shoots, as indexing does. Adds "stories" and "story_notes" to `res`.
+    `span_days` puts shoots that began within that many days of each other into one video; `seconds` is how long
+    each video should be. Left out, both come from Settings (one shoot a video, as long as the footage makes it)."""
     res.setdefault("stories", [])
     res.setdefault("story_notes", [])
+    span = float(config.load().get("story_span_days") or 0) if span_days is None else max(0.0, min(366.0, float(span_days)))
+    seconds = float(seconds if seconds is not None else config.load().get("story_seconds") or 0)
+    target = max(5.0, min(1800.0, seconds)) if seconds > 0 else None
     with db.session() as con:
         order = [r[0] for r in con.execute("SELECT id FROM shoots ORDER BY started_at")]
         filmed = {r[0] for r in con.execute("SELECT DISTINCT shoot_id FROM clips WHERE kind='video'")}
     todo = [s for s in order if s in touched]
-    made_from = config.load().get("index_story_use", "video")   # film only, unless Settings says otherwise
-    if not config.load().get("index_photo_stories", False):
+    made_from = use or config.load().get("index_story_use", "video")   # film only, unless Settings says otherwise
+    if made_from not in STORY_USES:
+        raise ValueError(f"use must be one of {', '.join(STORY_USES)}")
+    if made_from == "photos":   # photo videos: every shoot that holds photos, film or not
+        with db.session() as con:
+            shot = {r[0] for r in con.execute("SELECT DISTINCT shoot_id FROM clips WHERE kind='photo'")}
+        todo = [s for s in todo if s in shot]
+    elif not config.load().get("index_photo_stories", False):
         # Film first: shoots that hold only photos wait for "Make photo compilations".
         waiting = [s for s in todo if s not in filmed]
         todo = [s for s in todo if s in filmed]
         res["photo_shoots_waiting"] = len(waiting)
+    if span > 0:    # shoots close together in time make one video between them
+        joined = [g for g in span_groups(todo, span) if len(g) > 1]
+        for n, g in enumerate(joined):
+            with db.session() as con:
+                kinds = {"video": ("video",), "photos": ("photo",)}.get(made_from, ("video", "photo"))
+                clips = db.rows(con.execute(f"SELECT * FROM clips WHERE kind IN ({','.join('?' * len(kinds))}) "
+                                            f"AND shoot_id IN ({','.join('?' * len(g))}) ORDER BY recorded_at, id", (*kinds, *g)))
+            ids = [c["id"] for c in clips if _usable(c)]
+            dated = [ingest.to_dt(c["recorded_at"]).astimezone() for c in clips if c.get("recorded_at")]
+            a, b = (min(dated), max(dated)) if dated else (None, None)
+            title = "Selection" if not a else f"{a:%b} {a.day}, {a.year}" if a.date() == b.date() else f"{a:%b} {a.day} – {b:%b} {b.day}, {b.year}"
+            try:
+                if len(ids) < 2:
+                    raise ValueError(f"{title}: not enough usable clips for a video")
+                plan = plan_story(None, target, clip_ids=ids, title=title)
+                plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
+                res["stories"].append(render_story(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
+                todo = [s for s in todo if s not in g]
+            except ValueError as e:     # no video of the group: its shoots still get their own below
+                res["story_notes"].append(str(e))
     for i, sid in enumerate(todo):
         def sub(done: int, total: int, msg: str, i=i) -> None:
             progress(done, total, f"Story {i + 1} of {len(todo)} · {msg}")
         try:
-            if sid not in filmed:
+            if made_from == "photos":
+                plan = plan_story(sid, target, use="photos")
+            elif sid not in filmed:
                 plan = plan_story(sid)          # a photo compilation, when those are switched on
             elif made_from == "both":
                 try:
@@ -2094,7 +2150,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop)
                     with db.session() as con:
                         how = VARY[con.execute("SELECT COUNT(*) FROM stories").fetchone()[0] % len(VARY)]
                 for shp in shapes:
-                    plan = plan_story(sid, use=use, shape=shp, amount=how)
+                    plan = plan_story(sid, target, use=use, shape=shp, amount=how)
                     if shp == "tall" and len(shapes) > 1:
                         plan["title"] = f"{plan['title']} (vertical)"
                     if shp is not shapes[-1]:
