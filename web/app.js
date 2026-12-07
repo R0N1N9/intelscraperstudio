@@ -1296,6 +1296,34 @@ render.settings = () => {
   };
 };
 
+// ------------------------------------------------------------ quit and restart
+function curtain(html) {
+  let c = $('#curtain');
+  if (!c) { c = document.createElement('div'); c.id = 'curtain'; document.body.append(c); }
+  c.innerHTML = `<div class="panel pad stack">${html}</div>`;
+}
+async function stopApp(restart) {
+  let info;
+  try { info = await api('/app'); } catch (e) { return toast(e.message); }
+  const n = info.running_jobs;
+  const busy = n ? `${plural(n, 'task')} ${n === 1 ? 'is' : 'are'} still running and will be stopped. Work already finished is kept; the rest has to be started again.\n\n` : '';
+  if (!confirm(`${busy}${restart ? 'Restart the app now?' : 'Quit the app now?'}`)) return;
+  try { await api(restart ? '/app/restart' : '/app/quit', { method: 'POST' }); } catch (e) { return toast(e.message); }
+  if (!restart) {
+    return curtain('<h2>The app has stopped</h2><span class="dim">Your library and everything you made are saved. To start it again, double-click <b>run.bat</b> (Windows) or <b>Start intelscraperstudio.command</b> (Mac) in the app’s folder. You can close this tab.</span>');
+  }
+  curtain('<h2>Restarting…</h2><span class="dim" id="curtainMsg">This usually takes under a minute. The page reloads by itself.</span>');
+  const began = Date.now();
+  const tick = async () => {
+    try { const a = await (await fetch('/api/app', { cache: 'no-store' })).json(); if (a.started && a.started !== info.started) return location.reload(); } catch { /* still down */ }
+    if (Date.now() - began > 180000) { $('#curtainMsg').innerHTML = 'It has not come back. Look at the app’s window for a message, or start it again by double-clicking <b>run.bat</b> (Windows) or <b>Start intelscraperstudio.command</b> (Mac).'; return; }
+    setTimeout(tick, 1000);
+  };
+  setTimeout(tick, 1500);
+}
+$('#appQuit').onclick = () => stopApp(false);
+$('#appRestart').onclick = () => stopApp(true);
+
 // ------------------------------------------------------------ polling
 async function refreshStatus() {
   try {

@@ -138,6 +138,8 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Your own voice.** On a story's Script screen, press *● Record* beside a line and read it aloud; the video plays silently from that line so you can speak to the picture. Each recording is trimmed and evened out, can be played back, redone or deleted, and stays on this PC. *Make narrated version* then uses your voice on every line you recorded; other lines use the built-in voice if it is on, or stay silent. Captions can be burned in with or without any voice, for silent subtitles.
 
+**Quit and restart.** *Restart* and *Quit* sit at the bottom of the left sidebar. Restart stops the app and starts it again (it also picks up an update you pulled and anything new the update needs), and the page reloads by itself. Quit stops it; start it again by double-clicking `run.bat` (Windows) or `Start intelscraperstudio.command` (Mac) in the app's folder. Tasks that are still running are stopped first, after asking; work already finished is kept.
+
 **Progress.** Anything that takes time runs as a task with a progress bar, a percentage, what it is doing right now, how long it has been running and an estimate of the time left (worked out from its pace so far, so it settles after the first few steps): importing, indexing, analysis, listening, sorting photos, studying your finished videos, cutting stories, exports and the one-time model downloads (shown in megabytes). The bar appears beside the button that started it, in a tray in the corner of every screen, and in the Jobs panel on the Studio screen. Problems stay in the tray until you close them.
 
 **Drag and drop.** Drag a folder or a whole drive from File Explorer onto the app window, then choose what happens: index it in place, import a copy, or add it as a music folder. Dropping onto an open folder picker moves the picker there. A browser never tells a page where a dropped folder is, only its name and contents, so the app finds the folder on this PC by name (in your home folder and on connected drives) and confirms it by a few of its files. Nothing is uploaded. If it can't tell which folder you meant, the folder picker opens instead.
@@ -245,6 +247,8 @@ Install Python 3.11+ and FFmpeg (macOS: `brew install ffmpeg`), then from the re
 ```bash
 ./run.sh
 ```
+
+On a Mac you can instead double-click **`Start intelscraperstudio.command`** in the folder (the first time, macOS may ask you to right-click it and choose Open).
 
 The first run creates `.venv` and installs `requirements.txt`. The app then serves on <http://127.0.0.1:8765>.
 `run.sh` passes extra flags through to `python -m iss serve`, which accepts `--port` and `--no-browser`.

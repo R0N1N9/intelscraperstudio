@@ -49,13 +49,13 @@ def main() -> None:
         print(music.import_folder(args.folder, _print_progress))
         return
 
-    import uvicorn
+    from . import lifecycle
     port = getattr(args, "port", 8765)
     url = f"http://127.0.0.1:{port}"
     if not getattr(args, "no_browser", False):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    print(f"intelscraperstudio is running at {url}  (close this window to stop it)")
-    uvicorn.run("iss.server:app", host="127.0.0.1", port=port, log_level="warning")
+    print(f"intelscraperstudio is running at {url}  (to stop it: Quit in the app, or close this window)")
+    lifecycle.serve(port)
 
 
 if __name__ == "__main__":

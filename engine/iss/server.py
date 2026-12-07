@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, vision
+from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -649,6 +649,28 @@ def story_thumbnail(story_id: int):
     if not t or not Path(t).exists():
         raise HTTPException(404, "No thumbnail yet")
     return FileResponse(t, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/app")
+def app_state():
+    """Whether the app can be quit or restarted from its window, and when this run started."""
+    return {"can_stop": lifecycle.available(), "started": lifecycle.started, "running_jobs": lifecycle.running_jobs()}
+
+
+@app.post("/api/app/quit")
+def app_quit():
+    try:
+        return lifecycle.stop(restart=False)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/app/restart")
+def app_restart():
+    try:
+        return lifecycle.stop(restart=True)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
 
 
 @app.get("/api/fonts")

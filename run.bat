@@ -33,6 +33,10 @@ if not exist ".venv\Scripts\python.exe" (
   python -m venv .venv
   if errorlevel 1 goto fail
 )
+rem Tells the app that this window starts it again when Restart is pressed.
+set "ISS_LAUNCHER=1"
+set "ISS_AGAIN="
+:start
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt
 if errorlevel 1 goto fail
 rem Content search is optional: skip it quietly where its packages don't exist for this Python yet.
@@ -47,8 +51,16 @@ rem So is listening for speech ^(A-roll and B-roll^).
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-speech.txt >nul 2>nul
 
 set "PYTHONPATH=%~dp0engine"
-".venv\Scripts\python.exe" -m iss serve %*
+".venv\Scripts\python.exe" -m iss serve %* %ISS_AGAIN%
+rem Exit code 3 means Restart was pressed in the app.
+if errorlevel 4 exit /b 0
+if errorlevel 3 goto again
 exit /b 0
+
+:again
+echo Restarting...
+set "ISS_AGAIN=--no-browser"
+goto start
 
 :fail
 echo Setup failed. See the messages above.

@@ -187,3 +187,31 @@ def test_fonts_from_a_zip_and_the_web(home, monkeypatch):
     for bad in ("Nope Font", "https://site.example/page.html", "http://site.example/a.ttf", "", "x; rm"):
         assert c.post("/api/fonts/web", json={"text": bad}).status_code == 400, bad
 
+
+def test_quit_and_restart(home, monkeypatch):
+    from iss import jobs, lifecycle
+    c = TestClient(server.app)
+    assert c.get("/api/app").json()["can_stop"] is False  # not started as the app: nothing to stop
+    assert c.post("/api/app/quit").status_code == 409
+
+    class Fake:
+        should_exit = False
+    left = []
+    fake = Fake()
+    monkeypatch.setattr(lifecycle, "_server", fake)
+    monkeypatch.setattr(lifecycle, "_finish", lambda: left.append(lifecycle._code))
+    monkeypatch.setattr(lifecycle.time, "sleep", lambda s: None)
+    import threading
+    gate = threading.Event()
+    job = jobs.submit("test", "A long task", lambda progress: (gate.wait(20), progress(1, 2, "x"), {})[2])
+    assert c.get("/api/app").json() == {"can_stop": True, "started": lifecycle.started, "running_jobs": 1}
+    r = c.post("/api/app/restart").json()
+    assert r == {"ok": True, "restart": True, "stopped_jobs": 1}
+    gate.set()
+    for _ in range(200):
+        if left and jobs.get(job["id"])["status"] not in ("running", "queued"):
+            break
+        threading.Event().wait(0.05)
+    assert fake.should_exit and left == [lifecycle.RESTART]
+    assert jobs.get(job["id"])["status"] == "cancelled"
+    assert c.post("/api/app/quit").json()["restart"] is False
