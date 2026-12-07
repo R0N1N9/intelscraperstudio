@@ -75,6 +75,7 @@ def _defaults() -> dict:
         "music_songs": "one",
         # Add atmosphere and transition sounds where they fit. Your own sound files: a folder of them.
         "story_sfx": False,
+        "story_speed": False,   # slow motion and speed-ups where a shot suits them, in automatic cuts
         "sfx_root": "",
         # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
         "scene_gap_minutes": 20,

@@ -245,6 +245,7 @@ def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, 
 
 
 XFADE = 1.5  # one song hands over to the next across this long
+LANE_FADE = 0.5  # the camera's sound comes up and the song goes down across this long, around a stretch with no music
 MUSIC_IN = {"quick": 0.3, "soft": 3.0, "slow": 8.0}    # the song comes in over this many seconds
 MUSIC_OUT = {"quick": 1.0, "soft": 2.5, "slow": 6.0}   # and goes out over this many
 PART_MIN = 20.0  # no song plays for less than this
@@ -531,6 +532,76 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
     return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
+SPEED_MIN, SPEED_MAX = 0.25, 4.0
+SLOW_FPS = 50      # filmed at this many frames a second or more, a shot slows down smoothly
+FAST_SECONDS = 20  # a steady shot this long can be sped up
+
+
+def clean_speed(v) -> float:
+    """How fast a shot plays: 1 is as filmed, 0.5 half speed, 2 double. Kept between a quarter and four times."""
+    try:
+        v = float(v or 1)
+    except (TypeError, ValueError):
+        return 1.0
+    return 1.0 if abs(v - 1) < 0.01 else round(min(SPEED_MAX, max(SPEED_MIN, v)), 3)
+
+
+def speed_idea(c: dict) -> dict | None:
+    """Whether a clip suits slow motion or a speed-up, and why. None when it is best left as filmed.
+
+    Slow motion: filmed at 50 frames a second or more, so every slowed frame is a real one.
+    Speed-up: long and steady (a drone move, a walk, a locked-off view), where double speed covers the ground."""
+    if c.get("kind") != "video":
+        return None
+    fps, dur = float(c.get("fps") or 0), float(c.get("duration") or 0)
+    m = c.get("metrics") or {}
+    if fps >= SLOW_FPS:
+        sp = max(SPEED_MIN, round(FPS / fps, 2))
+        return {"kind": "slow", "speed": sp, "why": f"Filmed at {round(fps)} frames a second: plays smoothly at {round(sp * 100)}% speed"}
+    steady = float(m.get("steady") or 0)
+    if dur >= 60 and steady >= 85:
+        return {"kind": "fast", "speed": 4.0, "why": "A long, very steady shot: at four times the speed it reads as a time-lapse"}
+    if dur >= FAST_SECONDS and steady >= 70 and (_aerial(c) or float(m.get("movement_px") or 0) >= 1.0):
+        return {"kind": "fast", "speed": 2.0, "why": "A long steady move: at double speed it covers more ground"}
+    return None
+
+
+def apply_speed(scenes: list[dict], clips: dict[int, dict], hi: float, notes: list[str] | None = None) -> dict:
+    """Slow motion and speed-ups in an automatic cut, where a shot suits them: at most one shot in four slowed (the
+    best ones, never two in a row), and long steady moves sped up. A sped-up shot draws on more of its clip."""
+    segs = [s for sc in scenes for s in sc["segments"]]
+    ideas = {id(s): speed_idea(clips.get(s["clip_id"]) or {}) for s in segs if s["kind"] == "video"}
+    slow = sorted((s for s in segs if (ideas.get(id(s)) or {}).get("kind") == "slow"), key=lambda s: -s["score"])
+    done = {"slow": 0, "fast": 0}
+    taken: set[int] = set()
+    for s in slow:
+        i = segs.index(s)
+        if done["slow"] >= max(1, len(segs) // 4):
+            break
+        if (i - 1) in taken or (i + 1) in taken:
+            continue
+        s["speed"] = ideas[id(s)]["speed"]
+        taken.add(i)
+        done["slow"] += 1
+    for s in segs:
+        idea = ideas.get(id(s))
+        if not idea or idea["kind"] != "fast" or s.get("again"):
+            continue
+        dur = float((clips.get(s["clip_id"]) or {}).get("duration") or 0)
+        need = max(hi, s["length"]) * idea["speed"]
+        if dur < need:
+            continue
+        mid = (s["win"][0] + s["win"][1]) / 2
+        a = min(max(0.0, mid - need / 2), dur - need)
+        s["win"] = [round(a, 3), round(a + need, 3)]
+        s["speed"] = idea["speed"]
+        done["fast"] += 1
+    if notes is not None and (done["slow"] or done["fast"]):
+        said = [f"{n} {'shot' if n == 1 else 'shots'} {w}" for n, w in ((done["slow"], "in slow motion"), (done["fast"], "sped up")) if n]
+        notes.append("Timing: " + ", ".join(said))
+    return done
+
+
 RECUTS_MAX = 3     # extra cuts one clip can give
 RECUT_GOOD = 0.75  # an extra moment must be at least this good next to the clip's best one
 
@@ -690,7 +761,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                clip_ids: list[int] | None = None, title: str | None = None,
                photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
-               sfx: bool | None = None, use: str | None = None, mix: dict | None = None) -> dict:
+               sfx: bool | None = None, use: str | None = None, mix: dict | None = None,
+               speed: bool | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     `use` chooses what it is made of: "video" (film only), "photos" (photos only) or "both" (film with photos
@@ -834,6 +906,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if cfg.get("story_variety", True) and not arranged and not clip_ids and use != "both":
         fixed = {id(scenes[0]["segments"][0]), id(last[-1])}
         vary(scenes, fixed, notes=notes)
+    if cfg.get("story_speed", False) if speed is None else speed:
+        apply_speed(scenes, {c["id"]: c for c in usable}, hi, notes)
     if mine and "look" not in d:  # move each clip's colour toward your finished look
         thumbs = {c["id"]: c["thumb"] if c["kind"] == "video" else c["path"] for c in clips}
         for sc in scenes:
@@ -884,8 +958,12 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         sc["start"] = round(t, 2)
         for s in sc["segments"]:
             a, b = s.pop("win")
+            sp = clean_speed(s.get("speed"))
+            if s["kind"] == "video" and sp != 1:
+                s["length"] = min(s["length"], (b - a) / sp) if sp > 1 else s["length"]
+            use_ = s["length"] * (sp if s["kind"] == "video" else 1)   # how much of the clip the shot draws on
             s["length"] = round(s["length"], 3)
-            s["start"] = 0.0 if s["kind"] == "photo" else round(max(a, min(b - s["length"], (a + b - s["length"]) / 2)), 3)
+            s["start"] = 0.0 if s["kind"] == "photo" else round(max(a, min(b - use_, (a + b - use_) / 2)), 3)
             t += s["length"]
     if d.get("music") is not False and (d.get("vibe") or d.get("music")) and not track:
         notes.append("No song was added: the music library is empty")
@@ -937,12 +1015,13 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
         audio = "1:a:0"
     else:
         hw = ["-hwaccel", "auto"] if sys.platform.startswith("win") else []
-        inputs = [*hw, "-ss", f"{seg['start']:.3f}", "-t", f"{n:.3f}", "-i", seg["path"]]
-        vf = [fit, f"fps={FPS}"]
+        speed = clean_speed(seg.get("speed"))
+        inputs = [*hw, "-ss", f"{seg['start']:.3f}", "-t", f"{n * speed:.3f}", "-i", seg["path"]]
+        vf = ([f"setpts=PTS/{speed}"] if speed != 1 else []) + [fit, f"fps={FPS}"]
         if seg["log"]:
             vf.append(analyze.LOG_PREVIEW)  # same quick normalise the previews use, until real LUTs land
         audio = "0:a:0"
-        if not _has_audio(seg["path"]):
+        if speed != 1 or not _has_audio(seg["path"]):  # a slowed or sped-up shot plays without its own sound
             inputs += silence
             audio = "1:a:0"
     if look.get("look") in LOOKS:
@@ -1078,19 +1157,31 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
                     clicks.append(t)
                 t += s["length"]
         shutter = bool((plan.get("render") or {}).get("shutter")) and clicks
-        mix, labels = [f"[0:a]volume={0.3 if track else 1.0}[cam]"], ["[cam]"]
         look = plan.get("render") or {}
         songs = plan.get("tracks") or ([{**track, "start": 0.0, "end": None}] if track else [])
         songs = [x for x in songs if float(x.get("start") or 0) < total - 0.5]
+        lanes = bool(plan.get("lanes"))  # the music was laid out by hand: it plays where it was put, and nowhere else
+        cam = f"volume={0.3 if songs else 1.0}"
+        if lanes and songs:
+            # the camera's own sound comes up to full wherever no song plays, and sits under the music elsewhere
+            under = "+".join(f"min(1,max(0,(t-{float(x.get('start') or 0):.3f})/{LANE_FADE}))*min(1,max(0,({total if x.get('end') is None else min(total, float(x['end'])):.3f}-t)/{LANE_FADE}))"
+                             for x in songs)
+            cam = f"volume='1-0.7*min(1,{under})':eval=frame"
+        mix, labels = [f"[0:a]{cam}[cam]"], ["[cam]"]
         n_in = 1
         for k, x in enumerate(songs):  # each song plays its part; one hands over to the next
             a = float(x.get("start") or 0)
             last = k == len(songs) - 1
-            b = total if last else min(total, float(x["end"]))
-            dur = b - a + (0 if last else XFADE)
+            b = total if x.get("end") is None or (last and not lanes) else min(total, float(x["end"]))
+            gap = lanes and (last or float(songs[k + 1].get("start") or 0) > b + 0.05)   # silence follows this song
+            dur = b - a + (0 if last or gap else XFADE)
             off = float(x.get("offset") or 0)
             fin = min(MUSIC_IN.get(look.get("music_in"), 0.3), dur / 3) if k == 0 else min(XFADE, dur / 3)
             fout = min(MUSIC_OUT.get(look.get("music_out"), 2.5), total / 3, dur / 2) if last else min(XFADE, dur / 3)
+            if lanes:
+                before = k > 0 and float(x.get("start") or 0) <= (float(songs[k - 1].get("end") or 0) + 0.05)
+                fin = min(XFADE, dur / 3) if before else min(LANE_FADE * 2, dur / 3)
+                fout = min(LANE_FADE * 2, dur / 3) if gap and not last else fout
             cmd += ["-i", x["path"]]
             mix.append(f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,"
                        f"atrim={off:.3f}:{off + dur:.3f},asetpts=PTS-STARTPTS,"
@@ -1241,7 +1332,7 @@ def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = No
         if not t or not t.get("marks"):
             raise ValueError("This song has no marks yet. Tap them first.")
     return {"title": src["title"],
-            "segments": [{"clip_id": s["clip_id"], "start": s["start"], "length": s["length"]}
+            "segments": [{"clip_id": s["clip_id"], "start": s["start"], "length": s["length"], "speed": s.get("speed", 1)}
                          for sc in old.get("scenes", []) for s in sc["segments"]],
             "track_id": track.get("id"), "aspect": r.get("aspect"), "look": r.get("look"),
             "sync": sync if sync is not None else (old.get("sync") or "off"),
@@ -1308,7 +1399,7 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
     if not pool:
         raise ValueError(f"There is no unused {what} footage within {h:g} hours of this story.")
     when = lambda cid: ingest.to_dt(at[cid]).timestamp() if at.get(cid) else 0.0  # noqa: E731
-    segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": s["length"]} for s in was]
+    segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": s["length"], "speed": s.get("speed", 1)} for s in was]
     for c in sorted(pool, key=lambda c: c["recorded_at"] or ""):
         t = ingest.to_dt(c["recorded_at"]).timestamp()
         i = next((i for i, s in enumerate(segs) if s["clip_id"] in at and when(s["clip_id"]) > t), len(segs))
@@ -1325,17 +1416,20 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
     return plan
 
 
-def plan_from_edit(story_id: int, edit: dict) -> dict:
+def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     """Turn a hand edit of a story (clip order, in-points, lengths, song, format) into a plan to render.
 
     edit = {"title", "segments": [{"clip_id", "start", "length"}], "track_id" (0/None = no song),
             "aspect", "look", "sync", "camera_sound"}
     Every value is checked against the catalog; a clip must belong to the story's shoot.
     """
-    with db.session() as con:
-        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
-    if not src:
-        raise ValueError("No such story")
+    if story_id is None:  # a cut written out from nothing: by hand, or by a writer you pasted the reply of
+        src = {"title": "Selection", "shoot_id": None, "plan": {}}
+    else:
+        with db.session() as con:
+            src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
     old = src["plan"] or {}
     segs_in = edit.get("segments") or []
     if not segs_in:
@@ -1368,11 +1462,14 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
             if c.get("status") != "analyzed":
                 raise ValueError(f"{c['src_name']} hasn't been analyzed yet")
             dur = float(c["duration"] or 0)
+            sp = clean_speed(raw.get("speed"))
             start = float(min(max(0.0, float(raw.get("start") or 0)), max(0.0, dur - 0.5)))
-            room = dur - start
+            room = (dur - start) / sp        # time on screen: a slowed shot lasts longer than the footage it uses
             length = float(min(room, 30.0, max(0.5, float(raw.get("length") or BASE_SEG))))
         s = _segment(c)
         s.update(start=round(start, 3), length=round(length, 3), win=[start, start + room])
+        if c["kind"] == "video" and sp != 1:
+            s["speed"] = sp
         if grade_of.get(c["id"]):
             s["grade"] = grade_of[c["id"]]
         segs.append(s)
@@ -1390,7 +1487,34 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
     music_in = edit.get("music_in") if edit.get("music_in") in MUSIC_IN else old_render.get("music_in", "quick")
     music_out = edit.get("music_out") if edit.get("music_out") in MUSIC_OUT else old_render.get("music_out", "soft")
     tracks: list[dict] = []
-    if track:
+    lanes = edit.get("music")
+    if lanes is not None:
+        # the music laid out by hand: which song plays from when to when; anywhere else the camera's sound carries it
+        total_ = sum(s["length"] for s in segs)
+        t_at, was_ = 0.0, None
+        for ln in sorted(lanes, key=lambda x: float(x.get("start") or 0)):
+            a = max(t_at, min(total_, float(ln.get("start") or 0)))
+            b = min(total_, float(total_ if ln.get("end") is None else ln["end"]))
+            if not ln.get("track_id") or b - a < 0.5:
+                continue
+            song = pick_track(0, int(ln["track_id"]))
+            if not song or not Path(song["path"]).exists():
+                raise ValueError("A song in this edit is no longer in the music library")
+            if ln.get("offset") is not None:
+                off = max(0.0, float(ln["offset"]))
+            elif was_ and was_["id"] == song["id"]:   # the same song comes back where it would have been by then
+                off = was_["offset"] + (a - was_["start"])
+            else:
+                off = 0.0
+            was_ = {"id": song["id"], "title": song["title"], "path": song["path"], "offset": round(off, 3),
+                    "start": round(a, 3), "end": round(b, 3)}
+            tracks.append(was_)
+            t_at = b
+        track = tracks[0] if tracks else None
+        quiet = total_ - sum(x["end"] - x["start"] for x in tracks)
+        if tracks and quiet > 0.5:
+            notes.append(f"Music in {len(tracks)} {'part' if len(tracks) == 1 else 'parts'}; {quiet:.0f} seconds play with the camera's own sound")
+    elif track:
         lo = min(s["length"] for s in segs)
         groups: list[list[dict]] = []
         for s, label in zip(segs, labels):
@@ -1418,7 +1542,7 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
     return {"shoot_id": src["shoot_id"], "title": title, "started_at": old.get("started_at"),
             "duration": round(t, 2), "scenes": scenes,
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
-            "tracks": tracks, "sfx": effects,
+            "tracks": tracks, "sfx": effects, "lanes": lanes is not None,
             "render": {"aspect": aspect, "look": look, "camera_sound": camera_sound,
                        "shutter": bool(old_render.get("shutter")) if edit.get("shutter") is None else bool(edit["shutter"]),
                        "music_in": music_in, "music_out": music_out},

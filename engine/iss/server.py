@@ -163,6 +163,7 @@ class Settings(BaseModel):
     music_out: str | None = None
     music_songs: str | None = None   # one | several
     story_sfx: bool | None = None    # add atmosphere and transition sounds where they fit
+    story_speed: bool | None = None  # slow motion and speed-ups where a shot suits them
     sfx_root: str | None = None      # a folder of your own sound effects
 
 
@@ -494,6 +495,7 @@ def find_index():
 
 class FindStoryIn(BaseModel):
     ids: list[int]
+    speed: bool | None = None           # slow motion and speed-ups where a shot suits them; None = as set in Settings
     title: str = ""
     prompt: str | None = None
     seconds: float | None = None
@@ -530,7 +532,8 @@ def find_story(body: FindStoryIn):
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
-                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix)
+                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
+                                speed=body.speed)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -988,6 +991,7 @@ class SegIn(BaseModel):
     clip_id: int
     start: float = 0
     length: float = 4
+    speed: float = 1   # 1 = as filmed, 0.5 = half speed, 2 = double; a quarter to four times
 
 
 class StoryEditIn(BaseModel):
@@ -1004,6 +1008,7 @@ class StoryEditIn(BaseModel):
     sfx: list[dict] | None = None  # effects you placed: {key, at, length, volume}
     sfx_auto: bool = False         # also add the automatic ones
     shutter: bool | None = None    # a camera shutter sound as each photo comes in; None = as the story had it
+    music: list[dict] | None = None  # the music laid out by hand: [{start, end, track_id, offset}]; gaps play the camera's sound
 
 
 class RecutIn(BaseModel):
@@ -1095,6 +1100,16 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
         c.update(final=_eff(c), usable=True, used=c["id"] in used, thumb=bool(c["thumb"]), sort=media.device_kind(c["camera"]))
         out.append(c)
     return {"clips": out[:max(1, min(limit, 3000))], "total": len(out)}
+
+
+@app.post("/api/cut")
+def make_cut(body: StoryEditIn):
+    """Render a cut written out shot by shot (clip, in-point, seconds, speed) with its music laid out by hand."""
+    try:
+        plan = story.plan_from_edit(None, body.model_dump())
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
 
 
 class MoreIn(BaseModel):

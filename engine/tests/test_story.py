@@ -232,3 +232,68 @@ def test_a_long_clip_gives_more_than_one_cut():
     got = [(s["clip_id"], round(s["win"][0])) for s in scenes[0]["segments"]]
     assert got == [(1, 10), (2, 0), (1, 60), (3, 0), (1, 100)] and "2 more cuts" in notes[0]   # in order, with shots between
     assert story.add_recuts([{"segments": [dict(seg)]}], {1: long}, 0, []) == 0      # long enough already
+
+
+
+def test_slow_motion_speed_ups_and_stretches_without_music(tmp_path, cards, home):
+    import subprocess
+
+    from conftest import ff
+    from fastapi.testclient import TestClient
+
+    import shutil
+
+    import pytest
+
+    from iss import analyze, config, db, ingest, media, music, server, story
+
+    assert story.clean_speed(None) == 1.0 and story.clean_speed("0.5") == 0.5 and story.clean_speed(9) == 4.0
+    assert story.clean_speed(0.01) == 0.25 and story.clean_speed("fast") == 1.0
+    v = {"kind": "video", "fps": 30.0, "duration": 8.0, "metrics": {"steady": 90, "movement_px": 2}, "camera": "Sony"}
+    assert story.speed_idea(v) is None and story.speed_idea({**v, "kind": "photo"}) is None
+    assert story.speed_idea({**v, "fps": 59.94})["speed"] == 0.5 and story.speed_idea({**v, "fps": 120})["speed"] == 0.25
+    assert story.speed_idea({**v, "duration": 30.0})["speed"] == 2.0 and story.speed_idea({**v, "duration": 90.0})["speed"] == 4.0
+    assert story.speed_idea({**v, "duration": 30.0, "metrics": {"steady": 40}}) is None            # shaky: left alone
+
+    def seg(i, score=50):
+        return {"clip_id": i, "kind": "video", "win": [10.0, 16.0], "length": 3.0, "score": score, "aerial": False}
+    clips = {i: {**v, "id": i, "fps": 60.0} for i in range(1, 9)}
+    clips[9] = {**v, "id": 9, "duration": 40.0}
+    scenes = [{"segments": [seg(i, 50 + i) for i in range(1, 10)]}]
+    notes = []
+    done = story.apply_speed(scenes, clips, 6.0, notes)
+    slowed = [s["clip_id"] for s in scenes[0]["segments"] if s.get("speed") == 0.5]
+    assert done == {"slow": 2, "fast": 1} and slowed == [6, 8]                                     # the best, never side by side
+    fast = scenes[0]["segments"][-1]
+    assert fast["speed"] == 2.0 and fast["win"][1] - fast["win"][0] == 12.0 and "Timing: 2 shots in slow motion, 1 shot sped up" in notes
+
+    config.save({"stories_root": str(tmp_path / "Stories")})
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "DRONE")
+    res = ingest.index_source(drive)
+    analyze.analyze_many(res["clip_ids"])
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    synth_song(songs / "tone.wav", seconds=30)
+    music.import_folder(songs)
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND status='analyzed' AND best_end IS NOT NULL ORDER BY id LIMIT 3")]
+        tid = con.execute("SELECT id FROM tracks").fetchone()[0]
+    edit = {"title": "By hand", "segments": [{"clip_id": ids[0], "start": 0, "length": 2.0, "speed": 0.5},
+                                              {"clip_id": ids[1], "start": 0, "length": 2.0},
+                                              {"clip_id": ids[2], "start": 0, "length": 1.0, "speed": 2.0}],
+            "music": [{"start": 0, "end": 2.0, "track_id": tid}, {"start": 3.5, "end": None, "track_id": tid}]}
+    plan = story.plan_from_edit(None, edit)
+    shots = [s for sc in plan["scenes"] for s in sc["segments"]]
+    assert [s.get("speed", 1) for s in shots] == [0.5, 1, 2.0] and plan["lanes"] and plan["shoot_id"] is None
+    assert [(x["start"], x["end"], x["offset"]) for x in plan["tracks"]] == [(0.0, 2.0, 0.0), (3.5, 5.0, 3.5)]   # the song carries on
+    assert any("camera's own sound" in n for n in plan["notes"])
+    out = story.render_story(plan)
+    assert abs(float(probe(out["path"])["format"]["duration"]) - 5.0) < 0.3 and out["clips"] == 3
+    assert story.plan_from_edit(None, {**edit, "music": []})["tracks"] == []                        # no music anywhere
+    with pytest.raises(ValueError):
+        story.plan_from_edit(None, {**edit, "music": [{"start": 0, "end": 3, "track_id": 99999}]})
+    c = TestClient(server.app)
+    assert c.post("/api/cut", json={"segments": []}).status_code == 400
+    assert c.post("/api/cut", json={"segments": [{"clip_id": 99999}]}).status_code == 400
