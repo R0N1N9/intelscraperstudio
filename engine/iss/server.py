@@ -331,6 +331,7 @@ class ImportIn(BaseModel):
     path: str
     since: float | None = None  # seconds since 1970: only what was recorded from here…
     until: float | None = None  # …to here
+    stories: bool = False       # also cut a video for every shoot that got new files
 
 
 def _stretch(since: float | None, until: float | None) -> None:
@@ -356,6 +357,11 @@ def start_import(body: ImportIn):
     def work(progress):
         res = ingest.import_source(src, progress, body.since, body.until)
         res["analysis"] = analyze.analyze_many(res["clip_ids"], progress)
+        if body.stories and res["clip_ids"]:
+            with db.session() as con:
+                marks = ",".join("?" * len(res["clip_ids"]))
+                touched = {r[0] for r in con.execute(f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({marks})", res["clip_ids"])}
+            story.stories_for_shoots(touched, res, progress)
         return res
 
     return jobs.submit("import", f"Importing {src.name or src}", work)
@@ -363,7 +369,7 @@ def start_import(body: ImportIn):
 
 class IndexIn(BaseModel):
     path: str
-    stories: bool = True
+    stories: bool = False           # also cut a video for every shoot; left out = only index and score
     kinds: list[str] | None = None  # camera | phone | drone | action | unknown; left out = everything
     since: float | None = None      # seconds since 1970: only what was recorded from here…
     until: float | None = None      # …to here

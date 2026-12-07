@@ -211,7 +211,7 @@ function installDrop() {
 async function startImport(path) {
   const ask = await askWhatToTake(path, 'import');
   if (ask === false) return;
-  try { await api('/import', { method: 'POST', body: { path, ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
+  try { await api('/import', { method: 'POST', body: { path, stories: ask.stories, ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 // Which devices a story draws its film from: a menu, and sliders for your own mix.
@@ -258,6 +258,8 @@ function askWhatToTake(path, mode) {
         <span class="dim" data-timenote style="font-size:12px" hidden>The bars go by each file’s date. Drag a bracket, click a start and an end, or type dates. What is taken in is decided by the time recorded inside each file; the rest stays for another time.</span></div>
       ${index ? `<div class="stack" style="gap:8px"><b>From which devices</b>${DEVICE_KINDS.map(([k, l, h]) => `<label class="kind-row"><input type="checkbox" data-kind="${k}" ${on.has(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div>
       <span class="dim" style="font-size:12px">Each file says which device made it. Files from the sorts you leave out are skipped for now; index the same drive again to take them in later. Nothing on the drive is changed.</span>` : ''}
+      <div class="stack" style="gap:8px"><b>Then</b>
+        <label class="kind-row"><input type="checkbox" data-make ${localStorage.getItem('iss.takeStories') === '1' ? 'checked' : ''}><span><b>Also make a video of each shoot</b><small>Off: the files are ${index ? 'indexed' : 'imported'} and scored so they are in the app, and you make videos when you want them, in Find &amp; build or Stories. On: a video is cut for every shoot that gets new footage, which takes much longer.</small></span></label></div>
       <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>${index ? 'Start indexing' : 'Start importing'}</button></span></div></div>`;
     document.body.append(bg);
     const picked = () => $$('[data-kind]:checked', bg).map((x) => x.dataset.kind);
@@ -287,7 +289,9 @@ function askWhatToTake(path, mode) {
     $('[data-ok]', bg).onclick = () => {
       const p = picked();
       if (index) localStorage.setItem('iss.indexKinds', JSON.stringify(p));
-      close({ kinds: !index || p.length === DEVICE_KINDS.length ? null : p, range });
+      const make = $('[data-make]', bg).checked;
+      localStorage.setItem('iss.takeStories', make ? '1' : '0');
+      close({ kinds: !index || p.length === DEVICE_KINDS.length ? null : p, range, stories: make });
     };
     check(); $('[data-ok]', bg).focus();
   });
@@ -295,7 +299,7 @@ function askWhatToTake(path, mode) {
 async function startIndex(path) {
   const ask = await askWhatToTake(path, 'index');
   if (ask === false) return;
-  try { await api('/index', { method: 'POST', body: { path, ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startStory(shootId, prompt = '', use = '') {
@@ -1247,9 +1251,10 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
+        <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
+        <div class="st-btns"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
         ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {

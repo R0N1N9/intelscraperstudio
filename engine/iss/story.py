@@ -1165,6 +1165,16 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
         touched |= {r[0] for r in con.execute(
             "SELECT DISTINCT shoot_id FROM clips WHERE linked=1 AND source_root=? "
             "AND shoot_id NOT IN (SELECT shoot_id FROM stories)", (str(root),))}
+    stories_for_shoots(touched, res, progress)
+    progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
+    return res
+
+
+def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop) -> dict:
+    """Cut a story for each of these shoots, as indexing does. Adds "stories" and "story_notes" to `res`."""
+    res.setdefault("stories", [])
+    res.setdefault("story_notes", [])
+    with db.session() as con:
         order = [r[0] for r in con.execute("SELECT id FROM shoots ORDER BY started_at")]
         filmed = {r[0] for r in con.execute("SELECT DISTINCT shoot_id FROM clips WHERE kind='video'")}
     todo = [s for s in order if s in touched]
@@ -1193,7 +1203,6 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
             res["stories"].append(render_story(plan, sub))
         except ValueError as e:
             res["story_notes"].append(str(e))
-    progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
     return res
 
 

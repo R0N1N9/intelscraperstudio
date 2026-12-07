@@ -552,3 +552,6 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .fd-moy{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-top:5px}.fd-moy button.chip{justify-content:center}
 .fd-where{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 @media (max-width:900px){.fd-map{grid-template-columns:1fr}}
+
+.st-path{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;min-width:0}
+.st-btns{display:flex;gap:6px;flex-wrap:wrap}
