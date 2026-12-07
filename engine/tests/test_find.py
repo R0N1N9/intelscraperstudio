@@ -466,6 +466,15 @@ def test_weak_photos_go_to_a_folder_first_and_are_deleted_only_when_confirmed(li
     assert r["deleted"] == 0 and "drive" in r["failed"][0]["error"] and len(cleanup.overview()["held"]) == 1
 
 
+def c0_bad():
+    import pytest
+
+    from iss import find
+    for bad in ("soon", "0", "99999"):
+        with pytest.raises(ValueError):
+            find.read_borrow(bad)
+
+
 def test_find_by_place_on_the_map_and_time_of_year(home):
     import json
 
@@ -494,6 +503,10 @@ def test_find_by_place_on_the_map_and_time_of_year(home):
     assert pos[ids["drone_atl.mp4"]] == (*ATL, False) and pos[ids["a7c_atl.mp4"]] == (*ATL, True)
     assert ids["lost.mp4"] not in pos
 
+    assert ids["a7c_atl.mp4"] not in find.positions(find._all(), within=10)            # 20 minutes from the drone: too far for 10
+    wide = find.positions(find._all(), within=7 * 1440)
+    assert wide[ids["a7c_atl.mp4"]][2] and ids["lost.mp4"] not in wide and find.read_borrow("180") == 180   # 8 days from any GPS file
+    assert c0_bad() is None
     box = "33.4,-84.8,34.1,-84.0"                                                      # a square over Atlanta
     got = find.search(box=box, place="Atlanta")
     assert {i["name"] for i in got["items"]} == {"drone_atl.mp4", "a7c_atl.mp4", "phone_atl.jpg", "atl_winter.mp4"}
@@ -520,3 +533,6 @@ def test_find_by_place_on_the_map_and_time_of_year(home):
     assert c.get("/api/find", params={"box": "1,2"}).status_code == 400
     world = json.loads((server.WEB / "map.json").read_text(encoding="utf-8"))            # the map ships with the app
     assert len(world["lands"]) > 150 and any(x[0] == "Atlanta" for x in world["cities"])
+    assert c.get("/api/find/map", params={"within": 10}).json()["estimated"] == 0
+    assert c.get("/api/find/map", params={"within": "soon"}).status_code == 400
+    assert c.get("/api/find", params={"box": box, "within": 10}).json()["total"] == 3

@@ -226,9 +226,26 @@ MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "
                "November", "December")
 
 
-def positions(clips: list[dict]) -> dict[int, tuple[float, float, bool]]:
-    """Where each file was shot: (lat, lon, estimated). A file with its own GPS is placed by it. One without borrows
-    the position of the GPS-tagged file shot closest in time, within the hour; failing that, its shoot's position."""
+BORROW_CHOICES = (30, 60, 180, 360, 1440)
+
+
+def read_borrow(v) -> int:
+    """How far apart in time a file may be from the GPS-tagged one it takes its position from, in minutes."""
+    if v in (None, ""):
+        return BORROW_MINUTES
+    try:
+        v = int(float(v))
+    except (TypeError, ValueError):
+        raise ValueError("within must be a number of minutes")
+    if not 1 <= v <= 7 * 1440:
+        raise ValueError("within must be between 1 minute and 7 days")
+    return v
+
+
+def positions(clips: list[dict], within: int = BORROW_MINUTES) -> dict[int, tuple[float, float, bool]]:
+    """Where each file was shot: (lat, lon, estimated). A file with its own GPS is placed by it. One without (a
+    camera not paired with a phone) borrows the position of the GPS-tagged file shot closest in time, a drone's or
+    a phone's, when that is within `within` minutes; failing that, its shoot's position."""
     import bisect
     has = lambda c: c.get("lat") is not None and c.get("lon") is not None and (c["lat"], c["lon"]) != (0, 0)  # noqa: E731
     own = sorted((ingest.to_dt(c["recorded_at"]).timestamp(), c["lat"], c["lon"]) for c in clips if has(c) and c.get("recorded_at"))
@@ -244,7 +261,7 @@ def positions(clips: list[dict]) -> dict[int, tuple[float, float, bool]]:
             t = ingest.to_dt(c["recorded_at"]).timestamp()
             i = bisect.bisect_left(times, t)
             near = min((own[j] for j in (i - 1, i) if 0 <= j < len(own)), key=lambda x: abs(x[0] - t))
-            if abs(near[0] - t) <= BORROW_MINUTES * 60:
+            if abs(near[0] - t) <= within * 60:
                 out[c["id"]] = (float(near[1]), float(near[2]), True)
                 continue
         if c.get("shoot_id") in shoots:
@@ -276,6 +293,14 @@ def read_box(box) -> tuple[float, float, float, float] | None:
     return s, w, n, e
 
 
+def _span_words(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes} minutes"
+    if minutes < 1440:
+        return "the hour" if minutes == 60 else f"{minutes // 60} hours"
+    return "a day" if minutes == 1440 else f"{minutes // 1440} days"
+
+
 def _inside(lat: float, lon: float, box: tuple) -> bool:
     s, w, n, e = box
     return s <= lat <= n and (w <= lon <= e if w < e else lon >= w or lon <= e)
@@ -287,12 +312,12 @@ def _months_label(ms: list[int]) -> str:
     return ", ".join(MONTH_NAMES[m - 1] for m in ms)
 
 
-def map_points(months=None, cell: float = 0.01) -> dict:
+def map_points(months=None, cell: float = 0.01, within=None) -> dict:
     """Where the library was shot, for the map: one dot per small square, with how many files and how many of them
     were placed by estimate."""
     ms = read_months(months)
     clips = _all()
-    pos = positions(clips)
+    pos = positions(clips, read_borrow(within))
     grid: dict[tuple[int, int], list] = {}
     placed = est = unplaced = 0
     for c in clips:
@@ -310,12 +335,12 @@ def map_points(months=None, cell: float = 0.01) -> dict:
         g[2] += 1
         g[3] += p[2]
     return {"points": [[round(g[0] / g[2], 5), round(g[1] / g[2], 5), g[2], g[3]] for g in grid.values()],
-            "placed": placed, "estimated": est, "unplaced": unplaced}
+            "placed": placed, "estimated": est, "unplaced": unplaced, "within": read_borrow(within)}
 
 
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
            kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None,
-           around: str | None = None, box=None, months=None, place: str | None = None) -> dict:
+           around: str | None = None, box=None, months=None, place: str | None = None, within=None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day.
     `box` (south, west, north, east) keeps what was shot inside that area; `months` keeps those months of any year."""
     box, months = read_box(box), read_months(months)
@@ -353,13 +378,14 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         pool = [c for c in pool if c["kind"] == kind]
     if months:
         pool = [c for c in pool if _local_day(c["recorded_at"]).month in months]
-    pos = positions(clips) if box else {}
+    within = read_borrow(within)
+    pos = positions(clips, within) if box else {}
     if box:
         there = [c for c in pool if c["id"] in pos and _inside(pos[c["id"]][0], pos[c["id"]][1], box)]
         nowhere = sum(1 for c in pool if c["id"] not in pos)
         guessed = sum(1 for c in there if pos[c["id"]][2])
         if guessed:
-            notes.append(f"{guessed} of these carry no position of their own: they are placed by a GPS-tagged file shot within the hour, or by their shoot")
+            notes.append(f"{guessed} of these carry no position of their own: they are placed by a drone, phone or other GPS-tagged file shot within {_span_words(within)}, or by their shoot")
         if nowhere:
             notes.append(f"{nowhere} {'file' if nowhere == 1 else 'files'} from this time and these devices {'has' if nowhere == 1 else 'have'} no position at all, so the map cannot say whether {'it belongs' if nowhere == 1 else 'they belong'} here")
         pool = there

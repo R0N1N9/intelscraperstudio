@@ -297,3 +297,37 @@ def test_slow_motion_speed_ups_and_stretches_without_music(tmp_path, cards, home
     c = TestClient(server.app)
     assert c.post("/api/cut", json={"segments": []}).status_code == 400
     assert c.post("/api/cut", json={"segments": [{"clip_id": 99999}]}).status_code == 400
+
+    # one video cut where you said: your marks, your songs where you put them, footage chosen to fit
+    with db.session() as con:
+        every = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' ORDER BY id")]
+        cam = {r["id"]: r["camera"] for r in con.execute("SELECT id, camera FROM clips")}
+    plan = story.plan_on_cuts(every, [{"t": 2.0}, {"t": 5.0, "kind": "drone"}, {"t": 7.5}], [{"start": 0, "end": 5, "track_id": tid, "offset": 4.0}], total=30, title="On my cuts")
+    shots = [s for sc in plan["scenes"] for s in sc["segments"]]
+    at, edges = 0.0, []
+    for s in shots:
+        edges.append(round(at, 2))
+        at += s["length"]
+    assert edges[:4] == [0.0, 2.0, 5.0, 7.5] and abs(at - 30) < 0.05                    # the cuts fall where they were put
+    assert media.is_drone(cam[shots[2]["clip_id"]])                                     # the shot you asked to be a drone shot
+    assert all(a["clip_id"] != b["clip_id"] for a, b in zip(shots, shots[1:]))          # no clip follows itself
+    assert plan["tracks"][0]["offset"] == 4.0 and plan["tracks"][0]["end"] == 5.0 and plan["lanes"] and plan["mode"] == "cuts"
+    assert any("stretches you left open" in n for n in plan["notes"]) and plan["notes"][0] == "Cut on 3 of your marks"
+    assert all(s["length"] <= story.AUTO_GAP + 0.01 for s in shots)
+    none = story.plan_on_cuts(every[:2], total=12)                                      # nothing marked, no music
+    assert none["tracks"] == [] and none["notes"][0].startswith("No cuts were marked")
+    with pytest.raises(ValueError):
+        story.plan_on_cuts([], total=10)
+    with pytest.raises(ValueError):
+        story.plan_on_cuts(every, [{"t": 3, "kind": "boat"}], total=10)
+    assert c.post("/api/find/cuts", json={"ids": []}).status_code == 400
+    assert c.get(f"/api/music/{tid}/part", params={"seconds": 10}).json()["offset"] >= 0
+    assert c.get("/api/music/99999/part").status_code == 404
+    job = c.post("/api/find/cuts", json={"ids": every, "total": 8, "cuts": [{"t": 3.0, "kind": "drone"}], "lanes": [{"start": 4, "end": 8, "track_id": tid}]}).json()
+    from iss import jobs
+    for _ in range(900):
+        j = jobs.get(job["id"])
+        if j["status"] in jobs.FINISHED:
+            break
+        time.sleep(0.2)
+    assert j["status"] == "done" and abs(j["result"]["duration"] - 8) < 0.3, j

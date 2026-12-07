@@ -463,19 +463,19 @@ def clear_jobs():
 @app.get("/api/find")
 def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
                kind: str | None = None, limit: int = 1500, around: str | None = None, box: str | None = None,
-               months: str | None = None, place: str | None = None):
+               months: str | None = None, place: str | None = None, within: str | None = None):
     try:
         return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort, around=around,
-                           box=box, months=months, place=place)
+                           box=box, months=months, place=place, within=within)
     except ValueError as e:
         raise HTTPException(400, f"Could not read that request: {e}")
 
 
 @app.get("/api/find/map")
-def find_map(months: str | None = None):
+def find_map(months: str | None = None, within: str | None = None):
     """Where the library was shot, as dots for the map. Positions come from the files; nothing is looked up online."""
     try:
-        return find.map_points(months)
+        return find.map_points(months, within=within)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -1100,6 +1100,41 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
         c.update(final=_eff(c), usable=True, used=c["id"] in used, thumb=bool(c["thumb"]), sort=media.device_kind(c["camera"]))
         out.append(c)
     return {"clips": out[:max(1, min(limit, 3000))], "total": len(out)}
+
+
+class CutMark(BaseModel):
+    t: float
+    kind: str | None = None  # camera | phone | drone | action: what the shot that starts here should come from
+
+
+class OnCutsIn(BaseModel):
+    ids: list[int]
+    title: str = ""
+    total: float | None = None           # how long the video is
+    cuts: list[CutMark] = []
+    lanes: list[dict] = []               # [{start, end, track_id, offset}]: where each song plays
+    aspect: str | None = None
+    speed: bool = False
+
+
+@app.post("/api/find/cuts")
+def find_cuts(body: OnCutsIn):
+    """One video from picked footage, cut where you marked, with your songs where you put them."""
+    try:
+        plan = story.plan_on_cuts(body.ids, [c.model_dump() for c in body.cuts], body.lanes, body.total,
+                                  " ".join(body.title.split())[:120] or None, body.aspect, body.speed)
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
+
+
+@app.get("/api/music/{tid}/part")
+def song_part(tid: int, seconds: float = 30):
+    """The part of a song worth playing under `seconds` of video: where it is liveliest and not already used."""
+    t = story.pick_track(0, tid)
+    if not t:
+        raise HTTPException(404, "No such song")
+    return {"offset": story.best_part(t, max(1.0, seconds), story.song_uses().get(tid)), "duration": t["duration"]}
 
 
 @app.post("/api/cut")

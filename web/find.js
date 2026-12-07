@@ -6,6 +6,178 @@ export function install(ctx) {
   const nextMonth = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`; };
   const dayName = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
+
+  // ---------------------------------------------------------------- music and cuts on a timeline
+  // The video's own timeline: song blocks you drag into place, gaps where only the camera's sound plays, and the
+  // cuts you drop while it plays. Each song shows its own timeline with the part that plays in brackets.
+  const st = (f.st = { on: false, total: 60, lanes: [], cuts: [], at: 0, playing: false, next: '' });
+  const stAudio = new Audio();
+  let stRaf = 0, stWall = 0, stLane = null;
+  const KIND_NAMES = { camera: 'Camera', drone: 'Drone', phone: 'Phone', action: 'Action camera' };
+  const trackOf = (id) => state.tracks.find((t) => t.id === id);
+  const laneAt = (t) => st.lanes.find((l) => t >= l.start && t < l.end) || null;
+  const clampT = (t) => Math.max(0, Math.min(st.total, t));
+  const pct = (t, of = st.total) => `${(Math.max(0, Math.min(of, t)) / (of || 1)) * 100}%`;
+  function stHtml() {
+    const songs = state.tracks.filter((t) => t.status === 'analyzed');
+    const head = `<div class="row-sw"><span><b style="font-weight:500">Music and cuts on a timeline</b><br><span class="dim" style="font-size:12.5px">Put songs where you want them, leave gaps where the footage’s own sound should carry it, and drop the cuts yourself while it plays.</span></span>
+      <label class="fd-check"><input type="checkbox" id="stOn" ${st.on ? 'checked' : ''}> Use the timeline</label></div>`;
+    if (!st.on) return `<div class="st" id="fdSt">${head}</div>`;
+    const lanes = st.lanes.map((l, i) => { const t = trackOf(l.track_id); return `<div class="st-lane" data-lane="${i}" style="left:${pct(l.start)};width:${pct(l.end - l.start)}" title="${esc(t?.title || 'Song')}: plays from ${fmtDur(l.start)} to ${fmtDur(l.end)} of the video. Drag to move, drag an edge to trim."><i class="st-h" data-edge="a"></i><span>${esc(t?.tags?.title || t?.title || 'Song')}</span><button data-unlane="${i}" aria-label="Take this song off the timeline">×</button><i class="st-h" data-edge="b"></i></div>`; }).join('');
+    const cuts = st.cuts.map((c, i) => `<b class="st-cut ${c.kind ? 'k-' + c.kind : ''}" data-cut="${i}" style="left:${pct(c.t)}" title="Cut at ${fmtDur(c.t)} (${c.t.toFixed(1)} s)${c.kind ? ` · next shot: ${KIND_NAMES[c.kind]}` : ''}. Click to remove"></b>`).join('');
+    const rows = st.lanes.map((l, i) => {
+      const t = trackOf(l.track_id);
+      if (!t) return '';
+      const d = t.duration || 1, len = l.end - l.start, e = t.energy || [], n = 90;
+      const curve = Array.from({ length: n }, (_, k) => { const a = Math.floor((k / n) * e.length), s = e.slice(a, Math.max(a + 1, Math.floor(((k + 1) / n) * e.length))); return s.length ? s.reduce((x, y) => x + y, 0) / s.length : 0; });
+      const secs = (t.sections || []).map((s) => `<span class="sec" style="left:${pct(s.start, d)};width:${pct(s.end - s.start, d)}">${(s.end - s.start) / d > 0.09 ? esc(s.name) : ''}</span>`).join('');
+      const ticks = st.cuts.filter((c) => c.t >= l.start && c.t <= l.end).map((c) => `<b class="st-cut ${c.kind ? 'k-' + c.kind : ''}" style="left:${pct(l.offset + c.t - l.start, d)}"></b>`).join('');
+      return `<div class="st-song"><div class="row-sw"><span><b style="font-weight:500">${esc(t.tags?.title || t.title)}</b> <span class="dim mono" style="font-size:11.5px">${t.bpm ? Math.round(t.bpm) + ' BPM · ' : ''}plays ${fmtDur(l.offset)} to ${fmtDur(Math.min(d, l.offset + len))} of ${fmtDur(d)}</span></span><button class="btn ghost sm" data-best="${i}" title="Move the bracket to the liveliest part of the song that fits">Best part</button></div>
+        <div class="ribbon st-rib" data-rib="${i}">${secs}<div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div><div class="st-br" style="left:${pct(l.offset, d)};width:${pct(Math.min(len, d - l.offset), d)}" title="The part that plays. Drag it along the song."></div>${ticks}<i class="st-ph" hidden></i></div></div>`;
+    }).join('');
+    return `<div class="st" id="fdSt">${head}
+      <div class="st-bar">
+        <button class="btn" id="stPlay">${st.playing ? '❚❚ Pause' : '▶ Play'}</button>
+        <button class="btn primary" id="stCut" title="Drop a cut where the playhead is">Cut here <kbd>Enter</kbd></button>
+        <select class="input" id="stNext" aria-label="What the shot after this cut comes from" style="width:auto"><option value="">Next shot: the app chooses</option>${Object.entries(KIND_NAMES).map(([k, n]) => `<option value="${k}" ${st.next === k ? 'selected' : ''}>Next shot: ${n}</option>`).join('')}</select>
+        <select class="input" id="stAdd" aria-label="Add a song to the timeline" style="width:auto;max-width:230px"><option value="">+ Add a song…</option>${songs.map((t) => `<option value="${t.id}">${esc(t.tags?.title || t.title)} (${fmtDur(t.duration)})</option>`).join('')}</select>
+        <select class="input" id="stFill" aria-label="Place cuts for me" style="width:auto" ${st.lanes.length ? '' : 'disabled'}><option value="">Place cuts for me…</option><option value="4">Every bar under the songs</option><option value="8">Every 2 bars</option><option value="16">Every 4 bars</option></select>
+        <label class="fd-check">Video length <input class="input sm" id="stTotal" type="number" min="5" max="1800" step="1" value="${Math.round(st.total)}" style="width:76px"> s</label>
+        <button class="btn ghost sm" id="stUndo" ${st.cuts.length ? '' : 'disabled'}>Undo cut</button><button class="btn ghost sm" id="stClear" ${st.cuts.length ? '' : 'disabled'}>Clear cuts</button>
+        <span class="mono" id="stAt" style="font-size:12.5px;margin-left:auto">${fmtDur(st.at)} / ${fmtDur(st.total)} · ${plural(st.cuts.length, 'cut')}</span>
+      </div>
+      <div class="st-tl" id="stTl" tabindex="0" role="group" aria-label="The video's timeline. Song blocks can be dragged and trimmed. Enter drops a cut at the playhead, Space plays and pauses, arrow keys move the playhead."><span class="st-quiet">camera sound only</span>${lanes}${cuts}<i class="st-ph" style="left:${pct(st.at)}"></i></div>
+      <div class="tl-ends"><span>0:00</span><span>${fmtDur(st.total)}</span></div>
+      ${rows}
+      <span class="dim" style="font-size:12.5px">${st.lanes.length ? 'Grey stretches have no music: the footage’s own sound plays there at full volume, which suits people talking. ' : 'No song yet: add one above, or leave it empty for a video on the footage’s own sound. '}Stretches you leave without cuts are cut up for you. Footage is chosen to fit each shot, in the order it was filmed, with the kinds of shot varied.</span>
+    </div>`;
+  }
+  function stSync() {   // the moving parts only, while it plays
+    const ph = $('#stTl .st-ph'); if (ph) ph.style.left = pct(st.at);
+    const at = $('#stAt'); if (at) at.textContent = `${fmtDur(st.at)} / ${fmtDur(st.total)} · ${plural(st.cuts.length, 'cut')}`;
+    st.lanes.forEach((l, i) => { const p = $(`[data-rib="${i}"] .st-ph`), t = trackOf(l.track_id); if (!p || !t) return; const inside = st.at >= l.start && st.at <= l.end; p.hidden = !inside; if (inside) p.style.left = pct(l.offset + st.at - l.start, t.duration || 1); });
+  }
+  function stStop() { st.playing = false; cancelAnimationFrame(stRaf); stAudio.pause(); stLane = null; const b = $('#stPlay'); if (b) b.textContent = '▶ Play'; }
+  function stTick() {
+    if (!st.playing) return;
+    const now = performance.now(), lane = laneAt(st.at);
+    if (lane && lane === stLane && !stAudio.paused && stAudio.readyState > 2) st.at = lane.start + stAudio.currentTime - lane.offset;   // go by what is heard
+    else st.at += (now - stWall) / 1000;
+    stWall = now;
+    if (st.at >= st.total || !$('#fdSt')) { st.at = Math.min(st.at, st.total); stStop(); stSync(); return; }
+    const here = laneAt(st.at);
+    if (here !== stLane) {
+      stLane = here;
+      if (!here) stAudio.pause();
+      else { const want = here.offset + st.at - here.start; const src = `/api/music/${here.track_id}/audio`; const go = () => { stAudio.currentTime = want; stAudio.play().catch(() => {}); }; if (!stAudio.src.endsWith(src)) { stAudio.src = src; stAudio.addEventListener('loadedmetadata', go, { once: true }); } else go(); }
+    }
+    stSync(); stRaf = requestAnimationFrame(stTick);
+  }
+  function stPlay() { if (st.playing) { stStop(); return; } if (st.at >= st.total - 0.2) st.at = 0; st.playing = true; stLane = undefined; stWall = performance.now(); const b = $('#stPlay'); if (b) b.textContent = '❚❚ Pause'; stTick(); }
+  function stSeek(t) { st.at = clampT(t); stLane = undefined; stWall = performance.now(); stSync(); }
+  function stAddCut() {
+    const t = +st.at.toFixed(2);
+    if (t < 0.5 || t > st.total - 0.5) { toast('A cut needs half a second of video on each side'); return; }
+    if (st.cuts.some((c) => Math.abs(c.t - t) < 0.3)) return;
+    st.cuts.push({ t, kind: st.next || null }); st.cuts.sort((a, b) => a.t - b.t); st.lastCut = t; st.next = '';
+    stPaint();
+  }
+  function stPaint() { const el = $('#fdSt'); if (!el) return; const focus = document.activeElement?.id; el.outerHTML = stHtml(); stWire(); if (focus && $('#' + focus)) $('#' + focus).focus(); stSync(); }
+  async function stBest(l) { const t = trackOf(l.track_id); try { l.offset = (await api(`/music/${l.track_id}/part?seconds=${Math.round(l.end - l.start)}`)).offset; } catch { l.offset = 0; } if (t) l.offset = Math.max(0, Math.min(l.offset, Math.max(0, t.duration - (l.end - l.start)))); }
+  function stWire() {
+    const el = $('#fdSt');
+    if (!el) return;
+    $('#stOn').onchange = async (e) => {
+      st.on = e.target.checked;
+      if (st.on && !st.lanes.length && !st.cuts.length) {
+        st.total = +$('#fdLen')?.value || st.total || 60;
+        const id = /^\d+$/.test($('#fdMusic')?.value || '') ? +$('#fdMusic').value : null;   // the song already chosen above starts on the timeline
+        if (id && trackOf(id)) { const l = { track_id: id, start: 0, end: Math.min(st.total, trackOf(id).duration || st.total), offset: 0 }; await stBest(l); st.lanes.push(l); }
+      }
+      if (!st.on) stStop();
+      stPaint();
+    };
+    if (!st.on) return;
+    const tl = $('#stTl');
+    $('#stPlay').onclick = stPlay;
+    $('#stCut').onclick = stAddCut;
+    $('#stNext').onchange = (e) => { st.next = e.target.value; };
+    $('#stUndo').onclick = () => { const i = st.cuts.findIndex((c) => c.t === st.lastCut); st.cuts.splice(i >= 0 ? i : st.cuts.length - 1, 1); st.lastCut = null; stPaint(); };
+    $('#stClear').onclick = () => { if (confirm(`Remove all ${st.cuts.length} cuts?`)) { st.cuts = []; stPaint(); } };
+    $('#stTotal').onchange = (e) => {
+      st.total = Math.max(5, Math.min(1800, +e.target.value || 60));
+      st.lanes = st.lanes.filter((l) => l.start < st.total - 0.5).map((l) => ({ ...l, end: Math.min(l.end, st.total) }));
+      st.cuts = st.cuts.filter((c) => c.t <= st.total - 0.5); st.at = clampT(st.at); stPaint();
+    };
+    $('#stAdd').onchange = async (e) => {
+      const id = +e.target.value, t = trackOf(id);
+      if (!t) return;
+      let start = st.lanes.length ? Math.max(...st.lanes.map((l) => l.end)) : 0;
+      if (start > st.total - 3) st.total = Math.min(1800, start + Math.min(60, t.duration || 60));   // the video grows to take it
+      const l = { track_id: id, start, end: Math.min(st.total, start + (t.duration || 60)), offset: 0 };
+      await stBest(l); st.lanes.push(l); stPaint();
+    };
+    $('#stFill').onchange = async (e) => {
+      const every = +e.target.value; if (!every) return;
+      let added = 0;
+      for (const l of st.lanes) {
+        const beats = (await api(`/music/${l.track_id}/beats`).catch(() => ({ beats: [] }))).beats || [];
+        beats.filter((b) => b >= l.offset).filter((_, k) => k % every === 0).forEach((b) => { const t = +(l.start + b - l.offset).toFixed(2); if (t > l.start + 0.5 && t < l.end - 0.5 && t < st.total - 0.5 && !st.cuts.some((c) => Math.abs(c.t - t) < 0.3)) { st.cuts.push({ t, kind: null }); added++; } });
+      }
+      st.cuts.sort((a, b) => a.t - b.t); toast(added ? `${plural(added, 'cut')} placed on the beat` : 'No beats were found under the songs'); stPaint();
+    };
+    $$('[data-unlane]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); st.lanes.splice(+b.dataset.unlane, 1); stStop(); stPaint(); }));
+    $$('[data-cut]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); st.cuts.splice(+b.dataset.cut, 1); stPaint(); }));
+    $$('[data-best]', el).forEach((b) => (b.onclick = async () => { await stBest(st.lanes[+b.dataset.best]); stStop(); stPaint(); }));
+    const tAt = (e) => { const r = tl.getBoundingClientRect(); return clampT(((e.clientX - r.left) / r.width) * st.total); };
+    let drag = null;
+    tl.onpointerdown = (e) => {
+      if (e.button || e.target.closest('button') || e.target.dataset.cut != null) return;
+      const laneEl = e.target.closest('[data-lane]'), t = tAt(e);
+      if (laneEl) { const i = +laneEl.dataset.lane, l = st.lanes[i]; drag = { i, edge: e.target.dataset.edge || 'move', t0: t, was: { ...l }, moved: false }; }
+      else drag = { seek: true };
+      tl.setPointerCapture(e.pointerId); e.preventDefault(); tl.focus();
+      if (drag.seek) stSeek(t);
+    };
+    tl.onpointermove = (e) => {
+      if (!drag) return;
+      const t = tAt(e);
+      if (drag.seek) { stSeek(t); return; }
+      const l = st.lanes[drag.i], w = drag.was, d = t - drag.t0, song = trackOf(l.track_id)?.duration || 1e9;
+      if (Math.abs(d) > st.total / 300) drag.moved = true;
+      const others = st.lanes.filter((x) => x !== l);
+      const lo = Math.max(0, ...others.filter((x) => x.end <= w.start + 0.01).map((x) => x.end)), hi = Math.min(st.total, ...others.filter((x) => x.start >= w.end - 0.01).map((x) => x.start));
+      if (drag.edge === 'move') { const s = Math.max(lo, Math.min(hi - (w.end - w.start), w.start + d)); l.start = s; l.end = s + (w.end - w.start); }
+      else if (drag.edge === 'a') { const s = Math.max(lo, Math.max(w.start - w.offset, Math.min(w.end - 1, w.start + d))); l.start = s; l.offset = Math.max(0, w.offset + (s - w.start)); }   // trimming the front keeps the rest of the song where it was
+      else l.end = Math.max(w.start + 1, Math.min(hi, w.start + (song - w.offset), w.end + d));
+      const elx = $(`[data-lane="${drag.i}"]`, tl); elx.style.left = pct(l.start); elx.style.width = pct(l.end - l.start);
+    };
+    tl.onpointerup = (e) => { const d = drag; drag = null; if (!d) return; if (d.seek) return; if (!d.moved) stSeek(tAt(e)); else { st.lanes.sort((a, b) => a.start - b.start); stStop(); } stPaint(); };
+    tl.onkeydown = (e) => {
+      if (e.key === ' ') { e.preventDefault(); stPlay(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stSeek(st.at + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5 : 0.5)); }
+    };
+    $$('[data-rib]', el).forEach((rib) => {
+      const l = st.lanes[+rib.dataset.rib], t = trackOf(l.track_id), d = t?.duration || 1;
+      let g = null;
+      rib.onpointerdown = (e) => { if (e.button) return; const r = rib.getBoundingClientRect(); g = { x: e.clientX, off: l.offset, w: r.width, onBr: !!e.target.closest('.st-br'), moved: false }; rib.setPointerCapture(e.pointerId); e.preventDefault(); };
+      rib.onpointermove = (e) => { if (!g || !g.onBr) return; if (Math.abs(e.clientX - g.x) > 3) g.moved = true; l.offset = Math.max(0, Math.min(Math.max(0, d - (l.end - l.start)), g.off + ((e.clientX - g.x) / g.w) * d)); $('.st-br', rib).style.left = pct(l.offset, d); };
+      rib.onpointerup = (e) => {
+        const was = g; g = null; if (!was) return;
+        if (was.moved) { stStop(); stPaint(); return; }
+        const r = rib.getBoundingClientRect(), s = ((e.clientX - r.left) / r.width) * d;   // a click inside the bracket moves the playhead there
+        if (s >= l.offset && s <= l.offset + (l.end - l.start)) stSeek(l.start + s - l.offset);
+      };
+    });
+  }
+  addEventListener('keydown', (e) => {   // Enter drops a cut while the timeline plays, wherever the pointer is
+    if (e.key !== 'Enter' || !st.on || !location.hash.startsWith('#find') || !$('#fdSt')) return;
+    const typing = /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(e.target.tagName) && e.target.id !== 'stCut';
+    if (!(st.playing || e.target.closest?.('#fdSt')) || (typing && !st.playing)) return;
+    if (/^(TEXTAREA)$/.test(e.target.tagName) || (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'number')) return;
+    e.preventDefault(); stAddCut();
+  });
+
   let asked = 0;
   async function run() {
     f.busy = true;
@@ -16,6 +188,7 @@ export function install(ctx) {
     for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around']) if (f[k]) p.set(k, f[k]);
     if (f.box) { p.set('box', f.box.join(',')); if (f.place) p.set('place', f.place); }
     if (f.months.size) p.set('months', [...f.months].join(','));
+    if (f.within) p.set('within', f.within);
     try {
       const res = await api('/find?' + p);
       if (mine !== asked) return;   // a newer choice was made while this one was on its way
@@ -70,6 +243,8 @@ export function install(ctx) {
           <div class="field" style="grid-column:1/-1"><label for="fdMix">Which devices the film comes from</label>${ctx.mixHtml('fdMix', f.mix || null, 'Exactly what I selected')}</div>
           <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
+        <label class="fd-check"><input type="checkbox" id="fdSpeed" ${f.speed ?? state.status?.config?.story_speed ? 'checked' : ''}> Slow motion and speed-ups where a shot suits them <span class="dim">(slow motion for footage filmed at 50 frames a second or more; long steady moves at double speed)</span></label>
+        ${stHtml()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button class="btn primary" id="fdMake" ${chosen.length ? '' : 'disabled'}>Make the video</button>
           <button class="btn ghost sm" id="fdAll">Select all that can be used (${r.items.filter((i) => i.usable).length})</button>
@@ -107,12 +282,19 @@ export function install(ctx) {
     $('#fdVideos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'video').map((i) => i.id));
     $('#fdPhotos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'photo').map((i) => i.id));
     if ($('#fdIndex')) $('#fdIndex').onclick = async (ev) => { ev.target.disabled = true; try { await api('/find/index', { method: 'POST' }); toast('Looking at your library. Search again when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
+    stWire();
+    $('#fdSpeed').onchange = (e) => { f.speed = e.target.checked; };
     $('#fdMake').onclick = async (ev) => {
       keep(); ev.target.disabled = true;
       try {
+        if (st.on) {   // cut where you marked, with the songs where you put them
+          stStop();
+          await api('/find/cuts', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, total: st.total, cuts: st.cuts, lanes: st.lanes, speed: !!$('#fdSpeed').checked } });
+          toast('Cutting the video on your timeline. It appears on the Stories screen when it is done.'); pollJobs(true); ev.target.disabled = false; return;
+        }
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked } });
         toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;
@@ -192,6 +374,7 @@ export function install(ctx) {
   async function loadPoints() {
     const p = new URLSearchParams();
     if (f.months?.size) p.set('months', [...f.months].join(','));
+    if (f.within) p.set('within', f.within);
     try { f.pts = await api('/find/map?' + p); } catch { f.pts = { points: [], placed: 0, estimated: 0, unplaced: 0 }; }
   }
   function wireMap() {
@@ -207,7 +390,7 @@ export function install(ctx) {
       const t = f.pts, el2 = $('#fdMapSay');
       if (!el2 || !t) return;
       el2.textContent = !t.placed ? 'None of your footage has a position yet. Drone, phone and GPS-enabled camera files carry one; others borrow it from a file shot within the hour.'
-        : `${plural(t.placed, 'file')} on the map${f.months?.size ? ` from ${monthsLabel(f.months)}` : ''}${t.estimated ? ` (${t.estimated} placed from a nearby shot or their shoot, drawn as rings)` : ''}${t.unplaced ? ` · ${t.unplaced} have no position` : ''}.`;
+        : `${plural(t.placed, 'file')} on the map${f.months?.size ? ` from ${monthsLabel(f.months)}` : ''}${t.estimated ? ` (${t.estimated} without GPS, placed by a drone or phone file shot around the same time, or by their shoot; rings are places with only such files)` : ''}${t.unplaced ? ` · ${t.unplaced} have no position` : ''}.`;
     };
     const W = () => el.clientWidth, H = () => el.clientHeight;
     const at = (e) => { const r = el.getBoundingClientRect(), m = f.map; return { x: e.clientX - r.left, y: e.clientY - r.top, lon: (e.clientX - r.left - W() / 2) / m.z + m.lon, lat: unmy(my(m.lat) - (e.clientY - r.top - H() / 2) / m.z) }; };
@@ -246,6 +429,7 @@ export function install(ctx) {
     $('#fdFit').onclick = () => { fitPoints(); paintMap(); };
     $$('[data-mapmode]').forEach((b) => (b.onclick = () => { f.map.mode = b.dataset.mapmode; $$('[data-mapmode]').forEach((x) => x.classList.toggle('on', x === b)); el.style.cursor = f.map.mode === 'move' ? 'grab' : 'crosshair'; }));
     if ($('#fdBoxClear')) $('#fdBoxClear').onclick = () => setBox(null);
+    $('#fdWithin').onchange = async (e) => { f.within = e.target.value; f.q = $('#fdQ').value; await loadPoints(); if (f.box) run(); else { say(); paintMap(); } };
     $$('[data-moy]').forEach((b) => (b.onclick = async () => {
       const mth = +b.dataset.moy; f.months.has(mth) ? f.months.delete(mth) : f.months.add(mth);
       f.title = null; f.q = $('#fdQ').value; await loadPoints();
@@ -272,6 +456,7 @@ export function install(ctx) {
           <form id="fdPlace" style="display:flex;gap:6px"><input class="input sm" id="fdPlaceQ" placeholder="A city, e.g. Atlanta" aria-label="Go to a city and choose the area around it"><button class="btn sm" style="flex:none">Go</button></form>
           <div><span class="dim" style="font-size:12px">Time of year, any year</span><div class="fd-moy">${MONTH.map((n, i) => `<button class="chip ${f.months.has(i + 1) ? 'on' : ''}" data-moy="${i + 1}">${n}</button>`).join('')}</div></div>
           ${f.box ? `<div class="fd-where"><b>${esc(f.place || 'Chosen area')}</b><span class="dim mono" style="font-size:11.5px">${f.box[0].toFixed(2)}, ${f.box[1].toFixed(2)} to ${f.box[2].toFixed(2)}, ${f.box[3].toFixed(2)}</span><button class="btn ghost sm" id="fdBoxClear">Clear the box</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place to bring up everything shot there, from every camera, drone and phone. Add months to keep it to one time of year, then make one video of it below.</span>'}
+          <label class="dim" style="font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Cameras without GPS take the place of a drone or phone file shot within <select class="input sm" id="fdWithin" style="width:auto">${[[30, '30 minutes'], [60, '1 hour'], [180, '3 hours'], [360, '6 hours'], [1440, 'a day']].map(([v, l]) => `<option value="${v}" ${+(f.within || 60) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <span class="dim" id="fdMapSay" style="font-size:12px"></span>
         </div></div></div>`;
 

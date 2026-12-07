@@ -1416,6 +1416,127 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
     return plan
 
 
+KIND_WORD = {"camera": "camera", "phone": "phone", "drone": "drone", "action": "action camera"}
+AUTO_GAP = 9.0     # a stretch with no cut of yours for this long is cut up by the app
+HOLD_MUSIC, HOLD_QUIET = 4.0, 6.0   # how long those shots run: under a song, and where the camera's sound carries it
+
+
+def clean_lanes(lanes: list[dict] | None, total: float) -> list[dict]:
+    """The music as laid out on the video's timeline: which song plays from when to when. Overlaps are trimmed."""
+    out, at = [], 0.0
+    for ln in sorted(lanes or [], key=lambda x: float(x.get("start") or 0)):
+        a = max(at, min(total, float(ln.get("start") or 0)))
+        b = min(total, float(total if ln.get("end") is None else ln["end"]))
+        if not ln.get("track_id") or b - a < 0.5:
+            continue
+        out.append({"start": round(a, 3), "end": round(b, 3), "track_id": int(ln["track_id"]),
+                    "offset": None if ln.get("offset") is None else max(0.0, float(ln["offset"]))})
+        at = b
+    return out
+
+
+def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: list[dict] | None = None,
+                 total: float | None = None, title: str | None = None, aspect: str | None = None,
+                 speed: bool = False) -> dict:
+    """A video cut where you said: your cuts on the timeline, your songs where you put them, and footage chosen to fit.
+
+    cuts   [{"t": seconds into the video, "kind": camera | phone | drone | action | None}]: a new shot starts at each;
+           `kind` asks for that sort of device for the shot that starts there.
+    lanes  [{"start", "end", "track_id", "offset"}]: where each song plays. Anywhere else the camera's sound carries it.
+    A stretch you left without cuts is cut up by the app (shorter shots under music, longer where people talk).
+    Footage runs in the order it was shot, spread across the video; no clip follows itself, two drone shots do not sit
+    together where there is a choice, and stretches without music prefer clips with talking in them."""
+    ids = [int(i) for i in clip_ids or []]
+    if not ids:
+        raise ValueError("Choose some footage first")
+    with db.session() as con:
+        got = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))}) ORDER BY recorded_at, id", ids))
+    pool = [c for c in got if _usable(c)]
+    if not pool:
+        raise ValueError("None of the chosen footage can be used: it was rejected, has not been analyzed, or its drive is not connected.")
+    cuts = cuts or []
+    for x in cuts:
+        if x.get("kind") not in (None, "", *MIX_KINDS):
+            raise ValueError(f"A cut's kind must be one of {', '.join(MIX_KINDS)}")
+    ends = [float(x["end"]) for x in (lanes or []) if x.get("end") is not None] + [float(x["t"]) + HOLD_MUSIC for x in cuts]
+    total = float(total or (max(ends) if ends else 0) or config.load()["story_seconds"])
+    total = max(3.0, min(1800.0, total))
+    lanes = clean_lanes(lanes, total)
+    under = lambda t: any(x["start"] <= t < x["end"] for x in lanes)  # noqa: E731
+    marks: dict[float, str | None] = {}
+    for x in sorted(cuts, key=lambda x: float(x["t"])):
+        t = round(float(x["t"]), 3)
+        if 0.5 <= t <= total - 0.5 and all(abs(t - m) >= 0.3 for m in marks):
+            marks[t] = x.get("kind") or None
+    edges = [0.0, *sorted(marks), total]
+    filled = 0
+    for a, b in zip(edges, edges[1:]):   # the stretches you left open
+        if b - a > AUTO_GAP:
+            hold = HOLD_MUSIC if under((a + b) / 2) else HOLD_QUIET
+            n = max(2, round((b - a) / hold))
+            for k in range(1, n):
+                marks[round(a + (b - a) * k / n, 3)] = None
+                filled += 1
+    edges = [0.0, *sorted(marks), total]
+    slots = [(a, b, marks.get(a)) for a, b in zip(edges, edges[1:])]
+
+    kind_of = lambda c: "photo" if c["kind"] == "photo" else (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))  # noqa: E731
+    talks = lambda c: bool((c.get("speech") or {}).get("text") or (c.get("speech") or {}).get("lines"))  # noqa: E731
+    used: dict[int, int] = {}
+    segs, prev, missing = [], None, set()
+    for i, (a, b, want) in enumerate(slots):
+        length = b - a
+        cands = [c for c in pool if c["kind"] == "video" or length <= PHOTO_HOLD_MAX]
+        if want:
+            same = [c for c in cands if c["kind"] == "video" and kind_of(c) == want]
+            if same:
+                cands = same
+            else:
+                missing.add(want)
+        if not cands:
+            cands = pool
+        aim = i / max(1, len(slots) - 1) * (len(pool) - 1)   # footage runs in the order it was shot
+        quiet = not under((a + b) / 2)
+
+        def cost(c: dict) -> tuple:
+            return (c is prev, used.get(c["id"], 0), bool(prev and _aerial(c) and _aerial(prev)),
+                    quiet and c["kind"] == "video" and not talks(c), abs(pool.index(c) - aim), -(c.get("score") or 0))
+        c = min(cands, key=cost)
+        seg = {"clip_id": c["id"], "length": round(length, 3), "start": 0.0}
+        if c["kind"] == "video":
+            dur, n = float(c["duration"] or 0), used.get(c["id"], 0)
+            sp = 1.0
+            idea = speed_idea(c) if speed else None
+            if idea and idea["kind"] == "slow":
+                sp = idea["speed"]
+            if dur < length * sp:               # the clip is shorter than its slot: slow it to fill the slot
+                sp = clean_speed(max(SPEED_MIN, dur / length))
+            need = length * sp
+            a0, b0 = float(c["best_start"] or 0), float(c["best_end"] or dur)
+            start = max(0.0, min(dur - need, (a0 + b0 - need) / 2 + n * (need + 1.0)))   # a later moment each time it returns
+            if n and start + need > dur:
+                start = max(0.0, (start + need) % max(0.5, dur - need))
+            seg.update(start=round(start, 3), speed=sp)
+        used[c["id"]] = used.get(c["id"], 0) + 1
+        segs.append(seg)
+        prev = c
+    plan = plan_from_edit(None, {"title": title or "Selection", "segments": segs, "music": lanes, "aspect": aspect})
+    notes = [f"Cut on {len(marks) - filled} of your marks" if len(marks) > filled else "No cuts were marked: the app placed them"]
+    if filled:
+        notes.append(f"{filled} more cuts placed in the stretches you left open")
+    reused = sum(1 for n in used.values() if n > 1)
+    if reused:
+        notes.append(f"{reused} {'clip returns' if reused == 1 else 'clips return'} with a later moment, to fill the length")
+    slowed = sum(1 for s in segs if s.get("speed", 1) < 1)
+    if slowed:
+        notes.append(f"{slowed} {'shot' if slowed == 1 else 'shots'} slowed down")
+    for k in sorted(missing):
+        notes.append(f"No {KIND_WORD[k]} footage in the selection, so other footage was used where you asked for it")
+    plan["notes"] = notes + [n for n in plan["notes"] if n != "Edited by hand"]
+    plan["mode"] = "cuts"
+    return plan
+
+
 def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     """Turn a hand edit of a story (clip order, in-points, lengths, song, format) into a plan to render.
 
