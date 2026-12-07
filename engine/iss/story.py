@@ -531,6 +531,75 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
     return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
+ALIKE = 0.90       # two pictures this close show much the same thing
+SAME_SHOT = 0.96   # and this close they are the same shot taken twice
+
+
+def _stored_vectors(ids: list[int]) -> dict:
+    """The picture vectors content search already keeps. Nothing is computed here."""
+    import numpy as np
+    if not ids:
+        return {}
+    with db.session() as con:
+        return {r["clip_id"]: np.frombuffer(r["vec"], np.float32)
+                for r in con.execute(f"SELECT clip_id, vec FROM embeds WHERE clip_id IN ({','.join('?' * len(ids))})", ids)}
+
+
+def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = None, notes: list[str] | None = None) -> dict:
+    """Variety in an automatic cut: no two shots that look alike side by side, and no two drone shots in a row.
+
+    A shot that repeats its neighbour swaps places with a later one in the same scene; when the scene has nothing
+    else to set between them and they are the same shot taken twice, the weaker is left out. The first shot of each
+    scene and the shots in `keep` (the opener and the closer) stay where they are."""
+    keep = keep or set()
+    if vecs is None:
+        vecs = _stored_vectors([s["clip_id"] for sc in scenes for s in sc["segments"]])
+
+    def near(a: dict, b: dict) -> float:
+        va, vb = vecs.get(a["clip_id"]), vecs.get(b["clip_id"])
+        return float(va @ vb) if va is not None and vb is not None else 0.0
+
+    def alike(a: dict | None, b: dict | None) -> bool:
+        if a is None or b is None or a["kind"] != b["kind"]:
+            return False
+        if a["clip_id"] == b["clip_id"]:
+            return True
+        return bool(a["aerial"] and b["aerial"] and a["kind"] == "video") or near(a, b) >= ALIKE
+
+    moved = dropped = 0
+    before = None
+    for sc in scenes:
+        segs = sc["segments"]
+        i = 1 if len(segs) > 1 else 0
+        while i < len(segs):
+            prev = segs[i - 1] if i else before
+            if id(segs[i]) in keep or not alike(prev, segs[i]):
+                i += 1
+                continue
+            j = next((j for j in range(i + 1, len(segs)) if id(segs[j]) not in keep and not alike(prev, segs[j])
+                      and not alike(segs[j], segs[i])), None)
+            if j is not None:
+                segs.insert(i, segs.pop(j))
+                moved += 1
+                i += 1
+            elif i and near(prev, segs[i]) >= SAME_SHOT and len(segs) > 2:
+                weaker = i if segs[i]["score"] <= prev["score"] or id(prev) in keep or i == 1 else i - 1
+                segs.pop(weaker)
+                dropped += 1
+            else:
+                i += 1
+        if segs:
+            before = segs[-1]
+    if notes is not None and (moved or dropped):
+        said = []
+        if moved:
+            said.append(f"{moved} {'shot' if moved == 1 else 'shots'} moved so look-alike and drone shots do not sit together")
+        if dropped:
+            said.append(f"{dropped} repeated {'shot' if dropped == 1 else 'shots'} left out")
+        notes.append("Variety: " + ", ".join(said))
+    return {"moved": moved, "dropped": dropped}
+
+
 def made_of(plan: dict | None) -> dict:
     """What a story was cut from: film, photos, or both."""
     kinds = [s.get("kind") for sc in (plan or {}).get("scenes", []) for s in sc.get("segments", [])]
@@ -699,6 +768,9 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         opener = scenes[0]["segments"][0]
         if opener["kind"] == "video" and opener is not last[-1]:
             opener["length"] = max(lo, min(mine["opener"], opener["win"][1] - opener["win"][0]))
+    if cfg.get("story_variety", True) and not arranged and not clip_ids and use != "both":
+        fixed = {id(scenes[0]["segments"][0]), id(last[-1])}
+        vary(scenes, fixed, notes=notes)
     if mine and "look" not in d:  # move each clip's colour toward your finished look
         thumbs = {c["id"]: c["thumb"] if c["kind"] == "video" else c["path"] for c in clips}
         for sc in scenes:

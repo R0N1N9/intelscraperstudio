@@ -142,6 +142,7 @@ class Settings(BaseModel):
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
+    story_variety: bool | None = None   # keep look-alike shots and two drone shots apart in an automatic cut
     index_story_use: str | None = None  # video | both | asis
     story_mix: dict | None = None       # which devices stories draw film from: {mode, weights}
     photo_shutter: bool | None = None

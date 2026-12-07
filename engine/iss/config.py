@@ -31,6 +31,7 @@ def _defaults() -> dict:
         # Indexing a drive makes stories from film. Photo-only shoots wait for "Make photo compilations"
         # unless this is on.
         "index_photo_stories": False,
+        "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other
         # A camera shutter sound as each photo comes in, for photo compilations made in bulk.
         "photo_shutter": False,
         # Let speech listening and content search use the graphics card when they can (they fall back by themselves).

@@ -174,3 +174,36 @@ def test_story_api_and_auto_on_plug_in(cards, home, tmp_path, monkeypatch):
         assert client.post("/api/shoots/999/story").status_code == 404
         assert client.delete(f"/api/stories/{stories[0]['id']}").json()["ok"]
         assert Path(stories[0]["path"]).exists()  # forgetting a story keeps the file
+
+
+
+def test_variety_keeps_look_alike_and_drone_shots_apart():
+    import numpy as np
+    from iss import story
+
+    def seg(i, aerial=False, score=50, kind="video"):
+        return {"clip_id": i, "kind": kind, "aerial": aerial, "score": score, "length": 3.0}
+    a, b = np.array([1, 0, 0], np.float32), np.array([0, 1, 0], np.float32)
+    twin = np.array([0.999, 0.04, 0], np.float32)
+    twin /= np.linalg.norm(twin)
+    # two drone shots in a row: the second changes places with the next ground shot
+    sc = [{"segments": [seg(1, True), seg(2, True), seg(3), seg(4)]}]
+    notes = []
+    assert story.vary(sc, vecs={}, notes=notes) == {"moved": 1, "dropped": 0}
+    assert [s["clip_id"] for s in sc[0]["segments"]] == [1, 3, 2, 4] and notes[0].startswith("Variety: 1 shot moved")
+    # look-alikes are set apart
+    sc = [{"segments": [seg(1), seg(2), seg(3), seg(4)]}]
+    story.vary(sc, vecs={1: a, 2: a, 3: b, 4: b})
+    assert [s["clip_id"] for s in sc[0]["segments"]] == [1, 3, 2, 4]
+    # the same shot taken twice with nothing to set between: the weaker goes
+    sc = [{"segments": [seg(1, score=40), seg(2, score=80), seg(3, score=60)]}]
+    assert story.vary(sc, vecs={1: b, 2: a, 3: twin})["dropped"] == 1
+    assert [s["clip_id"] for s in sc[0]["segments"]] == [1, 2]
+    # the closer stays where it is, and a scene does not open on a repeat of the last shot of the scene before
+    end = seg(9, True)
+    sc = [{"segments": [seg(1), seg(2, True)]}, {"segments": [seg(3), seg(4, True), end]}]
+    story.vary(sc, {id(end)}, vecs={})
+    assert sc[1]["segments"][-1] is end and [s["clip_id"] for s in sc[1]["segments"]] == [3, 4, 9]
+    # nothing alike: nothing changes; photos and film are never compared
+    sc = [{"segments": [seg(1), seg(2, kind="photo"), seg(3)]}]
+    assert story.vary(sc, vecs={1: a, 2: a, 3: b}) == {"moved": 0, "dropped": 0}
