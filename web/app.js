@@ -57,6 +57,23 @@ const camIcon = (c) => /dji|drone|mavic/i.test(c || '') ? ICON.drone : ICON.card
 const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
+// The numbers in the menu: how many there are, and beside it, highlighted, how many are new since you last
+// opened that screen. Opening the screen clears the highlighted number.
+const navTotals = {};
+function navCount(view, total, what = 'item') {
+  const el = $('#nav' + view[0].toUpperCase() + view.slice(1));
+  if (!el) return;
+  navTotals[view] = { total, what };
+  const key = 'iss.seen.' + view;
+  let seen = +(localStorage.getItem(key) || 0);
+  const here = (location.hash.slice(1) || 'studio').split('/')[0] === view;
+  if (here || seen > total) { seen = total; localStorage.setItem(key, total); }
+  const fresh = total - seen;
+  el.className = 'counts'; el.hidden = !total;
+  el.innerHTML = `<span class="tot" title="${plural(total, what, what === 'story' ? 'stories' : what === 'post to approve' ? 'posts to approve' : what + 's')} in all">${total}</span>${fresh ? `<span class="count" title="${fresh} new since you last opened this screen">${fresh}</span>` : ''}`;
+}
+window.navCount = navCount;
+
 // ------------------------------------------------------------ router
 const VIEWS = ['studio', 'find', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
@@ -69,6 +86,7 @@ function route() {
   setTimeout(drawJobs, 0);  // the tray and inline bars follow you to the new screen
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view === 'cleanup' ? 'photos' : view)));
   render[view](arg);
+  if (navTotals[view]) navCount(view, navTotals[view].total, navTotals[view].what);   // you are looking at it now
   $('#main').scrollTop = 0;
 }
 addEventListener('hashchange', route);
@@ -1808,17 +1826,15 @@ async function refreshUsage() {
 }
 async function refreshShoots() {
   state.shoots = await api('/shoots');
-  const pending = state.shoots.reduce((a, s) => a + s.review, 0);
-  $('#navReview').hidden = !pending; $('#navReview').textContent = pending;
-  const pics = state.shoots.reduce((a, s) => a + (s.photo_review || 0), 0);
-  $('#navPhotos').hidden = !pics; $('#navPhotos').textContent = pics;
+  navCount('review', state.shoots.reduce((a, s) => a + s.clips, 0), 'clip');
+  navCount('photos', state.shoots.reduce((a, s) => a + (s.photos || 0), 0), 'photo');
 }
 async function refreshTracks() { state.tracks = await api('/music'); }
 async function refreshStories() {
   state.stories = await api('/stories');
   state.promptStatus = await api('/prompt/status').catch(() => state.promptStatus);
   state.style = await api('/style').catch(() => state.style);
-  $('#navStories').hidden = !state.stories.length; $('#navStories').textContent = state.stories.length;
+  navCount('stories', state.stories.length, 'story');
 }
 
 let lastRunning = new Set();

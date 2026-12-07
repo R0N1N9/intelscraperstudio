@@ -538,3 +538,6 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 @media (max-width:900px){.sp-pop{flex-direction:column;right:auto;left:0}.sp-side{border-left:0;border-top:1px solid var(--line)}}
 
 .more-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px}
+.nav .counts{margin-left:auto;display:flex;gap:6px;align-items:center}
+.nav .counts .tot{font-family:var(--mono);font-size:11px;color:var(--mute)}
+.nav .counts .count{margin-left:0}

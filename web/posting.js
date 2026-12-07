@@ -30,7 +30,7 @@ export function install(ctx) {
     const ps = state.posts || [];
     const drafts = ps.filter((p) => p.status === 'draft' && p.exists).length;
     const due = ps.filter((p) => p.due).length;
-    $('#navApprove').hidden = !drafts; $('#navApprove').textContent = drafts;
+    window.navCount('approve', drafts, 'post to approve');
     $('#navSchedule').hidden = !due; $('#navSchedule').textContent = due;
   }
 
