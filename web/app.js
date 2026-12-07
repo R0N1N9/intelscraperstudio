@@ -191,7 +191,9 @@ function installDrop() {
 }
 
 async function startImport(path) {
-  try { await api('/import', { method: 'POST', body: { path } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
+  const ask = await askWhatToTake(path, 'import');
+  if (ask === false) return;
+  try { await api('/import', { method: 'POST', body: { path, ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 // Which devices a story draws its film from: a menu, and sliders for your own mix.
@@ -219,35 +221,63 @@ function mixWire(id, onChange = () => {}) {
 }
 const DEVICE_KINDS = [['camera', 'Cameras', 'Sony, Canon, Fujifilm and other cameras'], ['phone', 'Phones and tablets', 'iPhone, Pixel, Galaxy and other phones'], ['drone', 'Drones', 'Mavic, Mini, Air and other drones'], ['action', 'Action cameras', 'GoPro, Osmo Action, Insta360'], ['unknown', 'Unknown devices', 'files that do not say what made them']];
 // Before indexing: which sorts of device to take in. Resolves to a list, null for everything, or false if cancelled.
-function askDeviceKinds(path) {
+// Before an import or an index: which stretch of time to take in, and (for an index) which kinds of device.
+function askWhatToTake(path, mode) {
+  const index = mode === 'index';
   return new Promise((resolve) => {
+    let range = null, times = null;
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem('iss.indexKinds') || 'null'); } catch { /* start with everything */ }
     const on = new Set(Array.isArray(saved) && saved.length ? saved : DEVICE_KINDS.map((k) => k[0]));
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
-    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="What to index" style="max-width:520px">
-      <div class="head"><div class="t"><h2>What to index</h2><span class="dim mono" style="font-size:12px;overflow-wrap:anywhere">${esc(path)}</span></div></div>
-      <div class="stack" style="gap:8px">${DEVICE_KINDS.map(([k, l, h]) => `<label class="kind-row"><input type="checkbox" data-kind="${k}" ${on.has(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div>
-      <span class="dim" style="font-size:12px">Each file says which device made it. Files from the sorts you leave out are skipped for now; index the same drive again to take them in later. Nothing on the drive is changed.</span>
-      <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Start indexing</button></span></div></div>`;
+    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="${index ? 'What to index' : 'What to import'}" style="max-width:640px">
+      <div class="head"><div class="t"><h2>${index ? 'What to index' : 'What to import'}</h2><span class="dim mono" style="font-size:12px;overflow-wrap:anywhere">${esc(path)}</span></div></div>
+      <div class="stack" style="gap:8px"><b>From when</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap" data-quick><button class="chip on" data-days="0">Everything</button><button class="chip" data-days="1">Latest day</button><button class="chip" data-days="7">Latest week</button><button class="chip" data-days="31">Latest month</button><button class="chip" data-days="366">Latest year</button></div>
+        <div class="loading" data-scan style="font-size:12.5px"><span class="dim">Looking at the dates of the files…</span></div>
+        <div class="tl" id="takeTime" hidden></div>
+        <span class="dim" data-timenote style="font-size:12px" hidden>The bars go by each file’s date. Drag a bracket, click a start and an end, or type dates. What is taken in is decided by the time recorded inside each file; the rest stays for another time.</span></div>
+      ${index ? `<div class="stack" style="gap:8px"><b>From which devices</b>${DEVICE_KINDS.map(([k, l, h]) => `<label class="kind-row"><input type="checkbox" data-kind="${k}" ${on.has(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div>
+      <span class="dim" style="font-size:12px">Each file says which device made it. Files from the sorts you leave out are skipped for now; index the same drive again to take them in later. Nothing on the drive is changed.</span>` : ''}
+      <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>${index ? 'Start indexing' : 'Start importing'}</button></span></div></div>`;
     document.body.append(bg);
     const picked = () => $$('[data-kind]:checked', bg).map((x) => x.dataset.kind);
-    const check = () => { const n = picked().length; $('[data-ok]', bg).disabled = !n; $('[data-none]', bg).textContent = n ? '' : 'Choose at least one'; };
+    const check = () => { const n = index ? picked().length : 1; $('[data-ok]', bg).disabled = !n; $('[data-none]', bg).textContent = n ? '' : 'Choose at least one'; };
+    const strip = (days) => {
+      $$('[data-days]', bg).forEach((b) => b.classList.toggle('on', +b.dataset.days === days));
+      if (times) timeStrip($('#takeTime', bg), times, range, (r) => { range = r; strip(r ? -1 : 0); }, 'file');
+    };
+    $$('[data-days]', bg).forEach((b) => (b.onclick = () => {
+      const d = +b.dataset.days, last = times?.[times.length - 1];
+      range = d && last ? { a: Math.max(times[0], last - d * 86400), b: last } : null;
+      if (range && range.a <= times[0]) range = null;
+      strip(d);
+    }));
+    api('/source/times?path=' + encodeURIComponent(path)).then((r) => {
+      if (!bg.isConnected) return;
+      times = r.times; const scan = $('[data-scan]', bg); scan.classList.remove('loading');
+      scan.innerHTML = `<span class="dim">${r.files ? plural(r.files, 'media file') + ' here.' : 'No media files were found here.'}</span>`;
+      $('[data-timenote]', bg).hidden = times.length < 2; strip(0);
+    }).catch((err) => { const scan = $('[data-scan]', bg); if (scan) { scan.classList.remove('loading'); scan.textContent = err.message; } });
     const close = (v) => { bg.remove(); removeEventListener('keydown', onKey); resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') close(false); };
     addEventListener('keydown', onKey);
     $$('[data-kind]', bg).forEach((x) => (x.onchange = check));
     $('[data-cancel]', bg).onclick = () => close(false);
     bg.onclick = (e) => { if (e.target === bg) close(false); };
-    $('[data-ok]', bg).onclick = () => { const p = picked(); localStorage.setItem('iss.indexKinds', JSON.stringify(p)); close(p.length === DEVICE_KINDS.length ? null : p); };
+    $('[data-ok]', bg).onclick = () => {
+      const p = picked();
+      if (index) localStorage.setItem('iss.indexKinds', JSON.stringify(p));
+      close({ kinds: !index || p.length === DEVICE_KINDS.length ? null : p, range });
+    };
     check(); $('[data-ok]', bg).focus();
   });
 }
 async function startIndex(path) {
-  const kinds = await askDeviceKinds(path);
-  if (kinds === false) return;
-  try { await api('/index', { method: 'POST', body: kinds ? { path, kinds } : { path } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  const ask = await askWhatToTake(path, 'index');
+  if (ask === false) return;
+  try { await api('/index', { method: 'POST', body: { path, ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startStory(shootId, prompt = '', use = '') {
@@ -310,7 +340,11 @@ render.studio = () => {
   $('[data-pick-index]', v).onclick = async () => { const p = await pickFolder('Index a drive in place', 'Choose a drive or folder. Files stay where they are; nothing on it is changed.'); if (p) startIndex(p); };
   $('[data-pick-footage]', v).onclick = async () => { const p = await pickFolder('Import a folder of clips', 'Choose a card, or any folder. Subfolders are included.'); if (p) startImport(p); };
   $('[data-pick-music]', v).onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
-  $$('[data-shoot]', v).forEach((b) => (b.onclick = () => (location.hash = 'review/' + b.dataset.shoot)));
+  $$('[data-shoot]', v).forEach((b) => (b.onclick = () => {   // straight to that shoot: its clips, or its photos when it has no video
+    const s = state.shoots.find((x) => x.id === +b.dataset.shoot);
+    state.sel = 0; state.psel = 0; state.filter = 'all'; state.pfilter = 'all';
+    location.hash = (s && !s.clips && s.photos ? 'photos/' : 'review/') + b.dataset.shoot;
+  }));
   drawTypes();
   drawJobs();
 };
@@ -394,7 +428,7 @@ function drawJobs() {
 function summary(j) {
   const r = j.result || {};
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
-  if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
+  if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'cleanup') return r.deleted != null ? `${plural(r.deleted, 'photo')} deleted for good` : `${plural(r.moved || 0, 'photo')} moved to the To delete folder`;
   if (j.kind === 'vision') return 'Content search is ready';
   if (j.kind === 'speech') return 'Speech is ready';
@@ -409,7 +443,7 @@ function summary(j) {
   if (j.kind === 'touchup') return `${plural(r.touched, 'photo')} touched up · ${r.ready} pass the stock checklist${r.left_alone ? ` · ${r.left_alone} with your own edits left alone` : ''}`;
   if (j.kind === 'compose') return `“${r.title}” is in your music library · ${fmtDur(r.duration)} · ${r.bpm} BPM · ${r.key}`;
   if (j.kind === 'lookover') return `Content search has looked at ${plural(r.indexed, 'more item')}`;
-  if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
+  if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}`;
   return j.message;
 }
 
@@ -509,8 +543,75 @@ function timeStrip(el, times, range, onPick, what = 'photo') {
   if (tlStart['focus:' + el.id]) { delete tlStart['focus:' + el.id]; track.focus(); }
 }
 
+// The shoot menu: years and their months; a month opens its weeks and days. Pick a month, a week, or one shoot.
+// onPick({ shoot: id }) or onPick({ all: true, range: {a, b} | null, label })
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthSpan = (y, m) => ({ a: Math.floor(new Date(y, m, 1) / 1000), b: Math.floor(new Date(y, m + 1, 1) / 1000) - 1 });
+const monthName = (y, m) => new Date(y, m, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+function latestMonth(shoots) {
+  const d = shoots.map((s) => new Date(s.started_at)).filter((x) => !Number.isNaN(+x)).sort((x, y) => y - x)[0];
+  return d ? { all: true, range: monthSpan(d.getFullYear(), d.getMonth()), label: monthName(d.getFullYear(), d.getMonth()) } : null;
+}
+function shootMenu(el, shoots, key, cur, onPick, words = ['All shoots', 'clip']) {
+  if (!el) return;
+  const items = shoots.map((s) => ({ s, d: new Date(s.started_at) })).filter((x) => !Number.isNaN(+x.d)).sort((x, y) => y.d - x.d);
+  const years = new Map();
+  for (const it of items) { const y = it.d.getFullYear(); if (!years.has(y)) years.set(y, new Map()); const ms = years.get(y); if (!ms.has(it.d.getMonth())) ms.set(it.d.getMonth(), []); ms.get(it.d.getMonth()).push(it); }
+  const total = shoots.reduce((a, s) => a + (s[key] || 0), 0);
+  const latest = latestMonth(shoots);
+  el.classList.add('sp');
+  el.innerHTML = `<button class="input sp-btn" aria-haspopup="true" aria-expanded="false"><span>${esc(cur.label)}</span><span aria-hidden="true">▾</span></button>
+    <div class="sp-pop panel" hidden><div class="sp-main">
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="chip ${cur.id === 'all' && !cur.ranged ? 'on' : ''}" data-all>${words[0]} <b>${total}</b></button>${latest ? `<button class="chip" data-latest>Latest month · ${esc(latest.label)}</button>` : ''}</div>
+      ${[...years].map(([y, ms]) => `<div class="sp-year"><b class="mono">${y}</b><div class="sp-months">${MONTHS.map((n, m) => { const list = ms.get(m); return `<button class="chip" data-ym="${y}-${m}" ${list ? '' : 'disabled'} title="${list ? `${plural(list.length, 'shoot')}, ${plural(list.reduce((a, x) => a + (x.s[key] || 0), 0), words[1])}` : 'Nothing shot'}">${n}${list ? ` <b>${list.length}</b>` : ''}</button>`; }).join('')}</div></div>`).join('')}
+      <span class="dim" style="font-size:12px">Click a month for everything shot in it. Point at a month to choose a week or one day’s shoot.</span>
+    </div><div class="sp-side" hidden></div></div>`;
+  const btn = $('.sp-btn', el), pop = $('.sp-pop', el), side = $('.sp-side', el);
+  const close = () => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); removeEventListener('pointerdown', away, true); removeEventListener('keydown', esc2, true); };
+  const away = (e) => { if (!el.contains(e.target)) close(); };
+  const esc2 = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); btn.focus(); } };
+  const pick = (v) => { close(); onPick(v); };
+  // keep the menu inside the page: it opens under the button and is pushed back in from either edge
+  const place = () => {
+    pop.style.left = '0px'; pop.style.right = 'auto';
+    const m = $('#main').getBoundingClientRect(), r = pop.getBoundingClientRect();
+    const over = r.right - (m.right - 12);
+    if (over > 0) pop.style.left = `${-Math.min(over, r.left - m.left - 12)}px`;
+  };
+  btn.onclick = () => { if (!pop.hidden) return close(); pop.hidden = false; place(); btn.setAttribute('aria-expanded', 'true'); addEventListener('pointerdown', away, true); addEventListener('keydown', esc2, true); };
+  $('[data-all]', el).onclick = () => pick({ all: true, range: null, label: words[0] });
+  if (latest) $('[data-latest]', el).onclick = () => pick(latest);
+  const day = (d) => d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const open = (y, m) => {
+    const list = [...years.get(y).get(m)].sort((a, b) => a.d - b.d);
+    const weeks = new Map();   // weeks start on Monday
+    for (const it of list) { const w = new Date(it.d.getFullYear(), it.d.getMonth(), it.d.getDate() - ((it.d.getDay() + 6) % 7)); if (!weeks.has(+w)) weeks.set(+w, []); weeks.get(+w).push(it); }
+    $$('[data-ym]', el).forEach((b) => b.classList.toggle('on', b.dataset.ym === `${y}-${m}`));
+    side.hidden = false;
+    side.innerHTML = `<button class="sp-head" data-month><b>${esc(monthName(y, m))}</b><span class="dim">all ${plural(list.length, 'shoot')} ›</span></button>
+      ${[...weeks].map(([w, its]) => `<div class="sp-week"><button class="sp-wk" data-week="${w}"><span>Week of ${new Date(w).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span><span class="dim">${plural(its.length, 'shoot')} ›</span></button>
+        ${its.map((it) => `<button class="sp-day ${cur.id === it.s.id ? 'on' : ''}" data-sid="${it.s.id}"><span class="mono dim">${esc(day(it.d))}</span><span class="sp-nm">${esc(it.s.name)}</span><span class="mono dim">${it.s[key] || 0}</span></button>`).join('')}</div>`).join('')}`;
+    $('[data-month]', side).onclick = () => pick({ all: true, range: monthSpan(y, m), label: monthName(y, m) });
+    $$('[data-week]', side).forEach((b) => (b.onclick = () => { const w = new Date(+b.dataset.week); const a = Math.floor(w / 1000); pick({ all: true, range: { a, b: a + 7 * 86400 - 1 }, label: `Week of ${w.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}` }); }));
+    $$('[data-sid]', side).forEach((b) => (b.onclick = () => pick({ shoot: +b.dataset.sid })));
+    if (!pop.hidden) place();
+  };
+  $$('[data-ym]:not([disabled])', el).forEach((b) => {
+    const [y, m] = b.dataset.ym.split('-').map(Number);
+    b.onmouseenter = () => open(y, m); b.onfocus = () => open(y, m);
+    b.onclick = () => pick({ all: true, range: monthSpan(y, m), label: monthName(y, m) });
+  });
+  if (typeof cur.id === 'number') { const it = items.find((x) => x.s.id === cur.id); if (it) open(it.d.getFullYear(), it.d.getMonth()); }
+}
+const sameRange = (r, l) => !!(r && l && r.a === l.a && r.b === l.b);
+
 render.review = async () => {
   const v = $('#v-review');
+  if (!state.rFirst && state.shoots.length) {   // first visit with no shoot chosen: the latest month that has clips
+    state.rFirst = true;
+    const m = state.shootId == null && latestMonth(state.shoots.filter((s) => s.clips > 0));
+    if (m) { state.shootId = 'all'; state.rrangeFor = 'all'; state.rrange = m.range; state.rlabel = { ...m.range, text: m.label }; }
+  }
   if (!state.shoots.length) {
     v.innerHTML = `<div class="head"><div class="t"><h1>Review clips</h1></div></div><div class="empty"><b>Nothing to review yet</b><span>Import a card or folder from the Studio screen first.</span><a class="btn primary" href="#studio">Go to Studio</a></div>`;
     return;
@@ -534,7 +635,7 @@ render.review = async () => {
       <div class="t"><span class="eyebrow">${every ? plural(withClips.length, 'shoot') : fmtDate(shoot.started_at)} · ${esc(shoot.cameras.join(' + '))}${shoot.lat != null ? ' · ' + coord(shoot.lat, shoot.lon) : ''}</span>
         <h1 id="shootName" ${every ? '' : 'title="Click to rename" style="cursor:text"'}>${esc(shoot.name)}</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <select class="input" id="shootSel" aria-label="Shoot" style="width:auto;max-width:340px"><option value="all" ${every ? 'selected' : ''}>All shoots (${plural(withClips.reduce((a, s) => a + s.clips, 0), 'clip')})</option>${withClips.map((s) => `<option value="${s.id}" ${s.id === shoot.id ? 'selected' : ''}>${esc(s.name)} (${s.clips})</option>`).join('')}</select>
+        <div id="shootSel"></div>
         <div class="seg" id="filters">
           <button data-f="all" class="${state.filter === 'all' ? 'on' : ''}">All <span class="mono dim">${inTime.length}</span></button>
           <button data-f="keep" class="${state.filter === 'keep' ? 'on' : ''}">Keepers <span class="mono dim">${n('keep')}</span></button>
@@ -548,7 +649,12 @@ render.review = async () => {
     <div class="tl" id="rTime" hidden></div>
     <div class="split"><div class="clips" id="clipGrid"></div><aside class="panel pad detail" id="clipDetail"></aside></div>`;
   timeStrip($('#rTime'), state.clips.map((c) => Date.parse(c.recorded_at) / 1000), state.rrange, (r) => { state.rrange = r; state.sel = 0; render.review(); }, 'clip');
-  $('#shootSel').onchange = (e) => { location.hash = 'review/' + e.target.value; state.sel = 0; };
+  shootMenu($('#shootSel'), withClips, 'clips', { id: shoot.id, ranged: !!state.rrange, label: !every ? shoot.name : sameRange(state.rrange, state.rlabel) ? state.rlabel.text : state.rrange ? 'All shoots · chosen time' : 'All shoots' }, (p) => {
+    state.sel = 0;
+    if (p.shoot) { location.hash = 'review/' + p.shoot; return; }
+    state.shootId = 'all'; state.rrangeFor = 'all'; state.rrange = p.range; state.rlabel = p.range && { ...p.range, text: p.label }; state.shown = PAGE;
+    if (location.hash === '#review/all') render.review(); else location.hash = 'review/all';
+  });
   $$('#filters button').forEach((b) => (b.onclick = () => { state.filter = b.dataset.f; state.sel = 0; render.review(); }));
   if (!every) $('#shootName').onclick = () => renameShoot(shoot);
   drawClips();
@@ -684,6 +790,11 @@ render.photos = async () => {
     v.innerHTML = `<div class="head"><div class="t"><h1>Photos</h1></div></div><div class="empty"><b>No photos yet</b><span>Index a drive or import a card from the Studio screen. Photos are scored, sorted by genre and place, similar shots are grouped, and you can edit and export the keepers here.</span><a class="btn primary" href="#studio">Go to Studio</a></div>`;
     return;
   }
+  if (!state.pFirst) {   // first visit with no shoot chosen: the latest month that has photos
+    state.pFirst = true;
+    const m = state.photoShoot == null && latestMonth(shoots);
+    if (m) { state.photoShoot = 'all'; state.prangeFor = 'all'; state.prange = m.range; state.plabel = { ...m.range, text: m.label }; }
+  }
   const all = state.photoShoot === 'all';
   const shoot = all ? null : shoots.find((s) => s.id === state.photoShoot) || shoots[0];
   state.photoShoot = all ? 'all' : shoot.id;
@@ -718,7 +829,7 @@ render.photos = async () => {
     <div class="head">
       <div class="t"><span class="eyebrow">${all ? 'Whole library' : fmtDate(shoot.started_at)} · ${plural(lib.total, 'photo')}${lib.total > state.photos.length ? ` (showing ${state.photos.length})` : ''}</span><h1>Photos</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <select class="input" id="pShoot" aria-label="Shoot" style="width:auto"><option value="all" ${all ? 'selected' : ''}>All photos</option>${shoots.map((s) => `<option value="${s.id}" ${!all && s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+        <div id="pShoot"></div>
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
         <button class="btn" id="pTouchAll" ${n('keep') ? '' : 'disabled'} title="Automatic touch-up for every kept photo you have not edited yourself. Originals are not changed.">Touch up ${plural(n('keep'), 'keeper')}</button>
         <a class="btn" href="#cleanup/${all ? 'all' : shoot.id}" title="Review the rejected photos and the weaker frames of each set, move them to a To delete folder, and delete them when you are sure">Clean up weak photos…</a>
@@ -748,7 +859,12 @@ render.photos = async () => {
     <div class="ai-note">${ICON.spark}<span>Each photo is scored on focus and light, and sorted by genre and by the national park it was taken in, using its GPS or, without GPS, a drone or phone shot from the same shoot taken within an hour. Similar shots (bursts, and the same view recomposed) form a set, and the most pleasing sharp frame is picked. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
       <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span>${sorterNote ? `<br>${sorterNote}` : ''}</span></div>
     <div class="split photo-split"><div class="clips" id="photoGrid"></div><aside class="panel pad detail" id="photoDetail"></aside></div>`;
-  $('#pShoot').onchange = (e) => { state.psel = 0; state.pset = null; location.hash = 'photos/' + e.target.value; };
+  shootMenu($('#pShoot'), shoots, 'photos', { id: all ? 'all' : shoot.id, ranged: !!state.prange, label: !all ? shoot.name : sameRange(state.prange, state.plabel) ? state.plabel.text : state.prange ? 'All photos · chosen time' : 'All photos' }, (p) => {
+    state.psel = 0; state.pset = null;
+    if (p.shoot) { location.hash = 'photos/' + p.shoot; return; }
+    state.photoShoot = 'all'; state.prangeFor = 'all'; state.prange = p.range; state.plabel = p.range && { ...p.range, text: p.label };
+    if (location.hash === '#photos/all') render.photos(); else location.hash = 'photos/all';
+  }, ['All photos', 'photo']);
   $$('#pFilters button').forEach((b) => (b.onclick = () => { state.pfilter = b.dataset.f; state.psel = 0; render.photos(); }));
   $$('[data-genre]', v).forEach((b) => (b.onclick = () => { state.pgenre = b.dataset.genre || null; state.psel = 0; render.photos(); }));
   $$('[data-place]', v).forEach((b) => (b.onclick = () => { state.pplace = b.dataset.place || null; state.psel = 0; render.photos(); }));
@@ -1114,6 +1230,7 @@ render.stories = () => {
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
+        ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
         <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
@@ -1168,6 +1285,11 @@ render.stories = () => {
   $$('#modeSeg button', v).forEach((b) => (b.onclick = async () => { await api('/config', { method: 'PUT', body: { story_mode: b.dataset.m } }); state.style.mode = b.dataset.m; render.stories(); toast(b.dataset.m === 'mine' ? 'New stories will follow your style' : 'New stories will use the recommended cut'); }));
   if ($('#learnStyle', v)) $('#learnStyle', v).onclick = async () => { const p = await pickFolder('Learn from my finished videos', 'Choose the folder with videos you have already edited. They are only read.'); if (!p) return; try { await api('/style/learn', { method: 'POST', body: { path: p } }); toast('Studying your videos: cuts, pacing, music and colour'); pollJobs(true); } catch (e) { toast(e.message); } };
   $$('[data-unlearn]', v).forEach((b) => (b.onclick = async () => { await api(`/style/videos/${b.dataset.unlearn}`, { method: 'DELETE' }); state.style = await api('/style'); render.stories(); }));
+  $$('[data-more-sort]', v).forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.classList.add('loading');
+    try { await api(`/stories/${b.dataset.sid}/more`, { method: 'POST', body: { sort: b.dataset.moreSort } }); toast('Making a new version with more ' + b.textContent.slice(2).toLowerCase() + ' footage'); pollJobs(true); } catch (err) { toast(err.message); }
+    b.disabled = false; b.classList.remove('loading');
+  }));
   $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story, '', $(`[data-use="${b.dataset.story}"]`, v)?.value || ''); }));
   $$('#sKinds button', v).forEach((b) => (b.onclick = () => { state.skind = b.dataset.k; render.stories(); }));
   if ($('#sSort', v)) $('#sSort', v).onchange = (e) => { state.ssort = e.target.value; render.stories(); };

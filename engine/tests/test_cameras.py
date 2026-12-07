@@ -465,3 +465,61 @@ def test_device_mix_footage_around_a_subject_and_nearby_footage(cards, home, tmp
     assert 2 < got["total"] <= len(cs) and sum(x["used"] for x in got["clips"]) == 2
     assert "camera" in {x["sort"] for x in got["clips"]} and all(x["usable"] for x in got["clips"])
     assert c.get("/api/stories/99999/nearby").status_code == 404
+
+
+    # more footage of one kind for a story, from around its time
+    more = story.add_footage(st["id"], "drone", count=1)
+    ids = [s["clip_id"] for sc in more["scenes"] for s in sc["segments"]]
+    assert len(ids) == 3 and len(more["added"]) == 1 and media.is_drone(next(x for x in cs if x["id"] == more["added"][0])["camera"])
+    assert "more drone clip added" in more["notes"][0] and more["edited_from"] == st["id"]
+    when = {x["id"]: ingest.to_dt(x["recorded_at"]) for x in cs}
+    assert [when[i] for i in ids] == sorted(when[i] for i in ids)                        # set where it belongs in time
+    assert c.post(f"/api/stories/{st['id']}/more", json={"sort": "phone"}).status_code == 400   # there is none
+    assert c.post(f"/api/stories/{st['id']}/more", json={"sort": "boat"}).status_code == 400
+    assert c.post("/api/stories/99999/more", json={"sort": "drone"}).status_code == 404
+    job = c.post(f"/api/stories/{st['id']}/more", json={"sort": "drone", "count": 2}).json()
+    assert job["kind"] == "story"
+    from iss import jobs
+    for _ in range(900):
+        j = jobs.get(job["id"])
+        if j["status"] in jobs.FINISHED:
+            break
+        __import__("time").sleep(0.2)
+    assert j["status"] == "done" and j["result"]["clips"] == 4, j
+
+
+def test_taking_in_only_a_stretch_of_time(cards, home, tmp_path):
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "DRONE")
+    c = TestClient(server.app)
+    seen = c.get("/api/source/times", params={"path": str(drive)}).json()
+    assert seen["files"] >= len(seen["times"]) >= 2 and seen["times"] == sorted(seen["times"])
+    assert c.get("/api/source/times", params={"path": str(tmp_path / "nowhere")}).status_code == 400
+    assert c.post("/api/index", json={"path": str(drive), "since": 20, "until": 10}).status_code == 400
+    assert c.post("/api/import", json={"path": str(drive), "since": 20, "until": 10}).status_code == 400
+
+    everything = ingest.index_source(drive, since=0, until=1)                        # nothing was recorded in 1970
+    assert everything["indexed"] == 0 and everything["outside"] >= 2
+    with db.session() as con:
+        assert con.execute("SELECT COUNT(*) FROM clips").fetchone()[0] == 0
+    first = ingest.index_source(drive)                                               # then everything
+    with db.session() as con:
+        at = sorted(ingest.to_dt(r[0]).timestamp() for r in con.execute("SELECT recorded_at FROM clips"))
+        con.execute("DELETE FROM clips")
+        con.execute("DELETE FROM shoots")
+    assert first["outside"] == 0 and len(at) == first["indexed"] >= 3
+    cut = at[len(at) // 2]
+    late = ingest.index_source(drive, since=cut)                                     # the later part only
+    assert late["indexed"] == sum(t >= cut for t in at) and late["outside"] == sum(t < cut for t in at)
+    rest = ingest.index_source(drive, until=cut - 1)                                 # the rest comes in afterwards
+    assert rest["indexed"] == sum(t < cut for t in at) and rest["outside"] == 0
+
+    lib = tmp_path / "lib"
+    from iss import config
+    config.save({"library_root": str(lib), "backup_root": ""})
+    with db.session() as con:
+        con.execute("DELETE FROM clips")
+        con.execute("DELETE FROM shoots")
+    got = ingest.import_source(drive, since=cut)
+    assert got["imported"] == late["indexed"] and got["outside"] == late["outside"]

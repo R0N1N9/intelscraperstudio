@@ -166,6 +166,12 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Editing a story.** In the Video editor, drag a clip by its row to move it. *Select more footage…* opens what was shot around the story (within 2 hours up to 2 weeks, from any shoot, filtered by video, photos or kind of device): drag a picture into the list or click it to add it. A video post in Approve posts has *Edit video*, which opens it in the editor.
 
+**Choosing a shoot.** The shoot menu on Review clips and Photos shows each year and its months. Click a month for everything shot in it; point at a month to open its weeks and days, then click a week or one day's shoot. Both screens open on the latest month that has shoots. A shoot tile in Studio opens that shoot (its photos, when it has no video).
+
+**Taking in only a stretch of time.** Importing or indexing asks *From when*: everything, the latest day, week, month or year on that card or drive, or any stretch you set on the timeline (drag a bracket, click a start and an end) or type into the date boxes. Files recorded outside it are left for another time and counted in the job's summary.
+
+**More footage for a story.** Each story has *Add more from around that time*: + Camera, + Drone, + Phone, + Action camera. It makes a new version with up to three more of the best unused clips of that kind shot within 6 hours of the story, each set where it belongs in time. The version you had stays.
+
 **What indexing makes.** Stories made while indexing are cut from video only. Settings has *Stories made while indexing are cut from* (video only, video with photos set between the clips, or film and photos as they come) and the *Make photo compilations while indexing* switch.
 
 **Small things.** Quit is red and Restart is amber, and both ask before they act, as does cancelling a task. *Mark cuts* in the music library is a filled button. The story list in the Video editor shows each story's thumbnail and the whole row opens it. Video posts in Approve posts play in place with the play button.

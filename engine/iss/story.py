@@ -1010,10 +1010,10 @@ def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:
 # ---------------------------------------------------------------- plug in and go
 
 def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool = True,
-                   kinds: list[str] | None = None) -> dict:
+                   kinds: list[str] | None = None, since: float | None = None, until: float | None = None) -> dict:
     """Index a drive in place, score what's new, and cut a story for every shoot that changed."""
     root = Path(source)
-    res = ingest.index_source(root, progress, kinds)
+    res = ingest.index_source(root, progress, kinds, since, until)
     with db.session() as con:  # includes clips left unscored by an interrupted earlier run
         pending = [r[0] for r in con.execute(
             "SELECT id FROM clips WHERE linked=1 AND source_root=? AND status IN ('imported','analyzing')",
@@ -1129,6 +1129,56 @@ def photo_reels(progress: Progress = _noop) -> dict:
             out["story_notes"].append(str(e))
     progress(1, 1, f"Made {len(out['stories'])} photo compilations")
     return out
+
+
+def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> dict:
+    """A plan for a new version of a story with more film from one kind of device.
+
+    Takes the best usable clips of that kind that the story does not use yet, shot within `hours` of it (from any
+    shoot), and sets each where it belongs in time. Song, format and look stay as the story had them."""
+    if sort not in MIX_KINDS:
+        raise ValueError(f"sort must be one of {', '.join(MIX_KINDS)}")
+    count = max(1, min(12, int(count)))
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
+        old = src["plan"] or {}
+        was = [s for sc in old.get("scenes", []) for s in sc["segments"]]
+        ids = sorted({s["clip_id"] for s in was})
+        if not ids:
+            raise ValueError("This story has no clips to go by")
+        marks = ",".join("?" * len(ids))
+        at = {r[0]: r[1] for r in con.execute(f"SELECT id, recorded_at FROM clips WHERE id IN ({marks})", ids)}
+        span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
+        h = max(0.0, min(24.0 * 14, float(hours)))
+        near = db.rows(con.execute(
+            f"SELECT * FROM clips WHERE kind='video' AND id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
+            (*ids, span[0], f"-{h + 24} hours", span[1], f"+{h + 24} hours")))   # wide: files without a time zone are read as local time
+    stamp = lambda v: ingest.to_dt(v).timestamp()  # noqa: E731
+    lo, hi = min(stamp(v) for v in at.values() if v) - h * 3600, max(stamp(v) for v in at.values() if v) + h * 3600
+    near = [c for c in near if c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi]
+    kind_of = lambda c: (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))  # noqa: E731
+    pool = sorted((c for c in near if kind_of(c) == sort and _usable(c)), key=lambda c: -(c.get("score") or 0))[:count]
+    what = media.DEVICE_KINDS[sort].lower().rstrip("s") if sort != "phone" else "phone"
+    if not pool:
+        raise ValueError(f"There is no unused {what} footage within {h:g} hours of this story.")
+    when = lambda cid: ingest.to_dt(at[cid]).timestamp() if at.get(cid) else 0.0  # noqa: E731
+    segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": s["length"]} for s in was]
+    for c in sorted(pool, key=lambda c: c["recorded_at"] or ""):
+        t = ingest.to_dt(c["recorded_at"]).timestamp()
+        i = next((i for i, s in enumerate(segs) if s["clip_id"] in at and when(s["clip_id"]) > t), len(segs))
+        new = _segment(c)
+        at[c["id"]] = c["recorded_at"]
+        segs.insert(i, {"clip_id": c["id"], "start": new["win"][0], "length": new["length"]})
+    r = old.get("render") or {}
+    plan = plan_from_edit(story_id, {
+        "segments": segs[:MAX_SEGMENTS], "track_id": (old.get("track") or {}).get("id"), "sync": old.get("sync"),
+        "aspect": r.get("aspect"), "look": r.get("look"), "camera_sound": r.get("camera_sound", True),
+        "songs": "several" if len(old.get("tracks") or []) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
+    plan["notes"] = [f"{len(pool)} more {what} {'clip' if len(pool) == 1 else 'clips'} added from around that time", *plan["notes"][1:]]
+    plan["added"] = [c["id"] for c in pool]
+    return plan
 
 
 def plan_from_edit(story_id: int, edit: dict) -> dict:

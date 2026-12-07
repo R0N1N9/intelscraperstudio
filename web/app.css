@@ -517,3 +517,24 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .ed-more{max-height:46vh;overflow:auto}
 .ed-more .clip{cursor:grab}
 .clip.fd{user-select:none}
+.sp{position:relative}
+.sp-btn{display:flex;gap:10px;align-items:center;justify-content:space-between;min-width:200px;max-width:340px;cursor:pointer;text-align:left}
+.sp-btn span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:40;display:flex;box-shadow:0 18px 50px rgba(0,0,0,.45);max-height:70vh}
+.sp-pop[hidden],.sp-side[hidden]{display:none}
+.sp-main{padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;width:380px}
+.sp-year{display:flex;gap:10px;align-items:flex-start}.sp-year>b{padding-top:4px;width:38px;flex:none}
+.sp-months{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;flex:1}
+.sp button.chip{cursor:pointer;justify-content:center;padding:4px 6px}
+.sp button.chip:hover:not(:disabled),.sp button.chip.on{border-color:var(--accent);color:var(--fg)}
+.sp button.chip.on{background:var(--accent-soft)}
+.sp button.chip:disabled{opacity:.3;cursor:default}
+.sp-side{border-left:1px solid var(--line);padding:10px;width:320px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.sp-head,.sp-wk,.sp-day{display:flex;gap:10px;align-items:center;justify-content:space-between;width:100%;background:none;border:0;color:inherit;font:inherit;padding:6px 8px;border-radius:6px;cursor:pointer;text-align:left}
+.sp-head:hover,.sp-wk:hover,.sp-day:hover,.sp-day.on{background:var(--raise)}
+.sp-wk{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
+.sp-day{font-size:13px}.sp-day .sp-nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-week{display:flex;flex-direction:column;border-top:1px solid var(--line);padding-top:6px}
+@media (max-width:900px){.sp-pop{flex-direction:column;right:auto;left:0}.sp-side{border-left:0;border-top:1px solid var(--line)}}
+
+.more-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px}

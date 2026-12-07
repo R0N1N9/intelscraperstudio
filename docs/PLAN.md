@@ -207,3 +207,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Device mix**: a file whose device is unknown counts as a camera. With your own mix, the kind with the least
   footage for its share sets the size of the cut, so a small share of a kind you have little of can make a short video.
 - **Editor drag and drop** uses the mouse; on a touch screen use the arrows.
+- **Import time range**: the timeline in the dialog goes by each file's date on the drive, which is quick to read;
+  what is taken in goes by the time recorded inside the file. The two can differ for files that were copied or
+  edited later. Every new file is still opened once to read its recorded time, so a narrow range on a very large
+  drive saves the scoring time, not the look-through.

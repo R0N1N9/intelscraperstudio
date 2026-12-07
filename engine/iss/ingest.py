@@ -313,8 +313,32 @@ def recheck_cameras(progress: Progress = _noop) -> dict:
     return {"checked": len(there), "unreachable": len(rows) - len(there), "changed": changed}
 
 
-def import_source(source: str | Path, progress: Progress = _noop) -> dict:
-    """Copy new media from a card or folder into the library. Returns a summary and new clip ids."""
+def source_times(source: str | Path, limit: int = 20000) -> dict:
+    """When the media on a card or folder was made, going by each file's date, for choosing a stretch to take in.
+    Quick: nothing is opened. The import itself goes by the time recorded inside each file."""
+    files = scan_media(Path(source))
+    times = []
+    for f in files:
+        try:
+            times.append(int(f.stat().st_mtime))
+        except OSError:
+            pass
+    times.sort()
+    step = max(1, -(-len(times) // limit))
+    return {"files": len(files), "times": times[::step]}
+
+
+def _in_time(info: dict, since: float | None, until: float | None) -> bool:
+    if since is None and until is None:
+        return True
+    t = to_dt(info["recorded_at"]).timestamp()
+    return (since is None or t >= since) and (until is None or t <= until)
+
+
+def import_source(source: str | Path, progress: Progress = _noop, since: float | None = None,
+                  until: float | None = None) -> dict:
+    """Copy new media from a card or folder into the library. Returns a summary and new clip ids.
+    `since` and `until` (seconds since 1970) keep only what was recorded in that stretch."""
     cfg = config.load()
     root = Path(source)
     if not root.is_dir():
@@ -333,6 +357,8 @@ def import_source(source: str | Path, progress: Progress = _noop) -> dict:
     # Read metadata first so clips can be grouped into shoots by time.
     looked = _inspect_many(todo, progress)
     infos = [(f, looked[i]) for i, f in enumerate(todo)]
+    outside = sum(1 for x in infos if not _in_time(x[1], since, until))
+    infos = [x for x in infos if _in_time(x[1], since, until)]
     infos.sort(key=lambda x: to_dt(x[1]["recorded_at"]))
 
     new_ids: list[int] = []
@@ -371,7 +397,7 @@ def import_source(source: str | Path, progress: Progress = _noop) -> dict:
     with db.session() as con:  # a shoot created only for duplicates would be empty
         con.execute("DELETE FROM shoots WHERE id NOT IN (SELECT DISTINCT shoot_id FROM clips WHERE shoot_id IS NOT NULL)")
     progress(len(infos), len(infos), f"Imported {len(new_ids)} files")
-    return {"imported": len(new_ids), "skipped": skipped, "bytes": copied_bytes, "clip_ids": new_ids}
+    return {"imported": len(new_ids), "skipped": skipped, "outside": outside, "bytes": copied_bytes, "clip_ids": new_ids}
 
 
 # ---------------------------------------------------------------- index in place
@@ -392,7 +418,8 @@ def fingerprint(p: Path, size: int) -> str:
     return "q" + h.hexdigest()
 
 
-def index_source(source: str | Path, progress: Progress = _noop, kinds: list[str] | None = None) -> dict:
+def index_source(source: str | Path, progress: Progress = _noop, kinds: list[str] | None = None,
+                 since: float | None = None, until: float | None = None) -> dict:
     """Catalog the media on a drive or folder where it sits. Read-only: nothing is copied,
     and no file or folder on the source is created, changed, renamed or deleted.
     `kinds` keeps only files from those sorts of device (media.DEVICE_KINDS); the rest are left for another time."""
@@ -432,6 +459,8 @@ def index_source(source: str | Path, progress: Progress = _noop, kinds: list[str
 
     looked = _inspect_many([t[0] for t in todo], progress)
     infos = [(f, size, fp, looked[i]) for i, (f, size, fp) in enumerate(todo)]
+    outside = sum(1 for x in infos if not _in_time(x[3], since, until))   # recorded outside the stretch you chose
+    infos = [x for x in infos if _in_time(x[3], since, until)]
     left_out: dict[str, int] = {}
     if kinds is not None:
         wanted = set(kinds)
@@ -453,5 +482,5 @@ def index_source(source: str | Path, progress: Progress = _noop, kinds: list[str
     with db.session() as con:
         con.execute("DELETE FROM shoots WHERE id NOT IN (SELECT DISTINCT shoot_id FROM clips WHERE shoot_id IS NOT NULL)")
     progress(len(infos), len(infos), f"Indexed {len(new_ids)} files in place")
-    return {"indexed": len(new_ids), "skipped": skipped, "relinked": relinked, "left_out": left_out,
+    return {"indexed": len(new_ids), "skipped": skipped, "relinked": relinked, "left_out": left_out, "outside": outside,
             "bytes": sum(x[1] for x in infos), "clip_ids": new_ids}

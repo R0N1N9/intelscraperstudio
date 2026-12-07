@@ -24,8 +24,10 @@ from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jo
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
-def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = None) -> dict:
-    return jobs.submit("index", f"Indexing {root.name or root}", lambda p: story.drive_pipeline(root, p, stories, kinds))
+def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = None, since: float | None = None,
+                    until: float | None = None) -> dict:
+    return jobs.submit("index", f"Indexing {root.name or root}",
+                       lambda p: story.drive_pipeline(root, p, stories, kinds, since, until))
 
 
 def drive_tick(seen: set[str]) -> list[dict]:
@@ -324,14 +326,34 @@ class PathIn(BaseModel):
     path: str
 
 
+class ImportIn(BaseModel):
+    path: str
+    since: float | None = None  # seconds since 1970: only what was recorded from here…
+    until: float | None = None  # …to here
+
+
+def _stretch(since: float | None, until: float | None) -> None:
+    if since is not None and until is not None and since > until:
+        raise HTTPException(400, "The start of the time range is after its end")
+
+
+@app.get("/api/source/times")
+def source_times(path: str):
+    """File dates of the media on a card or folder, for choosing which stretch to import or index."""
+    if not Path(path).is_dir():
+        raise HTTPException(400, f"Folder not found: {path}")
+    return ingest.source_times(path)
+
+
 @app.post("/api/import")
-def start_import(body: PathIn):
+def start_import(body: ImportIn):
     src = Path(body.path)
     if not src.is_dir():
         raise HTTPException(400, f"Folder not found: {body.path}")
+    _stretch(body.since, body.until)
 
     def work(progress):
-        res = ingest.import_source(src, progress)
+        res = ingest.import_source(src, progress, body.since, body.until)
         res["analysis"] = analyze.analyze_many(res["clip_ids"], progress)
         return res
 
@@ -342,6 +364,8 @@ class IndexIn(BaseModel):
     path: str
     stories: bool = True
     kinds: list[str] | None = None  # camera | phone | drone | action | unknown; left out = everything
+    since: float | None = None      # seconds since 1970: only what was recorded from here…
+    until: float | None = None      # …to here
 
 
 @app.post("/api/index")
@@ -352,7 +376,8 @@ def start_index(body: IndexIn):
         raise HTTPException(400, f"Folder not found: {body.path}")
     if body.kinds is not None and (not body.kinds or any(k not in media.DEVICE_KINDS for k in body.kinds)):
         raise HTTPException(400, f"kinds must be one or more of {sorted(media.DEVICE_KINDS)}")
-    return start_drive_job(src, body.stories, body.kinds)
+    _stretch(body.since, body.until)
+    return start_drive_job(src, body.stories, body.kinds, body.since, body.until)
 
 
 @app.post("/api/music/import")
@@ -1052,6 +1077,22 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
         c.update(final=_eff(c), usable=True, used=c["id"] in used, thumb=bool(c["thumb"]), sort=media.device_kind(c["camera"]))
         out.append(c)
     return {"clips": out[:max(1, min(limit, 3000))], "total": len(out)}
+
+
+class MoreIn(BaseModel):
+    sort: str               # camera | phone | drone | action
+    count: int = 3
+    hours: float = 6
+
+
+@app.post("/api/stories/{story_id}/more")
+def story_more(story_id: int, body: MoreIn):
+    """A new version of a story with more film from one kind of device, taken from around the time it was shot."""
+    try:
+        plan = story.add_footage(story_id, body.sort, body.count, body.hours)
+    except ValueError as e:
+        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (more {body.sort} footage)", lambda p: story.render_story(plan, p))
 
 
 @app.post("/api/stories/{story_id}/edit")
