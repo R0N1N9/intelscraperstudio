@@ -328,6 +328,7 @@ function summary(j) {
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'site') return `Site built with ${plural(r.posts, 'post')}${r.removed ? `, ${r.removed} old files removed` : ''}. Open Preview to see it`;
   if (j.kind === 'touchup') return `${plural(r.touched, 'photo')} touched up · ${r.ready} pass the stock checklist${r.left_alone ? ` · ${r.left_alone} with your own edits left alone` : ''}`;
+  if (j.kind === 'compose') return `“${r.title}” is in your music library · ${fmtDur(r.duration)} · ${r.bpm} BPM · ${r.key}`;
   if (j.kind === 'lookover') return `Content search has looked at ${plural(r.indexed, 'more item')}`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
   return j.message;
@@ -855,8 +856,16 @@ render.music = () => {
       <select class="input" id="musLen" aria-label="Length">${[['', 'Any length'], ['0-120', 'Under 2 minutes'], ['120-240', '2 to 4 minutes'], ['240-99999', 'Over 4 minutes']].map(([k, l]) => `<option value="${k}" ${(state.musLen || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <span class="dim" id="musCount" style="font-size:12.5px"></span>
     </div>
+    <div class="mus-find">
+      <span class="muted" style="font-size:13px">No song that fits? Compose a simple atmospheric track:</span>
+      <select class="input" id="genVibe" aria-label="Vibe of the new track">${Object.entries(VIBES).map(([k, n]) => `<option value="${k}" ${state.vibe === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <select class="input" id="genLen" aria-label="Length of the new track">${[[30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [180, '3 minutes'], [300, '5 minutes']].map(([v, l]) => `<option value="${v}" ${v === 90 ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <button class="btn" id="genGo">${ICON.spark} Compose a track</button>
+    </div>
+    <div data-jobs="compose music" hidden></div>
     <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there.</span>
     <div class="panel"><div class="tracks" id="trackList"></div></div>`;
+  $('#genGo').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await api('/music/generate', { method: 'POST', body: { vibe: $('#genVibe').value, seconds: +$('#genLen').value } }); toast('Composing. The new track appears in the list when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
   $('#musSort').onchange = () => { state.musSort = $('#musSort').value; drawTracks(); };
   $('#musTempo').onchange = () => { state.musTempo = $('#musTempo').value; drawTracks(); };
@@ -1091,7 +1100,7 @@ function drawTopo() {
   m.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
 }
 
-installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON });
+installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON });
 
 // ------------------------------------------------------------ boot

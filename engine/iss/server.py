@@ -15,7 +15,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -357,6 +357,9 @@ class FindStoryIn(BaseModel):
     music: bool | None = None
     track_id: int | None = None
     mode: str | None = None
+    photo_seconds: float | None = None  # how long each photo is held
+    shutter: bool = False               # a camera shutter sound where each photo comes in
+    generate: str | None = None         # a vibe: compose a new backing track for this video
 
 
 @app.post("/api/find/story")
@@ -366,12 +369,27 @@ def find_story(body: FindStoryIn):
         raise HTTPException(400, "Choose at least one clip or photo")
     title = body.title.strip()[:120] or "Selection"
 
-    def plan(request=None):
-        return story.plan_story(None, body.seconds, body.music, body.track_id, request, body.mode, clip_ids=body.ids, title=title)
-    if body.prompt and body.prompt.strip():
+    if body.generate is not None and body.generate not in music.VIBES:
+        raise HTTPException(400, f"generate must be one of {music.VIBES}")
+
+    def plan(request=None, music_on=body.music, track=body.track_id):
+        return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
+                                photo_seconds=body.photo_seconds, shutter=body.shutter)
+    if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
-            progress(0, 0, "Reading your request")
-            return story.render_story(plan(prompt.interpret(body.prompt)), progress)
+            request = None
+            if body.prompt and body.prompt.strip():
+                progress(0, 0, "Reading your request")
+                request = prompt.interpret(body.prompt)
+            if not body.generate:
+                return story.render_story(plan(request), progress)
+            length = plan(request, music_on=False)["duration"]  # how long the video will be, to fit the song to it
+            song = music.generate(body.generate, length + 6, lambda d, t, m: progress(0, 0, m))
+            return story.render_story(plan(request, music_on=True, track=song["id"]), progress)
+        try:
+            plan(music_on=False)  # fail fast
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         return jobs.submit("story", f"Story · {title}", work)
     try:
         p = plan()  # fail fast
@@ -724,6 +742,7 @@ class DraftIn(BaseModel):
 class NarrateIn(BaseModel):
     captions: bool = True
     voice: bool = False
+    own: bool = False  # use your recording for every line that has one
 
 
 @app.get("/api/stories/{story_id}/script")
@@ -737,7 +756,31 @@ def get_script(story_id: int):
                       "srt": str(Path(st["path"]).with_suffix(".srt"))},
             "script": st.get("script"), "slots": [{k: s[k] for k in ("start", "end", "label", "words")} for s in narrate.slots(st)],
             "tones": list(narrate.TONES), "words_per_second": narrate.WORDS_PER_SECOND,
-            "voice": narrate.voice_status(), "model": prompt.local_model(), "spoken": len(speech.story_lines(st))}
+            "voice": narrate.voice_status(), "model": prompt.local_model(), "spoken": len(speech.story_lines(st)),
+            "takes": narrate.takes(story_id)}
+
+
+@app.put("/api/stories/{story_id}/script/takes/{key}")
+async def put_take(story_id: int, key: int, request: Request):
+    """Keep a recording of your own voice for the line that starts at `key` milliseconds. The body is the sound file."""
+    data = await request.body()
+    try:
+        return narrate.save_take(story_id, key, data)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+
+
+@app.get("/api/stories/{story_id}/script/takes/{key}")
+def get_take(story_id: int, key: int):
+    f = narrate.takes_dir(story_id) / f"{key}.wav"
+    if not f.exists():
+        raise HTTPException(404, "No recording for this line")
+    return FileResponse(f, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/stories/{story_id}/script/takes/{key}")
+def delete_take(story_id: int, key: int):
+    return {"ok": narrate.delete_take(story_id, key)}
 
 
 @app.post("/api/stories/{story_id}/script/speech")
@@ -776,14 +819,14 @@ def render_script(story_id: int, body: NarrateIn | None = None):
         st = narrate._story(story_id)
         if not ((st.get("script") or {}).get("lines")):
             raise ValueError("Write or draft a script first")
-        if not (b.captions or b.voice):
-            raise ValueError("Choose captions, voiceover or both")
+        if not (b.captions or b.voice or (b.own and narrate.takes(story_id))):
+            raise ValueError("Choose captions, a voiceover or both" if not b.own else "Record at least one line first")
         if b.voice and not narrate.voice_status()["engine"]:
             raise ValueError(narrate.voice_status()["why"])
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {st['title']} (narrated)",
-                       lambda p: narrate.render(story_id, b.captions, b.voice, p))
+                       lambda p: narrate.render(story_id, b.captions, b.voice, p, own=b.own))
 
 
 @app.post("/api/voice/install")
@@ -1189,6 +1232,19 @@ def update_track(tid: int, body: TrackIn):
         except ValueError as e:
             raise HTTPException(404, str(e))
     return {"ok": True}
+
+
+class GenerateIn(BaseModel):
+    vibe: str
+    seconds: float = 90
+
+
+@app.post("/api/music/generate")
+def generate_music(body: GenerateIn):
+    """Compose a new atmospheric backing track for a vibe and add it to the music library."""
+    if body.vibe not in music.VIBES:
+        raise HTTPException(400, f"vibe must be one of {music.VIBES}")
+    return jobs.submit("compose", f"Composing a {body.vibe} track", lambda p: music.generate(body.vibe, body.seconds, p), pool="music")
 
 
 @app.get("/api/music/{tid}/audio")

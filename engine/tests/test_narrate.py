@@ -211,3 +211,41 @@ def test_timeline_for_resolve(made, tmp_path):
     assert unquote(urlparse(m.findtext("file/pathurl")).path).endswith("song.wav")
     with pytest.raises(ValueError):
         timeline.export(9999)
+
+
+def test_your_own_voice(made, tmp_path, monkeypatch):
+    """A recording per line is trimmed, kept on this PC and mixed in where its line starts."""
+    from fastapi.testclient import TestClient
+
+    from iss import server
+    monkeypatch.setattr(prompt, "local_model", lambda *a, **k: None)
+    monkeypatch.setattr(narrate, "voice_status", lambda: {"engine": None, "why": "needs a voice"})
+    d = made["duration"]
+    narrate.save(made["id"], [{"start": 0.5, "end": 3.0, "text": "The first line."},
+                              {"start": d - 2.5, "end": d - 0.5, "text": "The last line."}])
+    take = tmp_path / "take.webm"  # as a browser sends it: a second of silence, then 1.2 s of sound, then silence
+    ff(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-f", "lavfi", "-i", "sine=f=660:d=1.2:r=48000", "-filter_complex",
+        "[0:a]atrim=0:1[a];[0:a]atrim=0:0.8[c];[a][1:a][c]concat=n=3:v=0:a=1", "-c:a", "libopus", str(take)])
+    src = Path(made["path"])
+    with TestClient(server.app) as client:
+        base = f"/api/stories/{made['id']}/script"
+        assert client.get(base).json()["takes"] == {}
+        assert client.post(base + "/render", json={"captions": False, "own": True}).status_code == 400  # nothing recorded
+        assert client.put(base + "/takes/500", content=b"").status_code == 400
+        assert client.put(base + "/takes/500", content=b"not sound at all").status_code == 400
+        assert client.put("/api/stories/999/script/takes/500", content=take.read_bytes()).status_code == 404
+        r = client.put(base + "/takes/500", content=take.read_bytes(), headers={"Content-Type": "audio/webm"}).json()
+        assert r["key"] == 500 and 1.0 < r["seconds"] < 1.6  # the silence at both ends is gone
+        assert client.get(base).json()["takes"] == {"500": r["seconds"]}
+        got = client.get(base + "/takes/500")
+        assert got.status_code == 200 and got.content[:4] == b"RIFF" and client.get(base + "/takes/777").status_code == 404
+        assert not list(narrate.takes_dir(made["id"]).glob("*.upload")) and not list(narrate.takes_dir(made["id"]).glob("*.tmp.wav"))
+    out = Path(narrate.render(made["id"], captions=False, voice=False, own=True)["path"])
+    assert loudness(out, 0.6, 1.0) > loudness(src, 0.6, 1.0) + 3            # your voice is there on the first line
+    assert abs(loudness(out, d - 2.4, 1.0) - loudness(src, d - 2.4, 1.0)) < 2.5  # the line without a recording stays as it was
+    with db.session() as con:
+        notes = db.row(con.execute("SELECT plan FROM stories ORDER BY id DESC").fetchone())["plan"]["notes"]
+    assert "voiceover" in notes[0] and "Your voice on 1 of 2 lines" in notes[1]
+    assert narrate.delete_take(made["id"], 500) and not narrate.delete_take(made["id"], 500) and narrate.takes(made["id"]) == {}
+    with pytest.raises(ValueError, match="Record at least one line"):
+        narrate.render(made["id"], captions=False, voice=False, own=True)

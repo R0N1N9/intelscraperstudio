@@ -257,14 +257,83 @@ def speak(text: str, out: Path) -> None:
 
 # ---------------------------------------------------------------- rendering
 
-def render(story_id: int, captions: bool = True, voice: bool = False, progress=lambda *a: None) -> dict:
-    """Make a new story from this one with burned-in captions and/or a spoken voiceover."""
+# ---------------------------------------------------------------- your own voice
+# One recording ("take") per line, kept by the time its line starts, in the app's folder. Nothing is uploaded.
+MAX_TAKE_MB = 40
+
+
+def takes_dir(story_id: int) -> Path:
+    return config.app_dir() / "recordings" / str(int(story_id))
+
+
+def take_key(start: float) -> int:
+    return int(round(float(start) * 1000))
+
+
+def takes(story_id: int) -> dict[int, float]:
+    """The lines that have a recording: start time in milliseconds -> length in seconds."""
+    out = {}
+    d = takes_dir(story_id)
+    for f in (sorted(d.glob("*.wav")) if d.exists() else []):
+        try:
+            out[int(f.stem)] = round(float(media.ffprobe(f)["format"]["duration"]), 2)
+        except Exception:
+            continue
+    return out
+
+
+def save_take(story_id: int, key: int, data: bytes) -> dict:
+    """Store a recording from the browser: silence trimmed from both ends, rumble removed, level evened out."""
+    _story(story_id)
+    if not data:
+        raise ValueError("The recording is empty")
+    if len(data) > MAX_TAKE_MB << 20:
+        raise ValueError(f"A recording can be at most {MAX_TAKE_MB} MB")
+    d = takes_dir(story_id)
+    d.mkdir(parents=True, exist_ok=True)
+    raw, out = d / f"{int(key)}.upload", d / f"{int(key)}.wav"
+    raw.write_bytes(data)
+    trim = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.08"
+    try:
+        media.run([media.tool("ffmpeg"), "-v", "error", "-y", "-i", str(raw), "-vn", "-ac", "1", "-ar", "48000",
+                   "-af", f"highpass=f=70,{trim},areverse,{trim},areverse,dynaudnorm=f=250:g=15:p=0.9", str(out.with_suffix(".tmp.wav"))],
+                  timeout=120)
+        os.replace(out.with_suffix(".tmp.wav"), out)
+        seconds = float(media.ffprobe(out)["format"]["duration"])
+    except Exception:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".tmp.wav").unlink(missing_ok=True)
+        raise ValueError("That recording could not be read as sound")
+    finally:
+        raw.unlink(missing_ok=True)
+    if seconds < 0.2:
+        out.unlink(missing_ok=True)
+        raise ValueError("Nothing was heard in that recording. Check the microphone and try again.")
+    return {"key": int(key), "seconds": round(seconds, 2)}
+
+
+def delete_take(story_id: int, key: int) -> bool:
+    f = takes_dir(story_id) / f"{int(key)}.wav"
+    if f.exists():
+        f.unlink()
+        return True
+    return False
+
+
+def render(story_id: int, captions: bool = True, voice: bool = False, progress=lambda *a: None, own: bool = False) -> dict:
+    """Make a new story from this one with burned-in captions and/or a spoken voiceover.
+
+    `own` uses your recording for every line that has one; `voice` speaks the rest (or all) with the built-in voice."""
     st = _story(story_id)
     script = st.get("script") or {}
     lines = script.get("lines") or []
     if not lines:
         raise ValueError("Write or draft a script first")
-    if not (captions or voice):
+    mine = {k: takes_dir(story_id) / f"{k}.wav" for k in takes(story_id)} if own else {}
+    mine = {k: f for k, f in mine.items() if any(take_key(ln["start"]) == k for ln in lines)}
+    if own and not mine and not voice and not captions:
+        raise ValueError("Record at least one line first")
+    if not (captions or voice or mine):
         raise ValueError("Choose captions, voiceover or both")
     src = Path(st["path"])
     if not src.exists():
@@ -286,18 +355,24 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
             cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
         bed = "0:a" if has_audio else "1:a"
         filters, maps = [], ["-map", "0:v:0"]
-        if voice:
+        if voice or mine:
             spoken = []
             for i, ln in enumerate(lines):
-                progress(i, len(lines) + 2, f"Speaking line {i + 1} of {len(lines)}")
-                wav = work / f"line{i:03d}.wav"
-                speak(ln["text"], wav)
+                take = mine.get(take_key(ln["start"]))
+                if not take and not voice:
+                    continue  # no recording for this line and no built-in voice asked for: it stays silent
+                progress(i, len(lines) + 2, f"{'Placing your recording for' if take else 'Speaking'} line {i + 1} of {len(lines)}")
+                wav = take or work / f"line{i:03d}.wav"
+                if not take:
+                    speak(ln["text"], wav)
                 length = float(media.ffprobe(wav)["format"]["duration"])
                 room = (lines[i + 1]["start"] if i + 1 < len(lines) else total) - ln["start"] - 0.15
-                tempo = min(1.35, max(1.0, length / max(room, 0.5)))
+                tempo = min(1.12 if take else 1.35, max(1.0, length / max(room, 0.5)))  # your own voice is barely hurried
                 if length / tempo > room + 0.05:
-                    notes.append(f"Line {i + 1} is too long for its slot and may run into the next one")
+                    notes.append(f"{'Your recording for line' if take else 'Line'} {i + 1} is too long for its slot and may run into the next one")
                 spoken.append((wav, ln["start"], tempo))
+            if mine:
+                notes.insert(0, f"Your voice on {len([1 for ln in lines if take_key(ln['start']) in mine])} of {len(lines)} lines")
             first = 1 if has_audio else 2  # index of the first voice input
             for wav, _, _ in spoken:
                 cmd += ["-i", str(wav)]
@@ -305,7 +380,7 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
                 filters.append(f"[{first + k}:a]aresample=48000,aformat=channel_layouts=stereo,atempo={tempo:.3f},"
                                f"adelay={round(start * 1000)}:all=1[v{k}]")
             mix = "".join(f"[v{k}]" for k in range(len(spoken)))
-            filters.append(f"{mix}amix=inputs={len(spoken)}:duration=longest:normalize=0,volume=1.3,asplit=2[vo][key]")
+            filters.append(f"{mix}amix=inputs={len(spoken)}:duration=longest:normalize=0,volume=1.3,apad,asplit=2[vo][key]")
             # the music and camera sound dip while a line is spoken and come back after it
             filters.append(f"[{bed}]aresample=48000,aformat=channel_layouts=stereo[bed0];"
                            f"[bed0][key]sidechaincompress=threshold=0.02:ratio=10:attack=40:release=500[bed1];"
@@ -333,7 +408,7 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
     finally:
         shutil.rmtree(work, ignore_errors=True)
     out.with_suffix(".srt").write_text(srt_text(lines), encoding="utf-8")
-    what = " and ".join(x for x in ("captions" if captions else "", "voiceover" if voice else "") if x)
+    what = " and ".join(x for x in ("captions" if captions else "", "voiceover" if voice or mine else "") if x)
     plan["narrated_from"] = story_id
     plan["notes"] = [f"Narrated version: {what}"] + notes
     title = st["title"] if st["title"].endswith("(narrated)") else f"{st['title']} (narrated)"

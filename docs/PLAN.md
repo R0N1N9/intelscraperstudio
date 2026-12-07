@@ -162,3 +162,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   (caption and hashtags are written beside it). The stock checklist cannot see faces, logos or releases.
   Horizon levelling only applies where a true horizon was found. Night scenes and low-key pictures are not brightened.
 - **Stopping a job** takes effect at its next progress step, so one long step (a single big file) finishes first.
+- **Composed music** is rule-based synthesis: a fixed four-chord loop per vibe with small variations per track.
+  It has not been judged by ear in testing (only measured: level, tempo, length), so expect plain results.
+- **Voice recording** uses the browser's microphone, which works on the app's own address (127.0.0.1). It was
+  tested with a simulated microphone, not a real one. A take that runs past its line is sped up by at most 12%.

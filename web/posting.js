@@ -151,9 +151,42 @@ export function install(ctx) {
     try { d = await api(`/stories/${arg}/script`); } catch (e) { v.innerHTML = `<div class="empty"><b>${esc(e.message)}</b><a class="btn" href="#stories">Back</a></div>`; return; }
     const have = d.script?.lines?.length;
     state.sc = { id: +arg, d, lines: have ? d.script.lines.map((l) => ({ ...l })) : d.slots.map((s) => ({ start: s.start, end: s.end, text: '' })),
-      tone: d.script?.tone || 'documentary', brief: d.script?.brief || '', captions: state.sc?.captions ?? true, voice: state.sc?.voice ?? false, dirty: false };
+      tone: d.script?.tone || 'documentary', brief: d.script?.brief || '', captions: state.sc?.captions ?? true, voice: state.sc?.voice ?? false, own: Object.keys(d.takes || {}).length > 0, takes: { ...(d.takes || {}) }, dirty: false };
     drawScript();
   };
+
+  // Recording your own voice for one line: the microphone is asked for once, the video plays silently from the
+  // line's start so you can speak to the picture, and the take is sent to the app on this PC when you stop.
+  let rec = null, mic = null;
+  async function record(i) {
+    const s = state.sc, l = s.lines[i];
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('This browser cannot record sound. Use a current Chrome, Edge or Firefox.');
+    try { mic = mic && mic.active ? mic : await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    catch (e) { return toast(e.name === 'NotAllowedError' ? 'The microphone was blocked. Allow it for this page in the address bar, then try again.' : `No microphone could be used: ${e.message}`); }
+    const mr = new MediaRecorder(mic), chunks = [], began = Date.now();
+    const limit = Math.max(4, l.end - l.start + 4);  // a little past the line's slot, then it stops by itself
+    mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    mr.onstop = async () => {
+      clearInterval(rec.tick); rec = null;
+      const vid = $('#scVid'); if (vid) { vid.pause(); vid.muted = false; }
+      try {
+        const res = await fetch(`/api/stories/${s.id}/script/takes/${Math.round(l.start * 1000)}`, { method: 'PUT', body: new Blob(chunks, { type: mr.mimeType }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || 'The recording could not be saved');
+        s.takes[data.key] = data.seconds; s.own = true;
+        toast(data.seconds > l.end - l.start + 0.3 ? `Saved, but it runs ${(data.seconds - (l.end - l.start)).toFixed(1)}s past this line's time. Shorten the line or record it a little faster.` : 'Recording saved');
+      } catch (e) { toast(e.message); }
+      if (state.sc === s) drawScript();
+    };
+    rec = { i, stop: () => mr.state !== 'inactive' && mr.stop(), tick: setInterval(() => {
+      const left = limit - (Date.now() - began) / 1000, el = document.querySelector('[data-left]');
+      if (el) el.textContent = `${Math.max(0, left).toFixed(0)}s`;
+      if (left <= 0 || state.sc !== s || !document.querySelector('#scVid, .sc-row')) rec?.stop();
+    }, 200) };
+    drawScript();
+    const vid = $('#scVid'); if (vid) { vid.muted = true; vid.currentTime = l.start; vid.play().catch(() => {}); }
+    mr.start();
+  }
 
   function drawScript() {
     const v = $('#v-script');
@@ -162,6 +195,8 @@ export function install(ctx) {
     const count = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
     const written = s.lines.some((l) => l.text.trim());
     const vs = d.voice;
+    const key = (l) => Math.round(l.start * 1000);
+    const recorded = s.lines.filter((l) => s.takes[key(l)]).length;
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow"><a href="#stories">Stories</a> · script, subtitles and voiceover</span><h1>${esc(d.story.title)}</h1></div>
         <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Back</a><button class="btn" id="scSave" ${written ? '' : 'disabled'}>Save script</button><button class="btn primary" id="scRender" ${written ? '' : 'disabled'}>Make narrated version</button></span></div>
@@ -173,6 +208,8 @@ export function install(ctx) {
               <button class="btn ghost sm mono" data-seek title="Play from here">${clock(l.start)}–${clock(l.end)}</button>
               <textarea class="input" rows="2" maxlength="320" placeholder="${esc(d.slots.find((x) => Math.abs(x.start - l.start) < 0.05)?.label || 'What is said here')}">${esc(l.text)}</textarea>
               <span class="mono dim sc-count" data-n>${count(l.text)}/${budget(l)}</span>
+              <span class="sc-rec">${rec?.i === i ? `<button class="btn sm rec-on" data-stop>■ Stop <span class="mono" data-left></span></button>`
+                : `<button class="btn sm" data-rec title="Record yourself saying this line. The video plays silently from here so you can speak to the picture." ${rec ? 'disabled' : ''}>● ${s.takes[key(l)] ? 'Again' : 'Record'}</button>${s.takes[key(l)] ? `<button class="btn ghost sm" data-play title="Listen to your recording">▶ ${s.takes[key(l)].toFixed(1)}s</button><button class="btn ghost sm" data-drop title="Delete this recording" aria-label="Delete this recording">×</button>` : ''}`}</span>
             </div>`).join('')}</div></div>
           <span class="dim" style="font-size:12px">The number beside each line is words written / words that fit its time at an unhurried reading pace. A line left empty is skipped. Saving also writes <span class="mono">${esc(d.story.srt.split(/[\\/]/).pop())}</span> beside the video, which YouTube accepts as a subtitle file.</span>
         </div>
@@ -185,6 +222,7 @@ export function install(ctx) {
           <div class="sep"></div>
           <div class="row-sw"><span><b style="font-weight:500">Captions in the picture</b><br><span class="dim" style="font-size:12px">Burned in, for Reels and Shorts</span></span><button class="switch" role="switch" id="scCaptions" aria-checked="${s.captions}" aria-label="Captions in the picture"></button></div>
           <div class="row-sw"><span><b style="font-weight:500">Spoken voiceover</b><br><span class="dim" style="font-size:12px">${vs.engine ? `${esc(vs.name)}. Music and camera sound dip under each line.` : esc(vs.why)}</span></span><button class="switch" role="switch" id="scVoice" aria-checked="${s.voice && !!vs.engine}" aria-label="Spoken voiceover" ${vs.engine ? '' : 'disabled'}></button></div>
+          <div class="row-sw"><span><b style="font-weight:500">My own voice</b><br><span class="dim" style="font-size:12px">${recorded ? `Recorded for ${recorded} of ${plural(s.lines.length, 'line')}. ${recorded < s.lines.length ? 'The other lines use the voiceover above if it is on, or stay silent.' : ''}` : 'Press ● Record beside a line and read it aloud. Recordings stay on this PC.'}</span></span><button class="switch" role="switch" id="scOwn" aria-checked="${s.own && recorded > 0}" aria-label="Use my own voice" ${recorded ? '' : 'disabled'}></button></div>
           ${vs.piper && !vs.voice ? `<button class="btn sm" id="scVoiceGet">${vs.engine ? 'Get the better offline voice' : 'Set up the voice'} (one ${vs.download_mb} MB download)</button>` : ''}
           <div data-jobs="voice story" hidden></div>
           <span class="dim" style="font-size:11.5px">The narrated version is saved as a new story with its own post pack. This one is kept as it is.</span>
@@ -198,6 +236,14 @@ export function install(ctx) {
       $('[data-n]', row).classList.toggle('over', count(l.text) > budget(l));
       $('[data-seek]', row).onclick = () => { if (vid) { vid.currentTime = l.start; vid.play().catch(() => {}); } };
     });
+    $$('.sc-row', v).forEach((row) => {
+      const i = +row.dataset.i, l = s.lines[i], k = key(l), url = `/api/stories/${s.id}/script/takes/${k}`;
+      if ($('[data-rec]', row)) $('[data-rec]', row).onclick = () => record(i);
+      if ($('[data-stop]', row)) $('[data-stop]', row).onclick = () => rec?.stop();
+      if ($('[data-play]', row)) $('[data-play]', row).onclick = () => { if (vid) { vid.pause(); } const a = new Audio(url + '?t=' + Date.now()); a.play().catch((e) => toast(e.message)); };
+      if ($('[data-drop]', row)) $('[data-drop]', row).onclick = async () => { await fetch(url, { method: 'DELETE' }); delete s.takes[k]; drawScript(); };
+    });
+    if ($('#scOwn')) $('#scOwn').onclick = (ev) => { s.own = !s.own; ev.target.setAttribute('aria-checked', s.own); };
     $('#scBrief').oninput = (ev) => (s.brief = ev.target.value);
     $('#scTone').onchange = (ev) => (s.tone = ev.target.value);
     $('#scCaptions').onclick = (ev) => { s.captions = !s.captions; ev.target.setAttribute('aria-checked', s.captions); };
@@ -216,9 +262,9 @@ export function install(ctx) {
       drawScript();
     };
     $('#scRender').onclick = async (ev) => {
-      if (!s.captions && !(s.voice && vs.engine)) return toast('Turn on captions, the voiceover or both');
+      if (!s.captions && !(s.voice && vs.engine) && !(s.own && recorded)) return toast('Turn on captions, a voiceover or both');
       ev.target.disabled = true;
-      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine } }); toast('Making the narrated version. It appears on the Stories screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
+      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine, own: s.own && recorded > 0 } }); toast('Making the narrated version. It appears on the Stories screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
       catch (e) { toast(e.message); ev.target.disabled = false; }
     };
     if ($('#scVoiceGet')) $('#scVoiceGet').onclick = async (ev) => { ev.target.disabled = true; try { await api('/voice/install', { method: 'POST' }); toast('Downloading the voice. This happens once. Come back to this screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };

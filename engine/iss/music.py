@@ -248,6 +248,39 @@ def fill_tags(limit: int = 40) -> int:
     return len(todo)
 
 
+def generate(vibe: str, seconds: float = 90, progress: Progress = _noop) -> dict:
+    """Make a new atmospheric backing track for a vibe and add it to the music library."""
+    from . import compose_music
+    if vibe not in VIBES:
+        raise ValueError(f"vibe must be one of {VIBES}")
+    seconds = float(min(600, max(15, seconds)))
+    folder = config.app_dir() / "generated"
+    folder.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (folder / f"{vibe.capitalize()} {n}.wav").exists():
+        n += 1
+    out = folder / f"{vibe.capitalize()} {n}.wav"
+    progress(0, 3, f"Composing a {vibe} track")
+    samples, info = compose_music.song(vibe, seconds, seed=n)
+    compose_music.write_wav(out, samples)
+    progress(1, 3, "Measuring its sections and energy")
+    a = analyze_track(str(out))
+    beat = 60.0 / info["bpm"]  # the grid is known exactly, so use it rather than the measured one
+    beats = [round(i * beat, 3) for i in range(int(info["seconds"] / beat))]
+    tags = {"title": f"{vibe.capitalize()} {n}", "artist": "Generated in the app", "genre": vibe}
+    progress(2, 3, "Adding it to the music library")
+    with db.session() as con:
+        tid = con.execute(
+            """INSERT INTO tracks(path, folder, title, mtime, tags, duration, bpm, beats, energy, sections, vibe, vibe_auto,
+                                  vibe_scores, features, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'analyzed')""",
+            (str(out), str(folder), f"Generated · {vibe.capitalize()} {n}", out.stat().st_mtime, db.dumps(tags), a["duration"],
+             float(info["bpm"]), db.dumps(beats), db.dumps(a["energy"]), db.dumps(a["sections"]), vibe, vibe,
+             db.dumps(a["vibe_scores"]), db.dumps(a["features"]))).lastrowid
+    progress(3, 3, f"Made {out.name}")
+    return {"id": tid, "title": f"Generated · {vibe.capitalize()} {n}", "path": str(out), "vibe": vibe,
+            "duration": a["duration"], "bpm": info["bpm"], "key": info["key"]}
+
+
 def set_tempo(track_id: int, how: str) -> float:
     """Halve or double a song's tempo, or put it back to the measured value ("reset")."""
     if how not in ("half", "double", "reset"):

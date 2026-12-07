@@ -200,3 +200,81 @@ def test_touch_up_levels_the_horizon_and_reports(library):
     keep = [x for x in rows if (x["user_verdict"] or x["verdict"]) == "keep"]
     assert done["touched"] + done["left_alone"] == len(keep) and not done["errors"]
     assert next(x for x in rows if x["id"] == pid)["edit"]["exposure"] == 0.3  # your own edit is left alone
+
+
+def test_photo_reel_with_shutter_sound_and_edits(library, tmp_path):
+    """Picked photos become a short video: each held as long as asked, a shutter click on every cut, edits applied."""
+    import subprocess
+
+    from iss import config
+    ids = [library[n]["id"] for n in ("beach_01.JPG", "beach_02.JPG", "city_01.JPG")]
+    photo.save_edit(ids[1], {"bw": True})
+    plan = story.plan_story(None, music=False, clip_ids=ids, title="Reel", photo_seconds=2.0, shutter=True)
+    segs = [s for sc in plan["scenes"] for s in sc["segments"]]
+    assert [s["length"] for s in segs] == [2.0, 2.0, 2.0] and plan["render"]["shutter"] and plan["duration"] == 6.0
+    assert segs[1]["edit"]["bw"] is True and segs[0]["edit"] is None
+    # a long selection is used whole unless a length is asked for
+    many = story.plan_story(None, music=False, clip_ids=ids, photo_seconds=10, target=None)
+    assert many["duration"] == 30.0 and story.plan_story(None, 12, False, clip_ids=ids, photo_seconds=10)["duration"] <= 14
+    made = story.render_story(plan)
+    assert abs(made["duration"] - 6.0) < 0.05 and made["clips"] == 3
+    wav, png = tmp_path / "a.wav", tmp_path / "f.png"
+    ff(["-i", made["path"], "-ac", "1", "-ar", "8000", str(wav)])
+    import wave
+    with wave.open(str(wav)) as w:
+        a = np.abs(np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32))
+    loud = lambda t: float(a[int((t - 0.1) * 8000):int((t + 0.12) * 8000)].max())  # noqa: E731
+    assert min(loud(2.0), loud(4.0)) > 3000 and max(loud(1.0), loud(3.0), loud(5.0)) < 200  # clicks on the cuts only
+    ff(["-ss", "3.0", "-i", made["path"], "-frames:v", "1", str(png)])
+    mid = cv2.imread(str(png)).astype(np.int16)
+    assert np.abs(mid[..., 0] - mid[..., 2]).mean() < 4  # the second photo is shown in black and white, as edited
+    assert (config.app_dir() / "render").exists() and not any((config.app_dir() / "render").iterdir())  # nothing left behind
+    del subprocess
+
+
+def test_generated_music(home):
+    from iss import compose_music, music
+    a, info = compose_music.song("chill", 20, seed=1)
+    b, _ = compose_music.song("chill", 20, seed=2)
+    again, _ = compose_music.song("chill", 20, seed=1)
+    assert a.ndim == 2 and a.shape[1] == 2 and 15 < info["seconds"] < 40 and info["bpm"] == 86 and info["key"] == "C major"
+    assert np.abs(a).max() <= 0.9 + 1e-6 and float((a ** 2).mean() ** 0.5) > 0.05  # audible, never clipped
+    assert np.array_equal(a, again) and not np.array_equal(a, b)  # each new track differs; the same one is repeatable
+    assert set(compose_music.PRESETS) == set(music.VIBES)
+    click = compose_music.shutter()
+    assert 0.1 < len(click) / 48000 < 0.3 and np.abs(click).max() <= 0.8 + 1e-6
+    made = music.generate("dreamy", 20)
+    with db.session() as con:
+        t = db.row(con.execute("SELECT * FROM tracks WHERE id=?", (made["id"],)).fetchone())
+    assert t["status"] == "analyzed" and t["vibe"] == "dreamy" and t["bpm"] == 70 and t["title"] == "Generated · Dreamy 1"
+    assert t["beats"][:3] == [0.0, 0.857, 1.714] and t["sections"] and t["tags"]["artist"] == "Generated in the app"
+    assert music.generate("dreamy", 20)["title"] == "Generated · Dreamy 2"
+    assert story.pick_track(15, vibe="dreamy")["vibe"] == "dreamy"
+    with pytest.raises(ValueError):
+        music.generate("polka")
+    with TestClient(server.app) as client:
+        assert client.post("/api/music/generate", json={"vibe": "polka"}).status_code == 400
+        assert client.post("/api/find/story", json={"ids": [1], "generate": "polka"}).status_code == 400
+        j = client.post("/api/music/generate", json={"vibe": "adventure", "seconds": 20}).json()
+        for _ in range(240):
+            j = client.get(f"/api/jobs/{j['id']}").json()
+            if j["status"] in jobs.FINISHED:
+                break
+            time.sleep(0.25)
+        assert j["status"] == "done" and j["result"]["bpm"] == 108, j
+        assert any(x["title"] == "Generated · Adventure 1" for x in client.get("/api/music").json())
+
+
+def test_reel_with_a_composed_track(library):
+    ids = [library[n]["id"] for n in ("beach_01.JPG", "beach_02.JPG", "city_01.JPG")]
+    with TestClient(server.app) as client:
+        j = client.post("/api/find/story", json={"ids": ids, "title": "Chill reel", "photo_seconds": 2.5, "shutter": True,
+                                                 "generate": "chill"}).json()
+        for _ in range(400):
+            j = client.get(f"/api/jobs/{j['id']}").json()
+            if j["status"] in jobs.FINISHED:
+                break
+            time.sleep(0.25)
+        assert j["status"] == "done", j
+        st = client.get("/api/stories").json()[0]
+        assert st["title"] == "Chill reel" and st["track"] == "Generated · Chill 1" and st["clips"] == 3 and 5 < st["duration"] < 10

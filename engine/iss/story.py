@@ -29,6 +29,7 @@ from . import analyze, config, db, ingest, media, prompt, style, vision
 W, H, FPS = 1920, 1080, 30
 MIN_SEG, BASE_SEG, MAX_SEG = 2.0, 4.0, 6.0
 PHOTO_SEG, PHOTO_MAX = 2.5, 4.0
+PHOTO_HOLD_MAX = 10.0  # the longest a photo is held when you set the time yourself
 # Shortest, usual and longest hold per clip, by pace.
 PACE = {"fast": (1.2, 2.2, 3.5), "normal": (MIN_SEG, BASE_SEG, MAX_SEG), "slow": (3.0, 6.0, 8.0)}
 SIZES = {"16:9": (W, H), "9:16": (1080, 1920), "1:1": (1080, 1080)}
@@ -170,7 +171,8 @@ def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float,
 def _segment(c: dict, base: float = BASE_SEG) -> dict:
     if c["kind"] == "photo":
         return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
-                "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False}
+                "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False,
+                "edit": c.get("edit") or None}  # your edit or touch-up of the photo, used in the video too
     a, b = float(c["best_start"] or 0), float(c["best_end"])
     return {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
             "win": [a, b], "length": min(base, b - a), "log": media.is_log(c["color_profile"]),
@@ -225,11 +227,13 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
 
 def plan_story(shoot_id: int | None, target: float | None = None, music: bool | None = None,
                track_id: int | None = None, request: dict | None = None, mode: str | None = None,
-               clip_ids: list[int] | None = None, title: str | None = None) -> dict:
+               clip_ids: list[int] | None = None, title: str | None = None,
+               photo_seconds: float | None = None, shutter: bool = False) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     The story is cut from one shoot, or from `clip_ids`: any set of clips and photos from anywhere in the
-    library (a month, a subject, a camera), named `title`.
+    library (a month, a subject, a camera), named `title`. `photo_seconds` is how long each photo is held, and
+    `shutter` adds a camera shutter sound where a photo comes in: together they make a photo reel.
 
     `request` is the result of prompt.interpret(): settings read from a typed request.
     `mode` is "recommended" (the tool's own cut) or "mine" (your learned style); a typed
@@ -256,6 +260,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         if "sync" not in d and mine["on_beat"] is not None:  # follow the music only if you do
             sync = "tight" if mine["cuts_to_beat"] else "off"
         notes.append("Cut in your style: " + ", ".join(mine["summary"][:2]))
+    picked_length = bool(target or d.get("seconds"))
     target = float(target or d.get("seconds") or cfg["story_seconds"])
     if music is None and "music" in d:
         music = d["music"]
@@ -295,6 +300,11 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     scenes = []
     for group in split_scenes(usable, cfg["scene_gap_minutes"]):
         segs = [_segment(c, base) for c in group]
+        if photo_seconds:
+            for s in segs:
+                if s["kind"] == "photo":
+                    s["length"] = float(min(PHOTO_HOLD_MAX, max(0.8, photo_seconds)))
+                    s["win"] = [0.0, max(PHOTO_MAX, s["length"])]
         aerials = [s for s in segs if s["aerial"]]
         if aerials and len(segs) > 1 and not arranged:  # open the scene on its establishing shot
             lead = max(aerials, key=lambda s: s["score"])
@@ -329,6 +339,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         return [s for sc in scenes for s in sc["segments"]]
 
     total = sum(s["length"] for s in flat())
+    if clip_ids and not picked_length:
+        target = max(target, total)  # a hand-picked selection is used whole unless you set a length
     if total > target:  # shorter holds first, then drop the weakest clips (never a whole scene)
         k = target / total
         for s in flat():
@@ -374,7 +386,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             "track": {"id": track["id"], "title": track["title"], "path": track["path"],
                       "offset": track.get("offset", 0.0)} if track else None,
             "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"),
-                       "camera_sound": d.get("camera_sound", True)},
+                       "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter)},
             "mode": "mine" if mine else "recommended", "sync": sync if track else None,
             "prompt": request.get("prompt"), "understood": request.get("understood", []),
             "reader": request.get("reader"), "notes": notes}
@@ -437,6 +449,20 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
                "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(out)], timeout=max(300, n * 120))
 
 
+def _edited_photo(seg: dict, out: Path) -> str:
+    """The photo with its saved edit applied, as a temporary picture for the video. The original is only read."""
+    try:
+        import cv2
+
+        from . import photo
+        img = photo.apply_edit(photo.load(seg["path"], 2880), seg["edit"])
+        if cv2.imwrite(str(out), img, [cv2.IMWRITE_JPEG_QUALITY, 94]):
+            return str(out)
+    except Exception:
+        pass  # an edit that cannot be applied should not cost you the photo
+    return seg["path"]
+
+
 def _safe_name(s: str) -> str:
     return " ".join("".join(ch if ch.isalnum() or ch in " -_.," else " " for ch in s).split())[:80] or "Story"
 
@@ -475,6 +501,8 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
             fade_out = 0.9 if i == len(segs) - 1 else SCENE_FADE if last_of_scene else 0
             part = work / f"{i:04d}.mkv"
             try:
+                if s["kind"] == "photo" and s.get("edit"):
+                    s = {**s, "path": _edited_photo(s, work / f"{i:04d}.jpg")}
                 _render_segment(s, part, min(fade_in, s["length"] / 2), min(fade_out, s["length"] / 2),
                                 plan.get("render"))
                 parts.append(part)
@@ -490,13 +518,29 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
         tmp = out.with_suffix(".part.mp4")
         cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
         track = plan.get("track")
+        clicks, t = [], 0.0
+        for _, s in segs:  # a shutter sound where each photo comes in
+            if "skipped" not in s:
+                if s["kind"] == "photo":
+                    clicks.append(t)
+                t += s["length"]
+        shutter = bool((plan.get("render") or {}).get("shutter")) and clicks
+        mix, labels = [f"[0:a]volume={0.3 if track else 1.0}[cam]"], ["[cam]"]
         if track:
             fade = min(2.5, total / 3)
-            cmd += ["-i", track["path"], "-filter_complex",
-                    f"[0:a]volume=0.3[cam];[1:a]aresample=48000,aformat=channel_layouts=stereo,"
-                    f"atrim={track.get('offset', 0):.3f}:{track.get('offset', 0) + total:.3f},asetpts=PTS-STARTPTS,"
-                    f"afade=t=in:d=0.3,afade=t=out:st={total - fade:.3f}:d={fade:.3f},volume=0.85[song];"
-                    f"[cam][song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "0:v:0", "-map", "[a]"]
+            cmd += ["-i", track["path"]]
+            mix.append(f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+                       f"atrim={track.get('offset', 0):.3f}:{track.get('offset', 0) + total:.3f},asetpts=PTS-STARTPTS,"
+                       f"afade=t=in:d=0.3,afade=t=out:st={total - fade:.3f}:d={fade:.3f},volume=0.85[song]")
+            labels.append("[song]")
+        if shutter:
+            from . import compose_music
+            cmd += ["-i", str(compose_music.shutter_track(clicks, total, work / "shutter.wav"))]
+            mix.append(f"[{2 if track else 1}:a]aformat=channel_layouts=stereo,volume=0.9[click]")
+            labels.append("[click]")
+        if len(labels) > 1:
+            cmd += ["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0[a]",
+                    "-map", "0:v:0", "-map", "[a]"]
         cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(tmp)]
         media.run(cmd, timeout=max(600, total * 20))
         os.replace(tmp, out)
