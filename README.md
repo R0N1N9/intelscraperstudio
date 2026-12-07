@@ -430,6 +430,9 @@ it before you paste it if that matters.
 
 - Find & build has a calendar, *By exact day*: days with footage show how many files there are. Click a day,
   then a second day to take everything from the first to it, or type the two dates.
+- Indexing a drive asks what to do: **Index** (list the files), **Analyze** (score what is indexed from there
+  and waiting), **Make videos** (one for each analyzed shoot from there without one), or **All three**, with
+  **Cancel** beside them. A running job can be paused or cancelled from its progress bar.
 - On that calendar the arrow at the start of a row takes the whole week, and the weekday letters keep only
   those days of the week. **Show everything in the library** lists all of it with no filter.
 - The build panel says how much video the selection holds and how much of it is best moments. **One video per

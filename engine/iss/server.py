@@ -25,9 +25,11 @@ from . import __version__, analyze, brief, cleanup, config, db, find, fonts, ing
 WEB = Path(__file__).resolve().parents[2] / "web"
 
 def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = None, since: float | None = None,
-                    until: float | None = None) -> dict:
-    return jobs.submit("index", f"Indexing {root.name or root}",
-                       lambda p: story.drive_pipeline(root, p, stories, kinds, since, until))
+                    until: float | None = None, steps: list[str] | None = None) -> dict:
+    name = root.name or root
+    title = {("index",): f"Indexing {name}", ("analyze",): f"Analyzing {name}", ("stories",): f"Making videos from {name}"}.get(
+        tuple(steps or ()), f"Indexing {name}")
+    return jobs.submit("index", title, lambda p: story.drive_pipeline(root, p, stories, kinds, since, until, steps))
 
 
 def drive_tick(seen: set[str]) -> list[dict]:
@@ -384,6 +386,7 @@ class IndexIn(BaseModel):
     kinds: list[str] | None = None  # camera | phone | drone | action | unknown; left out = everything
     since: float | None = None      # seconds since 1970: only what was recorded from here…
     until: float | None = None      # …to here
+    steps: list[str] | None = None  # index | analyze | stories: run only these; left out = index and analyze (and stories if on)
 
 
 @app.post("/api/index")
@@ -395,7 +398,9 @@ def start_index(body: IndexIn):
     if body.kinds is not None and (not body.kinds or any(k not in media.DEVICE_KINDS for k in body.kinds)):
         raise HTTPException(400, f"kinds must be one or more of {sorted(media.DEVICE_KINDS)}")
     _stretch(body.since, body.until)
-    return start_drive_job(src, body.stories, body.kinds, body.since, body.until)
+    if body.steps is not None and (not body.steps or any(s not in story.DRIVE_STEPS for s in body.steps)):
+        raise HTTPException(400, f"steps must be one or more of {list(story.DRIVE_STEPS)}")
+    return start_drive_job(src, body.stories, body.kinds, body.since, body.until, body.steps)
 
 
 @app.get("/api/playlists")

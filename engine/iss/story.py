@@ -1985,17 +1985,34 @@ def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:
 # ---------------------------------------------------------------- plug in and go
 
 def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool = True,
-                   kinds: list[str] | None = None, since: float | None = None, until: float | None = None) -> dict:
-    """Index a drive in place, score what's new, and cut a story for every shoot that changed."""
+                   kinds: list[str] | None = None, since: float | None = None, until: float | None = None,
+                   steps: list[str] | None = None) -> dict:
+    """Index a drive in place, score what's new, and cut a story for every shoot that changed.
+    `steps` runs only some of that: any of "index", "analyze", "stories" (DRIVE_STEPS). Left out, it indexes and
+    scores, and makes stories when `stories` is on."""
     root = Path(source)
-    res = ingest.index_source(root, progress, kinds, since, until)
+    if steps is None:
+        steps = ["index", "analyze"] + (["stories"] if stories else [])
+    if not steps or any(s not in DRIVE_STEPS for s in steps):
+        raise ValueError(f"steps must be one or more of {list(DRIVE_STEPS)}")
+    if "index" in steps:
+        res = ingest.index_source(root, progress, kinds, since, until)
+    else:
+        if not root.is_dir():
+            raise FileNotFoundError(f"Folder not found: {root}")
+        res = {"indexed": 0, "skipped": 0, "clip_ids": []}
+    res["steps"] = [s for s in DRIVE_STEPS if s in steps]
     with db.session() as con:  # includes clips left unscored by an interrupted earlier run
         pending = [r[0] for r in con.execute(
             "SELECT id FROM clips WHERE linked=1 AND source_root=? AND status IN ('imported','analyzing')",
             (str(root),))]
-    res["analysis"] = analyze.analyze_many(pending, progress)
+    res["waiting"] = len(pending)       # files indexed but not yet analyzed
+    res["analysis"] = []
+    if "analyze" in steps:
+        res["analysis"] = analyze.analyze_many(pending, progress)
+        res["waiting"] = 0
     res["stories"], res["story_notes"] = [], []
-    if not stories:
+    if "stories" not in steps:
         return res
     with db.session() as con:
         touched = set()
@@ -2004,10 +2021,13 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
             touched = {r[0] for r in con.execute(f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({marks})", res["clip_ids"])}
         touched |= {r[0] for r in con.execute(
             "SELECT DISTINCT shoot_id FROM clips WHERE linked=1 AND source_root=? "
-            "AND shoot_id NOT IN (SELECT shoot_id FROM stories)", (str(root),))}
+            "AND shoot_id NOT IN (SELECT shoot_id FROM stories WHERE shoot_id IS NOT NULL)", (str(root),))}
     stories_for_shoots(touched, res, progress)
     progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
     return res
+
+
+DRIVE_STEPS = ("index", "analyze", "stories")
 
 
 def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop) -> dict:

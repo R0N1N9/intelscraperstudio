@@ -379,6 +379,8 @@ def test_device_kinds_and_choosing_what_to_index(cards, dji_cards, home, tmp_pat
     c = TestClient(server.app)
     assert c.post("/api/index", json={"path": str(drive), "kinds": ["boats"]}).status_code == 400
     assert c.post("/api/index", json={"path": str(drive), "kinds": []}).status_code == 400
+    assert c.post("/api/index", json={"path": str(drive), "steps": ["polish"]}).status_code == 400
+    assert c.post("/api/index", json={"path": str(drive), "steps": []}).status_code == 400
     first = ingest.index_source(drive, kinds=["action"])
     with db.session() as con:
         cams = {r[0] for r in con.execute("SELECT camera FROM clips")}
@@ -523,3 +525,26 @@ def test_taking_in_only_a_stretch_of_time(cards, home, tmp_path):
         con.execute("DELETE FROM shoots")
     got = ingest.import_source(drive, since=cut)
     assert got["imported"] == late["indexed"] and got["outside"] == late["outside"]
+
+
+def test_index_analyze_and_make_videos_one_step_at_a_time(home, cards, tmp_path):
+    from iss import story
+    root = tmp_path / "drive"
+    shutil.copytree(cards["sony"], root)
+    r = story.drive_pipeline(root, steps=["index"])
+    n = r["indexed"]
+    assert n >= 3 and r["waiting"] == n and not r["analysis"] and not r["stories"]
+    with db.session() as con:
+        assert {x[0] for x in con.execute("SELECT status FROM clips")} == {"imported"}
+    r = story.drive_pipeline(root, steps=["stories"])       # nothing is analyzed yet, so there is nothing to cut
+    assert not r["stories"] and r["waiting"] == n
+    r = story.drive_pipeline(root, steps=["analyze"])
+    assert r["indexed"] == 0 and len(r["analysis"]) == n and r["waiting"] == 0
+    with db.session() as con:
+        assert {x[0] for x in con.execute("SELECT status FROM clips")} == {"analyzed"}
+        con.execute("UPDATE clips SET user_verdict='keep'")
+        assert not con.execute("SELECT 1 FROM stories").fetchone()
+    r = story.drive_pipeline(root, steps=["stories"])
+    assert len(r["stories"]) == 1 and r["steps"] == ["stories"]
+    with pytest.raises(ValueError):
+        story.drive_pipeline(root, steps=["polish"])

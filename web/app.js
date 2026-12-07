@@ -258,12 +258,14 @@ function askWhatToTake(path, mode) {
         <span class="dim" data-timenote style="font-size:12px" hidden>The bars go by each file’s date. Drag a bracket, click a start and an end, or type dates. What is taken in is decided by the time recorded inside each file; the rest stays for another time.</span></div>
       ${index ? `<div class="stack" style="gap:8px"><b>From which devices</b>${DEVICE_KINDS.map(([k, l, h]) => `<label class="kind-row"><input type="checkbox" data-kind="${k}" ${on.has(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div>
       <span class="dim" style="font-size:12px">Each file says which device made it. Files from the sorts you leave out are skipped for now; index the same drive again to take them in later. Nothing on the drive is changed.</span>` : ''}
-      <div class="stack" style="gap:8px"><b>Then</b>
+      ${index ? `<div class="stack" style="gap:6px"><b>What to do</b>
+        <span class="dim" style="font-size:12.5px"><b>Index</b> lists the files chosen above in the app, without reading through them. <b>Analyze</b> scores what is indexed from here and not yet analyzed, and finds the best moments. <b>Make videos</b> cuts a video for each shoot from here that is analyzed and has none yet. <b>All three</b> does them one after another, which takes the longest. Any of them can be paused or cancelled from the progress bar once it is running.</span></div>` : ''}
+      <div class="stack" style="gap:8px" ${index ? 'hidden' : ''}><b>Then</b>
         <label class="kind-row"><input type="checkbox" data-make ${localStorage.getItem('iss.takeStories') === '1' ? 'checked' : ''}><span><b>Also make a video of each shoot</b><small>Off: the files are ${index ? 'indexed' : 'imported'} and scored so they are in the app, and you make videos when you want them, in Find &amp; build or Stories. On: a video is cut for every shoot that gets new footage, which takes much longer.</small></span></label></div>
-      <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>${index ? 'Start indexing' : 'Start importing'}</button></span></div></div>`;
+      <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button>${index ? `<button class="btn key" data-ok data-steps="index" title="List the files in the app. Nothing is scored and no video is made.">Index</button><button class="btn key" data-steps="analyze" title="Score what is already indexed from here and waiting. Nothing new is indexed.">Analyze</button><button class="btn key" data-steps="stories" title="Make a video for each shoot from here that is analyzed and has no video yet.">Make videos</button><button class="btn primary" data-steps="index,analyze,stories">All three</button>` : '<button class="btn primary" data-ok>Start importing</button>'}</span></div></div>`;
     document.body.append(bg);
     const picked = () => $$('[data-kind]:checked', bg).map((x) => x.dataset.kind);
-    const check = () => { const n = index ? picked().length : 1; $('[data-ok]', bg).disabled = !n; $('[data-none]', bg).textContent = n ? '' : 'Choose at least one'; };
+    const check = () => { const n = index ? picked().length : 1; $('[data-ok]', bg).disabled = !n; const all = $('[data-steps="index,analyze,stories"]', bg); if (all) all.disabled = !n; $('[data-none]', bg).textContent = n ? '' : 'Choose at least one sort of device to index'; };
     const strip = (days) => {
       $$('[data-days]', bg).forEach((b) => b.classList.toggle('on', +b.dataset.days === days));
       if (times) timeStrip($('#takeTime', bg), times, range, (r) => { range = r; strip(r ? -1 : 0); }, 'file');
@@ -286,20 +288,26 @@ function askWhatToTake(path, mode) {
     $$('[data-kind]', bg).forEach((x) => (x.onchange = check));
     $('[data-cancel]', bg).onclick = () => close(false);
     bg.onclick = (e) => { if (e.target === bg) close(false); };
-    $('[data-ok]', bg).onclick = () => {
+    const go = (steps) => {
+      const p = picked();
+      localStorage.setItem('iss.indexKinds', JSON.stringify(p));
+      close({ kinds: p.length === DEVICE_KINDS.length || !p.length ? null : p, range, stories: steps.includes('stories'), steps });
+    };
+    if (index) $$('[data-steps]', bg).forEach((b) => (b.onclick = () => go(b.dataset.steps.split(','))));
+    else $('[data-ok]', bg).onclick = () => {
       const p = picked();
       if (index) localStorage.setItem('iss.indexKinds', JSON.stringify(p));
       const make = $('[data-make]', bg).checked;
       localStorage.setItem('iss.takeStories', make ? '1' : '0');
       close({ kinds: !index || p.length === DEVICE_KINDS.length ? null : p, range, stories: make });
     };
-    check(); $('[data-ok]', bg).focus();
+    check(); $(index ? '[data-steps="index,analyze,stories"]' : '[data-ok]', bg).focus();
   });
 }
 async function startIndex(path) {
   const ask = await askWhatToTake(path, 'index');
   if (ask === false) return;
-  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast('Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, steps: ask.steps, ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast(ask.steps.length === 1 && ask.steps[0] === 'analyze' ? 'Analyzing what is indexed from here.' : ask.steps.length === 1 && ask.steps[0] === 'stories' ? 'Making videos from what is analyzed. They appear on the Stories screen.' : 'Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startStory(shootId, prompt = '', use = '') {
@@ -450,6 +458,8 @@ function drawJobs() {
 function summary(j) {
   const r = j.result || {};
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
+  if (j.kind === 'index' && r.steps && !r.steps.includes('index')) return `${r.steps.includes('analyze') ? plural((r.analysis || []).length, 'file') + ' analyzed' : ''}${r.steps.length > 1 ? ' · ' : ''}${r.steps.includes('stories') ? `${plural(r.stories.length, 'video')} made${r.waiting ? `, ${plural(r.waiting, 'file')} still waiting to be analyzed` : ''}${!r.stories.length && (r.story_notes || []).length ? ` · ${r.story_notes[0]}` : ''}` : ''}`;
+  if (j.kind === 'index' && r.steps && !r.steps.includes('analyze')) return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''} · ${plural(r.waiting || 0, 'file')} waiting to be analyzed`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
   if (j.kind === 'cleanup') return r.deleted != null ? `${plural(r.deleted, 'photo')} deleted for good` : `${plural(r.moved || 0, 'photo')} moved to the To delete folder`;
   if (j.kind === 'vision') return 'Content search is ready';
