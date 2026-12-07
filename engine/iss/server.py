@@ -455,11 +455,22 @@ def clear_jobs():
 
 @app.get("/api/find")
 def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
-               kind: str | None = None, limit: int = 1500, around: str | None = None):
+               kind: str | None = None, limit: int = 1500, around: str | None = None, box: str | None = None,
+               months: str | None = None, place: str | None = None):
     try:
-        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort, around=around)
+        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort, around=around,
+                           box=box, months=months, place=place)
     except ValueError as e:
         raise HTTPException(400, f"Could not read that request: {e}")
+
+
+@app.get("/api/find/map")
+def find_map(months: str | None = None):
+    """Where the library was shot, as dots for the map. Positions come from the files; nothing is looked up online."""
+    try:
+        return find.map_points(months)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/find/overview")

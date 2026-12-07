@@ -1,7 +1,7 @@
 // Find: everything from a time, of a subject, or shot on one device; then one video from what you picked.
 export function install(ctx) {
   const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, ICON } = ctx;
-  const f = (state.find = { q: '', start: '', end: '', device: '', kind: '', res: null, over: null, picked: new Set(), busy: false });
+  const f = (state.find = { q: '', start: '', end: '', device: '', kind: '', res: null, over: null, picked: new Set(), busy: false, box: null, place: '', months: new Set(), map: { mode: 'box' }, geo: null, pts: null });
   const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const nextMonth = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`; };
   const dayName = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
@@ -14,6 +14,8 @@ export function install(ctx) {
     const p = new URLSearchParams();
     if (f.q.trim()) p.set('q', f.q.trim());
     for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around']) if (f[k]) p.set(k, f[k]);
+    if (f.box) { p.set('box', f.box.join(',')); if (f.place) p.set('place', f.place); }
+    if (f.months.size) p.set('months', [...f.months].join(','));
     try {
       const res = await api('/find?' + p);
       if (mine !== asked) return;   // a newer choice was made while this one was on its way
@@ -118,6 +120,161 @@ export function install(ctx) {
     ctx.drawJobs();
   }
 
+
+  // ---------------------------------------------------------------- the map: where it was shot, and what time of year
+  // An outline map that ships with the app (Natural Earth): nothing is asked of any map service.
+  const RAD = Math.PI / 180;
+  const my = (lat) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-84, Math.min(84, lat)) * RAD) / 2)) / RAD;
+  const unmy = (m) => (2 * Math.atan(Math.exp(m * RAD)) - Math.PI / 2) / RAD;
+  const monthsLabel = (ms) => { const a = [...ms].sort((x, y) => x - y); if (!a.length) return ''; const run = a.every((m, i) => !i || m === a[i - 1] + 1); return run && a.length > 2 ? `${MONTH[a[0] - 1]} to ${MONTH[a[a.length - 1] - 1]}` : a.map((m) => MONTH[m - 1]).join(', '); };
+  const km = (aLat, aLon, bLat, bLon) => { const x = (bLon - aLon) * Math.cos(((aLat + bLat) / 2) * RAD), y = bLat - aLat; return Math.sqrt(x * x + y * y) * 111.2; };
+  function placeName(box) {
+    const [s, w, n, e] = box, cs = f.geo?.cities || [];
+    const inside = cs.find((c) => c[3] >= s && c[3] <= n && c[4] >= w && c[4] <= e);   // cities are sorted by size
+    if (inside) return inside[0];
+    const cLat = (s + n) / 2, cLon = (w + e) / 2;
+    let best = null, d = 250;
+    for (const c of cs) { const k = km(cLat, cLon, c[3], c[4]); if (k < d) { d = k; best = c; } }
+    return best ? `Near ${best[0]}` : `${Math.abs(cLat).toFixed(1)}°${cLat < 0 ? 'S' : 'N'} ${Math.abs(cLon).toFixed(1)}°${cLon < 0 ? 'W' : 'E'}`;
+  }
+  function fitPoints() {
+    const el = $('#fdMap'), pts = f.pts?.points || [];
+    const W = el?.clientWidth || 700, H = el?.clientHeight || 340;
+    if (!pts.length) { f.map = { ...f.map, lon: 0, lat: 25, z: W / 360 }; return; }
+    const lats = pts.map((p) => p[0]), lons = pts.map((p) => p[1]);
+    const s = Math.min(...lats), n = Math.max(...lats), w = Math.min(...lons), e = Math.max(...lons);
+    const z = Math.min(W / Math.max(0.6, (e - w) * 1.5), H / Math.max(0.6, (my(n) - my(s)) * 1.5));
+    f.map = { ...f.map, lon: (w + e) / 2, lat: unmy((my(s) + my(n)) / 2), z: Math.max(W / 360, Math.min(4000, z)) };
+  }
+  function paintMap(live = null) {
+    const el = $('#fdMap');
+    if (!el || !f.geo) return;
+    const W = el.clientWidth, H = el.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (el.width !== Math.round(W * dpr)) { el.width = Math.round(W * dpr); el.height = Math.round(H * dpr); }
+    const g = el.getContext('2d'), m = f.map, css = getComputedStyle(document.documentElement);
+    const col = (n, d) => css.getPropertyValue(n).trim() || d;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const X = (lon) => (lon - m.lon) * m.z + W / 2, Y = (lat) => (my(m.lat) - my(lat)) * m.z + H / 2;
+    g.fillStyle = col('--bg', '#0f1012'); g.fillRect(0, 0, W, H);
+    const k = f.geo.scale;
+    const ring = (r) => { g.moveTo(X(r[0] / k), Y(r[1] / k)); for (let i = 2; i < r.length; i += 2) g.lineTo(X(r[i] / k), Y(r[i + 1] / k)); g.closePath(); };
+    g.beginPath(); f.geo.lands.forEach((c) => c.r.forEach(ring));
+    g.fillStyle = col('--raise', '#1d1f23'); g.fill(); g.strokeStyle = col('--line', '#34373d'); g.lineWidth = 1; g.stroke();
+    if (m.z > 7) { g.beginPath(); f.geo.states.forEach((c) => c.r.forEach(ring)); g.globalAlpha = 0.6; g.stroke(); g.globalAlpha = 1; }
+    g.beginPath(); f.geo.lakes.forEach(ring); g.fillStyle = col('--bg', '#0f1012'); g.fill();
+    // your footage: a dot per place, larger where there is more; a ring where the position is an estimate
+    const acc = col('--accent', '#f0b24a');
+    for (const [lat, lon, n, est] of f.pts?.points || []) {
+      const x = X(lon), y = Y(lat);
+      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
+      const r = Math.min(13, 3 + Math.log2(n + 1) * 1.3);
+      g.beginPath(); g.arc(x, y, r, 0, 7);
+      if (est >= n) { g.strokeStyle = acc; g.lineWidth = 1.6; g.stroke(); } else { g.fillStyle = acc; g.globalAlpha = 0.8; g.fill(); g.globalAlpha = 1; }
+    }
+    // place names, more of them as you come closer
+    const floor = m.z < 5 ? 6e6 : m.z < 12 ? 2e6 : m.z < 30 ? 6e5 : m.z < 80 ? 1.5e5 : 0;
+    g.font = '11px ' + (css.getPropertyValue('--sans').trim() || 'system-ui, sans-serif'); g.textBaseline = 'middle';
+    let shown = 0; const taken = [];
+    for (const c of f.geo.cities) {
+      if (c[5] < floor || shown > 70) break;
+      const x = X(c[4]), y = Y(c[3]);
+      if (x < 0 || y < 0 || x > W || y > H || taken.some((t) => Math.abs(t[0] - x) < 70 && Math.abs(t[1] - y) < 13)) continue;
+      taken.push([x, y]); shown++;
+      g.fillStyle = col('--mute', '#9aa0a8'); g.fillRect(x - 1.5, y - 1.5, 3, 3); g.fillText(c[0], x + 5, y);
+    }
+    const b = live || f.box;
+    if (b) {
+      const x0 = X(b[1]), x1 = X(b[3]), y0 = Y(b[2]), y1 = Y(b[0]);
+      g.fillStyle = acc; g.globalAlpha = 0.14; g.fillRect(x0, y0, x1 - x0, y1 - y0); g.globalAlpha = 1;
+      g.strokeStyle = acc; g.lineWidth = 2; g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    }
+  }
+  async function loadPoints() {
+    const p = new URLSearchParams();
+    if (f.months?.size) p.set('months', [...f.months].join(','));
+    try { f.pts = await api('/find/map?' + p); } catch { f.pts = { points: [], placed: 0, estimated: 0, unplaced: 0 }; }
+  }
+  function wireMap() {
+    const el = $('#fdMap');
+    if (!el) return;
+    const start = async () => {
+      if (!f.geo) { try { f.geo = await (await fetch('/map.json')).json(); } catch { $('#fdMapSay').textContent = 'The map could not be loaded.'; return; } }
+      if (!f.pts) await loadPoints();
+      if (!f.map.z) fitPoints();
+      say(); paintMap();
+    };
+    const say = () => {
+      const t = f.pts, el2 = $('#fdMapSay');
+      if (!el2 || !t) return;
+      el2.textContent = !t.placed ? 'None of your footage has a position yet. Drone, phone and GPS-enabled camera files carry one; others borrow it from a file shot within the hour.'
+        : `${plural(t.placed, 'file')} on the map${f.months?.size ? ` from ${monthsLabel(f.months)}` : ''}${t.estimated ? ` (${t.estimated} placed from a nearby shot or their shoot, drawn as rings)` : ''}${t.unplaced ? ` · ${t.unplaced} have no position` : ''}.`;
+    };
+    const W = () => el.clientWidth, H = () => el.clientHeight;
+    const at = (e) => { const r = el.getBoundingClientRect(), m = f.map; return { x: e.clientX - r.left, y: e.clientY - r.top, lon: (e.clientX - r.left - W() / 2) / m.z + m.lon, lat: unmy(my(m.lat) - (e.clientY - r.top - H() / 2) / m.z) }; };
+    const zoom = (k, px = W() / 2, py = H() / 2) => {
+      const m = f.map, lon = (px - W() / 2) / m.z + m.lon, mm = my(m.lat) - (py - H() / 2) / m.z;
+      const z = Math.max(W() / 360, Math.min(6000, m.z * k));
+      f.map = { ...m, z, lon: lon - (px - W() / 2) / z, lat: unmy(mm + (py - H() / 2) / z) }; paintMap();
+    };
+    const setBox = (b) => {
+      f.box = b && [Math.max(-85, b[0]), Math.max(-180, b[1]), Math.min(85, b[2]), Math.min(180, b[3])].map((x) => +x.toFixed(4));
+      f.place = f.box ? placeName(f.box) : ''; f.title = null; f.q = $('#fdQ').value; run();
+    };
+    let drag = null;
+    el.onpointerdown = (e) => { if (e.button) return; const p = at(e); drag = { p, pan: f.map.mode === 'move' || e.shiftKey, m: { ...f.map }, moved: false }; el.setPointerCapture(e.pointerId); e.preventDefault(); };
+    el.onpointermove = (e) => {
+      if (!drag) return;
+      const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      if (Math.abs(x - drag.p.x) + Math.abs(y - drag.p.y) > 5) drag.moved = true;
+      if (drag.pan) { f.map = { ...drag.m, lon: drag.m.lon - (x - drag.p.x) / drag.m.z, lat: unmy(my(drag.m.lat) + (y - drag.p.y) / drag.m.z) }; paintMap(); return; }
+      const q = at(e);
+      drag.box = [Math.min(drag.p.lat, q.lat), Math.min(drag.p.lon, q.lon), Math.max(drag.p.lat, q.lat), Math.max(drag.p.lon, q.lon)];
+      if (drag.moved) paintMap(drag.box);
+    };
+    el.onpointerup = () => { const d = drag; drag = null; if (d && !d.pan && d.moved && d.box) setBox(d.box); };
+    el.onpointercancel = () => { drag = null; paintMap(); };
+    el.onwheel = (e) => { e.preventDefault(); const r = el.getBoundingClientRect(); zoom(e.deltaY < 0 ? 1.3 : 1 / 1.3, e.clientX - r.left, e.clientY - r.top); };
+    el.ondblclick = (e) => { const r = el.getBoundingClientRect(); zoom(2, e.clientX - r.left, e.clientY - r.top); };
+    el.onkeydown = (e) => {
+      const step = 60 / f.map.z, m = f.map;
+      const go = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+      if (go) { e.preventDefault(); f.map = { ...m, lon: m.lon + go[0], lat: unmy(my(m.lat) + go[1]) }; paintMap(); }
+      else if (e.key === '+' || e.key === '=') zoom(1.5); else if (e.key === '-') zoom(1 / 1.5);
+      else if (e.key === 'Enter') { const hw = W() / 4 / m.z, hh = H() / 4 / m.z; setBox([unmy(my(m.lat) - hh), m.lon - hw, unmy(my(m.lat) + hh), m.lon + hw]); }   // a box over the middle of the view
+    };
+    $('#fdZin').onclick = () => zoom(1.6); $('#fdZout').onclick = () => zoom(1 / 1.6);
+    $('#fdFit').onclick = () => { fitPoints(); paintMap(); };
+    $$('[data-mapmode]').forEach((b) => (b.onclick = () => { f.map.mode = b.dataset.mapmode; $$('[data-mapmode]').forEach((x) => x.classList.toggle('on', x === b)); el.style.cursor = f.map.mode === 'move' ? 'grab' : 'crosshair'; }));
+    if ($('#fdBoxClear')) $('#fdBoxClear').onclick = () => setBox(null);
+    $$('[data-moy]').forEach((b) => (b.onclick = async () => {
+      const mth = +b.dataset.moy; f.months.has(mth) ? f.months.delete(mth) : f.months.add(mth);
+      f.title = null; f.q = $('#fdQ').value; await loadPoints();
+      if (f.box || f.res) run(); else draw();
+    }));
+    $('#fdPlace').onsubmit = (ev) => {
+      ev.preventDefault();
+      const q = $('#fdPlaceQ').value.trim().toLowerCase();
+      if (!q || !f.geo) return;
+      const words = q.split(/[,\s]+/).filter(Boolean);
+      const hit = f.geo.cities.find((c) => c[0].toLowerCase() === q) || f.geo.cities.find((c) => words.every((w) => `${c[0]} ${c[1]} ${c[2]}`.toLowerCase().includes(w)));
+      if (!hit) { toast('That place is not on the built-in map. Move the map there and draw a box instead.'); return; }
+      const dLat = 0.3, dLon = 0.3 / Math.cos(hit[3] * RAD);   // about 33 km each way
+      f.map = { ...f.map, lat: hit[3], lon: hit[4], z: Math.min(W(), H()) / (dLon * 5) };
+      setBox([hit[3] - dLat, hit[4] - dLon, hit[3] + dLat, hit[4] + dLon]);
+    };
+    el.style.cursor = f.map.mode === 'move' ? 'grab' : 'crosshair';
+    start();
+  }
+  const mapHtml = () => `<div class="stack" style="gap:6px"><span class="eyebrow">By place and time of year</span>
+      <div class="fd-map"><div class="fd-mapbox"><canvas id="fdMap" tabindex="0" aria-label="Map of where your footage was shot. Drag to draw a box over a place. Arrow keys move the map, plus and minus zoom, Enter puts a box over the middle."></canvas>
+          <div class="fd-maptools"><button class="chip ${f.map.mode !== 'move' ? 'on' : ''}" data-mapmode="box" title="Drag across the map to choose everything shot inside">Draw a box</button><button class="chip ${f.map.mode === 'move' ? 'on' : ''}" data-mapmode="move" title="Drag to move the map (or hold Shift and drag)">Move the map</button><button class="chip" id="fdZin" aria-label="Zoom in">+</button><button class="chip" id="fdZout" aria-label="Zoom out">−</button><button class="chip" id="fdFit" title="Show everywhere you have footage">My footage</button></div></div>
+        <div class="stack" style="gap:10px">
+          <form id="fdPlace" style="display:flex;gap:6px"><input class="input sm" id="fdPlaceQ" placeholder="A city, e.g. Atlanta" aria-label="Go to a city and choose the area around it"><button class="btn sm" style="flex:none">Go</button></form>
+          <div><span class="dim" style="font-size:12px">Time of year, any year</span><div class="fd-moy">${MONTH.map((n, i) => `<button class="chip ${f.months.has(i + 1) ? 'on' : ''}" data-moy="${i + 1}">${n}</button>`).join('')}</div></div>
+          ${f.box ? `<div class="fd-where"><b>${esc(f.place || 'Chosen area')}</b><span class="dim mono" style="font-size:11.5px">${f.box[0].toFixed(2)}, ${f.box[1].toFixed(2)} to ${f.box[2].toFixed(2)}, ${f.box[3].toFixed(2)}</span><button class="btn ghost sm" id="fdBoxClear">Clear the box</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place to bring up everything shot there, from every camera, drone and phone. Add months to keep it to one time of year, then make one video of it below.</span>'}
+          <span class="dim" id="fdMapSay" style="font-size:12px"></span>
+        </div></div></div>`;
+
   function draw() {
     const v = $('#v-find'), o = f.over || { months: [], devices: [] };
     const years = new Map();
@@ -132,6 +289,7 @@ export function install(ctx) {
           <button class="btn primary" style="flex:none">Find</button>${f.res ? '<button type="button" class="btn ghost" id="fdClear" style="flex:none">Clear</button>' : ''}</form>
         <span class="dim" style="font-size:12.5px">Type a time, a subject, a camera, or any mix of them. Times can be a month, a year, a season, a day, or a stretch such as “June 2023 to August 2023” or “last 3 months”.</span>
         ${years.size ? `<div class="stack" style="gap:6px"><span class="eyebrow">By month</span>${[...years].map(([y, ms]) => `<div class="fd-year"><button class="chip ${f.start === y + '-01-01' && f.end === (+y + 1) + '-01-01' ? 'on' : ''}" data-year="${y}"><b>${y}</b></button>${MONTH.map((n, i) => { const m = ms.get(i + 1); return m ? `<button class="chip ${active(m.month) ? 'on' : ''}" data-month="${m.month}" title="${plural(m.videos, 'video')}, ${plural(m.photos, 'photo')}">${n} <b>${m.videos + m.photos}</b></button>` : `<span class="chip off">${n}</span>`; }).join('')}</div>`).join('')}</div>` : ''}
+        ${mapHtml()}
         ${o.devices.length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By kind of device</span><div class="vibe-filter">${Object.entries(o.device_kinds || {}).map(([k, l]) => { const ds = o.devices.filter((d) => d.sort === k); const n = ds.reduce((a, d) => a + d.videos + d.photos, 0); return n ? `<button class="chip ${f.sort === k ? 'on' : ''}" data-sort="${k}" title="${esc(ds.map((d) => d.name).join(', '))}">${esc(l)} <b>${n}</b></button>` : ''; }).join('')}</div></div>
         <div class="stack" style="gap:6px"><span class="eyebrow">By device</span><div class="vibe-filter">${o.devices.map((d) => `<button class="chip ${f.device === d.name ? 'on' : ''}" data-device="${esc(d.name)}" title="${plural(d.videos, 'video')}, ${plural(d.photos, 'photo')} · ${fmtDate(d.first)} to ${fmtDate(d.last)}">${esc(d.name)} <b>${d.videos + d.photos}</b></button>`).join('')}</div>
           <span class="dim" style="font-size:12px">Read from each file's own details: the camera model a photo records, a phone's name in its videos, a drone's flight log, a Sony camera's sidecar file. Files that say nothing show as Unknown camera.</span></div>` : ''}
@@ -141,16 +299,18 @@ export function install(ctx) {
     $('#fdForm').onsubmit = (ev) => { ev.preventDefault(); f.q = $('#fdQ').value; f.kind = $('#fdKind').value; f.around = $('#fdAround').value; f.title = null; run(); };
     $('#fdAround').onchange = () => { f.around = $('#fdAround').value; f.q = $('#fdQ').value; if (f.res?.subject || f.q.trim()) run(); };
     $('#fdKind').onchange = () => { f.kind = $('#fdKind').value; f.q = $('#fdQ').value; run(); };
-    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', around: '', kind: '', res: null, title: null }); draw(); };
+    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', around: '', kind: '', res: null, title: null, box: null, place: '' }); f.months.clear(); f.pts = null; draw(); };
     const span = (a, b) => { f.q = $('#fdQ').value; f.title = null; if (f.start === a && f.end === b) { f.start = f.end = ''; } else { f.start = a; f.end = b; } run(); };
     $$('[data-month]', v).forEach((b) => (b.onclick = () => span(b.dataset.month + '-01', nextMonth(b.dataset.month))));
     $$('[data-year]', v).forEach((b) => (b.onclick = () => span(b.dataset.year + '-01-01', (+b.dataset.year + 1) + '-01-01')));
     $$('[data-sort]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.sort = f.sort === b.dataset.sort ? '' : b.dataset.sort; run(); }));
     $$('[data-device]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.device = f.device === b.dataset.device ? '' : b.dataset.device; run(); }));
+    wireMap();
     drawResults();
   }
 
   render.find = async () => {
+    f.pts = null;   // the map looks again: footage may have come in
     if (!f.over) $('#v-find').innerHTML = '<div class="head"><div class="t"><h1>Find &amp; build</h1></div></div><p class="dim">Loading…</p>';
     try { f.over = await api('/find/overview'); } catch (e) { toast(e.message); }
     draw();

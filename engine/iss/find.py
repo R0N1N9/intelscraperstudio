@@ -221,10 +221,105 @@ def _looks_like(pool: list[dict], subject: str) -> tuple[dict[int, float], int]:
 FLOOR, NEAR = 0.243, 0.05  # measured on real photos with CLIP ViT-B/32: unrelated pictures top out near 0.24
 
 
+BORROW_MINUTES = 60
+MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+               "November", "December")
+
+
+def positions(clips: list[dict]) -> dict[int, tuple[float, float, bool]]:
+    """Where each file was shot: (lat, lon, estimated). A file with its own GPS is placed by it. One without borrows
+    the position of the GPS-tagged file shot closest in time, within the hour; failing that, its shoot's position."""
+    import bisect
+    has = lambda c: c.get("lat") is not None and c.get("lon") is not None and (c["lat"], c["lon"]) != (0, 0)  # noqa: E731
+    own = sorted((ingest.to_dt(c["recorded_at"]).timestamp(), c["lat"], c["lon"]) for c in clips if has(c) and c.get("recorded_at"))
+    times = [x[0] for x in own]
+    with db.session() as con:
+        shoots = {r["id"]: (r["lat"], r["lon"]) for r in con.execute("SELECT id, lat, lon FROM shoots WHERE lat IS NOT NULL AND lon IS NOT NULL")}
+    out: dict[int, tuple[float, float, bool]] = {}
+    for c in clips:
+        if has(c):
+            out[c["id"]] = (float(c["lat"]), float(c["lon"]), False)
+            continue
+        if own and c.get("recorded_at"):
+            t = ingest.to_dt(c["recorded_at"]).timestamp()
+            i = bisect.bisect_left(times, t)
+            near = min((own[j] for j in (i - 1, i) if 0 <= j < len(own)), key=lambda x: abs(x[0] - t))
+            if abs(near[0] - t) <= BORROW_MINUTES * 60:
+                out[c["id"]] = (float(near[1]), float(near[2]), True)
+                continue
+        if c.get("shoot_id") in shoots:
+            lat, lon = shoots[c["shoot_id"]]
+            out[c["id"]] = (float(lat), float(lon), True)
+    return out
+
+
+def read_months(months) -> list[int]:
+    """Months of the year, from "6,7,8" or a list. Raises ValueError for anything else."""
+    if not months:
+        return []
+    got = sorted({int(m) for m in (months.split(",") if isinstance(months, str) else months)})
+    if any(not 1 <= m <= 12 for m in got):
+        raise ValueError("months are numbers from 1 to 12")
+    return got
+
+
+def read_box(box) -> tuple[float, float, float, float] | None:
+    """An area as south, west, north, east in degrees, from "s,w,n,e" or a list."""
+    if not box:
+        return None
+    try:
+        s, w, n, e = (float(x) for x in (box.split(",") if isinstance(box, str) else box))
+    except (TypeError, ValueError):
+        raise ValueError("box is four numbers: south, west, north, east")
+    if not (-90 <= s < n <= 90 and -180 <= w <= 180 and -180 <= e <= 180 and w != e):
+        raise ValueError("box is south, west, north, east in degrees, south below north")
+    return s, w, n, e
+
+
+def _inside(lat: float, lon: float, box: tuple) -> bool:
+    s, w, n, e = box
+    return s <= lat <= n and (w <= lon <= e if w < e else lon >= w or lon <= e)
+
+
+def _months_label(ms: list[int]) -> str:
+    if len(ms) > 2 and ms == list(range(ms[0], ms[-1] + 1)):
+        return f"{MONTH_NAMES[ms[0] - 1]} to {MONTH_NAMES[ms[-1] - 1]}"
+    return ", ".join(MONTH_NAMES[m - 1] for m in ms)
+
+
+def map_points(months=None, cell: float = 0.01) -> dict:
+    """Where the library was shot, for the map: one dot per small square, with how many files and how many of them
+    were placed by estimate."""
+    ms = read_months(months)
+    clips = _all()
+    pos = positions(clips)
+    grid: dict[tuple[int, int], list] = {}
+    placed = est = unplaced = 0
+    for c in clips:
+        if ms and _local_day(c["recorded_at"]).month not in ms:
+            continue
+        p = pos.get(c["id"])
+        if not p:
+            unplaced += 1
+            continue
+        placed += 1
+        est += p[2]
+        g = grid.setdefault((round(p[0] / cell), round(p[1] / cell)), [0.0, 0.0, 0, 0])
+        g[0] += p[0]
+        g[1] += p[1]
+        g[2] += 1
+        g[3] += p[2]
+    return {"points": [[round(g[0] / g[2], 5), round(g[1] / g[2], 5), g[2], g[3]] for g in grid.values()],
+            "placed": placed, "estimated": est, "unplaced": unplaced}
+
+
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
            kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None,
-           around: str | None = None) -> dict:
-    """Everything that fits a typed request and the filters. `end` is the day after the last day."""
+           around: str | None = None, box=None, months=None, place: str | None = None) -> dict:
+    """Everything that fits a typed request and the filters. `end` is the day after the last day.
+    `box` (south, west, north, east) keeps what was shot inside that area; `months` keeps those months of any year."""
+    box, months = read_box(box), read_months(months)
+    place = " ".join((place or "").split())[:80]
     text = (text or "").strip()
     notes: list[str] = []
     when = parse_when(text, today) if text else None
@@ -256,6 +351,18 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         pool = [c for c in pool if media.device_kind(c["camera"]) == sort]
     if kind:
         pool = [c for c in pool if c["kind"] == kind]
+    if months:
+        pool = [c for c in pool if _local_day(c["recorded_at"]).month in months]
+    pos = positions(clips) if box else {}
+    if box:
+        there = [c for c in pool if c["id"] in pos and _inside(pos[c["id"]][0], pos[c["id"]][1], box)]
+        nowhere = sum(1 for c in pool if c["id"] not in pos)
+        guessed = sum(1 for c in there if pos[c["id"]][2])
+        if guessed:
+            notes.append(f"{guessed} of these carry no position of their own: they are placed by a GPS-tagged file shot within the hour, or by their shoot")
+        if nowhere:
+            notes.append(f"{nowhere} {'file' if nowhere == 1 else 'files'} from this time and these devices {'has' if nowhere == 1 else 'have'} no position at all, so the map cannot say whether {'it belongs' if nowhere == 1 else 'they belong'} here")
+        pool = there
 
     why: dict[int, tuple[float, str]] = {}
     unindexed = 0
@@ -318,15 +425,17 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "camera": c["camera"] or "Unknown camera", "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
+              "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
-            "around": bool(around_used),
+            "around": bool(around_used), "box": list(box) if box else None, "months": months,
             "devices": cams, "total": len(items), "videos": sum(1 for i in items if i["kind"] == "video"),
             "photos": sum(1 for i in items if i["kind"] == "photo"), "usable": sum(1 for i in items if i["usable"]),
             "shoots": len({i["shoot_id"] for i in items}), "by_device": dict(by_cam.most_common()),
             "items": items[:max(1, limit)], "notes": notes, "content_search": vision.ready(), "unindexed": unindexed,
-            "title": " · ".join(x for x in ((when or {}).get("label"), subject.capitalize() if subject else None,
+            "title": " · ".join(x for x in ((place or "Chosen area") if box else None, (when or {}).get("label"),
+                                            _months_label(months) if months else None, subject.capitalize() if subject else None,
                                             cams[0] if len(cams) == 1 else None) if x) or "Selection"}
 
 

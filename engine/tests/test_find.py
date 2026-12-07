@@ -464,3 +464,59 @@ def test_weak_photos_go_to_a_folder_first_and_are_deleted_only_when_confirmed(li
     moved.rename(tmp_path / "elsewhere.JPG")
     r = cleanup.purge([weak["id"]], cleanup.CONFIRM)
     assert r["deleted"] == 0 and "drive" in r["failed"][0]["error"] and len(cleanup.overview()["held"]) == 1
+
+
+def test_find_by_place_on_the_map_and_time_of_year(home):
+    import json
+
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from iss import db, find, server
+
+    ATL, BIG_SUR = (33.75, -84.39), (36.37, -121.90)
+    rows = [  # name, when, camera, lat, lon
+        ("drone_atl.mp4", "2025-06-10T15:00:00+00:00", "DJI Mavic 3", *ATL),
+        ("a7c_atl.mp4", "2025-06-10T15:20:00+00:00", "Sony ILCE-7CM2", None, None),      # no GPS: borrows the drone's
+        ("phone_atl.jpg", "2024-06-02T12:00:00+00:00", "Apple iPhone 16 Pro", 33.77, -84.36),
+        ("atl_winter.mp4", "2025-12-20T12:00:00+00:00", "Apple iPhone 16 Pro", 33.76, -84.40),
+        ("coast.mp4", "2025-06-12T12:00:00+00:00", "DJI Mavic 3", *BIG_SUR),
+        ("lost.mp4", "2025-06-20T12:00:00+00:00", "Sony ILCE-7CM2", None, None),         # nothing near it in time
+    ]
+    with db.session() as con:
+        sid = con.execute("INSERT INTO shoots(name, started_at) VALUES ('Mixed', ?)", (rows[0][1],)).lastrowid
+        for i, (name, at, cam, lat, lon) in enumerate(rows):
+            con.execute("INSERT INTO clips(shoot_id, hash, src_name, src_size, path, kind, camera, recorded_at, lat, lon, status) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?, 'analyzed')",
+                        (sid, f"h{i}", name, 10 + i, f"/nowhere/{name}", "photo" if name.endswith("jpg") else "video", cam, at, lat, lon))
+        ids = {r["src_name"]: r["id"] for r in con.execute("SELECT id, src_name FROM clips")}
+    pos = find.positions(find._all())
+    assert pos[ids["drone_atl.mp4"]] == (*ATL, False) and pos[ids["a7c_atl.mp4"]] == (*ATL, True)
+    assert ids["lost.mp4"] not in pos
+
+    box = "33.4,-84.8,34.1,-84.0"                                                      # a square over Atlanta
+    got = find.search(box=box, place="Atlanta")
+    assert {i["name"] for i in got["items"]} == {"drone_atl.mp4", "a7c_atl.mp4", "phone_atl.jpg", "atl_winter.mp4"}
+    assert got["title"] == "Atlanta" and got["box"] == [33.4, -84.8, 34.1, -84.0]
+    assert next(i for i in got["items"] if i["name"] == "a7c_atl.mp4")["placed"] == "estimate"
+    assert any("no position of their own" in n for n in got["notes"]) and any("no position at all" in n for n in got["notes"])
+    june = find.search(box=box, months="6", place="Atlanta")                            # every June, every camera
+    assert {i["name"] for i in june["items"]} == {"drone_atl.mp4", "a7c_atl.mp4", "phone_atl.jpg"}
+    assert june["title"] == "Atlanta · June" and len(june["by_device"]) == 3
+    assert find.search(box=box, months=[6, 7, 8], start="2025-01-01", end="2026-01-01")["total"] == 2
+    assert find.search(months="12")["total"] == 1 and find.search(box="36,-123,37,-121")["total"] == 1
+    for bad in ("1,2,3", "40,-84,30,-80", "a,b,c,d"):
+        with pytest.raises(ValueError):
+            find.search(box=bad)
+    with pytest.raises(ValueError):
+        find.search(months="13")
+
+    c = TestClient(server.app)
+    m = c.get("/api/find/map").json()
+    assert m["placed"] == 5 and m["estimated"] == 1 and m["unplaced"] == 1 and sum(p[2] for p in m["points"]) == 5
+    assert c.get("/api/find/map", params={"months": "12"}).json()["placed"] == 1
+    assert c.get("/api/find/map", params={"months": "0"}).status_code == 400
+    assert c.get("/api/find", params={"box": box, "months": "6", "place": "Atlanta"}).json()["total"] == 3
+    assert c.get("/api/find", params={"box": "1,2"}).status_code == 400
+    world = json.loads((server.WEB / "map.json").read_text(encoding="utf-8"))            # the map ships with the app
+    assert len(world["lands"]) > 150 and any(x[0] == "Atlanta" for x in world["cities"])

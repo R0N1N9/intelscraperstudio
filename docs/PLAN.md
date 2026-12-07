@@ -214,3 +214,7 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Variety and extra cuts** judge pictures, not meaning. Look-alike is measured on one frame per clip (the one
   content search looked at), so two different moments of one long take can still resemble each other; extra cuts
   are chosen for steadiness, focus and light along the clip, not for what happens in them.
+- **The map** is a coarse outline (countries, US states, large lakes, about 1,250 cities). It shows where things
+  are, not streets: close in, a city is a label and your dots. Files with no position and nothing shot near them
+  in time cannot be placed; the app does not guess a place from what a picture looks like. A box cannot cross
+  the 180° meridian when drawn by hand.
