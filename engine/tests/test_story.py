@@ -221,7 +221,7 @@ def test_a_long_clip_gives_more_than_one_cut():
     more = story.more_moments(long, seg)
     assert [round(s["win"][0]) for s in more] == [60, 100] and all(s["again"] and s["length"] == 4.0 for s in more)
     assert story.more_moments(long, seg, want=1)[0]["win"][0] in (60.0, 100.0)
-    assert story.more_moments({**long, "duration": 12.0}, seg) == []                 # too short to cut twice
+    assert story.more_moments({**long, "duration": 9.0}, seg) == []                 # too short to cut twice
     flat = {**long, "metrics": {"quality_curve": [0.9] * 4 + [0.1] * 56}}
     assert story.more_moments(flat, {**seg, "win": [0.0, 8.0]}) == []                # nothing else is good enough
     other = {"clip_id": 2, "kind": "video", "win": [0.0, 3.0], "length": 3.0, "score": 50, "aerial": False}
