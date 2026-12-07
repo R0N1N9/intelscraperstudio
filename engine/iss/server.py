@@ -110,6 +110,7 @@ class Settings(BaseModel):
     site_title: str | None = None
     site_intro: str | None = None
     auto_drive_stories: bool | None = None
+    skip_types: list[str] | None = None  # file types to leave out of imports and indexing
     story_seconds: float | None = None
     story_music: bool | None = None
     scene_gap_minutes: float | None = None
@@ -117,8 +118,20 @@ class Settings(BaseModel):
     music_sync: str | None = None
 
 
+@app.get("/api/filetypes")
+def file_types():
+    """Every file type the app reads, and the ones you chose to leave out."""
+    return {"video": sorted(media.VIDEO_EXT), "photo": sorted(media.PHOTO_EXT), "audio": sorted(music.AUDIO_EXT),
+            "skip": config.load().get("skip_types") or []}
+
+
 @app.put("/api/config")
 def put_config(s: Settings):
+    if s.skip_types is not None:
+        s.skip_types = sorted({t.strip().lower() for t in s.skip_types})
+        known = media.VIDEO_EXT | media.PHOTO_EXT | music.AUDIO_EXT
+        if set(s.skip_types) - known:
+            raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if s.story_mode not in (None, "recommended", "mine"):
         raise HTTPException(400, "story_mode must be recommended or mine")
     if s.music_sync is not None and s.music_sync not in story.SYNCS:

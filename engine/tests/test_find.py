@@ -387,3 +387,24 @@ def test_jobs_can_be_paused_and_resumed(home):
     jobs.pause(d["id"], False)
     assert wait(d["id"], lambda j: j["status"] == "done")["result"] == {"ok": 2}
     assert jobs.pause(d["id"])["paused"] is False  # nothing to pause once it is finished
+
+
+def test_file_types_can_be_left_out(home, tmp_path):
+    """Unticked file types are skipped by imports and indexing; everything else is as before."""
+    from iss import config, ingest, music
+    src = tmp_path / "card"
+    src.mkdir()
+    for n in ("a.JPG", "b.tif", "c.DNG", "d.mp4", "e.mov", "notes.txt", "s.mp3", "t.wav"):
+        (src / n).write_bytes(b"x")
+    names = lambda: [f.name for f in ingest.scan_media(src)]  # noqa: E731
+    assert names() == ["a.JPG", "b.tif", "c.DNG", "d.mp4", "e.mov"]
+    with TestClient(server.app) as client:
+        ft = client.get("/api/filetypes").json()
+        assert ".mp4" in ft["video"] and ".dng" in ft["photo"] and ".mp3" in ft["audio"] and ft["skip"] == []
+        assert client.put("/api/config", json={"skip_types": [".exe"]}).status_code == 400
+        assert client.put("/api/config", json={"skip_types": [".TIF", ".dng", ".mov", ".wav"]}).status_code == 200
+        assert client.get("/api/filetypes").json()["skip"] == [".dng", ".mov", ".tif", ".wav"]
+        assert names() == ["a.JPG", "d.mp4"] and [f.name for f in music.scan_folder(src)] == ["s.mp3"]
+        assert ingest.describe_source(src)["files"] == 2
+        assert client.put("/api/config", json={"skip_types": []}).status_code == 200
+    assert len(names()) == 5 and len(music.scan_folder(src)) == 2 and config.load()["skip_types"] == []

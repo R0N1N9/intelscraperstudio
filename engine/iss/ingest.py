@@ -72,13 +72,14 @@ def is_camera_card(root: Path) -> bool:
 
 def scan_media(root: Path) -> list[Path]:
     found: list[Path] = []
+    left_out = {str(x).lower() for x in config.load().get("skip_types") or []}  # types you chose to leave out
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d.upper() not in SKIP_DIRS and not d.startswith(".")]
         for f in filenames:
             if f.startswith("."):
                 continue
             ext = Path(f).suffix.lower()
-            if ext in media.VIDEO_EXT or ext in media.PHOTO_EXT:
+            if (ext in media.VIDEO_EXT or ext in media.PHOTO_EXT) and ext not in left_out:
                 found.append(Path(dirpath) / f)
     return sorted(found)
 

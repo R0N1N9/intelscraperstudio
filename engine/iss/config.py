@@ -40,6 +40,8 @@ def _defaults() -> dict:
         "site_intro": "",
         # When an external drive is plugged in: index it in place and build stories, no clicks.
         "auto_drive_stories": False,
+        # File types to leave out when importing or indexing, e.g. [".tif", ".dng"]. Empty = take every known type.
+        "skip_types": [],
         # Target length of a story video, in seconds.
         "story_seconds": 90,
         # Lay a song from the music library under each story and cut on its beats.

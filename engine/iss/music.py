@@ -342,9 +342,10 @@ def grid_marks(track_id: int, every: str) -> list[float]:
 
 def scan_folder(folder: str | Path) -> list[Path]:
     out = []
+    left_out = {str(x).lower() for x in config.load().get("skip_types") or []}  # types you chose to leave out
     for dirpath, dirnames, filenames in os.walk(folder):
         dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        out += [Path(dirpath) / f for f in filenames if Path(f).suffix.lower() in AUDIO_EXT and not f.startswith(".")]
+        out += [Path(dirpath) / f for f in filenames if Path(f).suffix.lower() in AUDIO_EXT and Path(f).suffix.lower() not in left_out and not f.startswith(".")]
     return sorted(out)
 
 

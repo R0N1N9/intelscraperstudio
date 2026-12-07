@@ -386,3 +386,11 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
 .ribbon .mks{z-index:2}
 .usedin{white-space:nowrap}
 .jx+.jx{margin-left:4px}
+.types{border:1px solid var(--line);border-radius:6px;padding:0 12px}
+.types summary{display:flex;justify-content:space-between;align-items:center;gap:10px;cursor:pointer;padding:8px 0;font-size:13px;list-style:none}
+.types summary::-webkit-details-marker{display:none}
+.types summary>span:first-child::before{content:"▸";display:inline-block;width:14px;color:var(--mute)}
+.types[open] summary>span:first-child::before{content:"▾"}
+.types-list{display:flex;flex-wrap:wrap;gap:10px 24px;padding:4px 0 12px}
+.types-list fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:6px 14px;flex-basis:100%}
+.types-list legend{font-size:11.5px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em;padding:0;margin-bottom:4px}

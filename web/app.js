@@ -215,6 +215,7 @@ render.studio = () => {
         <div class="head"><h2>Import</h2><span class="chip good"><span class="dot" style="margin-right:0"></span>Watching for cards and drives</span></div>
         ${sources}
         <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-pick-footage>${ICON.folder}Import a folder of clips…</button><button class="btn" data-pick-index>${ICON.drive}Index a drive in place…</button></div>
+        <details class="types" id="typesBox" ${state.typesOpen ? 'open' : ''}><summary><span>File types to bring in</span><span class="chip" id="typesSum">…</span></summary><div id="typesList" class="types-list"></div></details>
         <span class="dim" style="font-size:12.5px">Or drag a folder or drive from File Explorer onto this window.</span>
         <span class="dim" style="font-size:12.5px">${auto ? 'Drives you plug in are indexed and turned into stories automatically.' : 'Want this to happen the moment a drive is plugged in? Turn it on in <a href="#settings">Settings</a>.'}</span>
         <div class="sep"></div>
@@ -237,6 +238,7 @@ render.studio = () => {
   $('[data-pick-footage]', v).onclick = async () => { const p = await pickFolder('Import a folder of clips', 'Choose a card, or any folder. Subfolders are included.'); if (p) startImport(p); };
   $('[data-pick-music]', v).onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
   $$('[data-shoot]', v).forEach((b) => (b.onclick = () => (location.hash = 'review/' + b.dataset.shoot)));
+  drawTypes();
   drawJobs();
 };
 
@@ -812,6 +814,28 @@ render.stories = () => {
     $$('[data-post]', el).forEach((a) => (a.onclick = async () => { const ok = await copy().catch(() => false); api(`/stories/${id}/reveal`, { method: 'POST' }).catch(() => {}); toast(ok ? 'Caption copied and the video folder is open. Drop the file into the upload page.' : 'The video folder is open. Drop the file into the upload page.'); }));
   });
 };
+
+// ---- which file types imports and indexing take
+const TYPE_ABOUT = { '.arw': 'Sony raw', '.dng': 'raw (DJI, phones, Adobe)', '.heic': 'iPhone photo', '.hif': 'Sony HEIF', '.jpg': '', '.jpeg': '', '.tif': '', '.tiff': '', '.mp4': '', '.mov': '', '.mxf': 'pro camera video', '.m4v': '' };
+async function drawTypes() {
+  const box = $('#typesBox');
+  if (!box) return;
+  box.ontoggle = () => { state.typesOpen = box.open; };
+  const ft = (state.fileTypes = state.fileTypes || await api('/filetypes').catch(() => null));
+  if (!ft || !$('#typesList')) return;
+  const skip = new Set(ft.skip);
+  const say = () => { $('#typesSum').textContent = skip.size ? `${plural(skip.size, 'type')} left out` : 'All types'; $('#typesSum').classList.toggle('amber', skip.size > 0); };
+  const group = (name, list) => `<fieldset><legend>${name} <button class="lnk" data-all="${name}">all</button> <button class="lnk" data-none="${name}">none</button></legend>${list.map((x) => `<label class="fd-check" title="${esc(TYPE_ABOUT[x] || '')}"><input type="checkbox" data-type="${x}" data-g="${name}" ${skip.has(x) ? '' : 'checked'}> <span class="mono">${x}</span></label>`).join('')}</fieldset>`;
+  $('#typesList').innerHTML = group('Videos', ft.video) + group('Photos', ft.photo) + group('Music', ft.audio) +
+    `<span class="dim" style="font-size:12px;flex-basis:100%">Unticked types are skipped by Import, Index a drive and Import music from now on. Files already in your library stay. Anything else (documents, sidecar and system files) is always skipped.</span>`;
+  const save = async () => {
+    try { await api('/config', { method: 'PUT', body: { skip_types: [...skip] } }); ft.skip = [...skip]; say(); pollSources(); } catch (e) { toast(e.message); }
+  };
+  const set = (cb, on) => { cb.checked = on; if (on) skip.delete(cb.dataset.type); else skip.add(cb.dataset.type); };
+  $$('#typesList [data-type]').forEach((cb) => (cb.onchange = () => { set(cb, cb.checked); save(); }));
+  $$('#typesList [data-all], #typesList [data-none]').forEach((b) => (b.onclick = (e) => { e.preventDefault(); const g = b.dataset.all || b.dataset.none; $$(`#typesList [data-g="${g}"]`).forEach((cb) => set(cb, !!b.dataset.all)); save(); }));
+  say();
+}
 
 // ------------------------------------------------------------ music
 const audio = new Audio();
