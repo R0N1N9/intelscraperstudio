@@ -140,6 +140,7 @@ class Settings(BaseModel):
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
+    index_story_use: str | None = None  # video | both | asis
     photo_shutter: bool | None = None
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
@@ -177,6 +178,8 @@ def put_config(s: Settings):
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    if s.index_story_use not in (None, "video", "both", "asis"):
+        raise HTTPException(400, "index_story_use must be video, both or asis")
     if s.shake_rule not in (None, "best", "whole"):
         raise HTTPException(400, "shake_rule must be best or whole")
     if s.analyze_workers is not None and not 0 <= s.analyze_workers <= 16:

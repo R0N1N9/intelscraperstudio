@@ -967,6 +967,7 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
         order = [r[0] for r in con.execute("SELECT id FROM shoots ORDER BY started_at")]
         filmed = {r[0] for r in con.execute("SELECT DISTINCT shoot_id FROM clips WHERE kind='video'")}
     todo = [s for s in order if s in touched]
+    made_from = config.load().get("index_story_use", "video")   # film only, unless Settings says otherwise
     if not config.load().get("index_photo_stories", False):
         # Film first: shoots that hold only photos wait for "Make photo compilations".
         waiting = [s for s in todo if s not in filmed]
@@ -976,7 +977,15 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
         def sub(done: int, total: int, msg: str, i=i) -> None:
             progress(done, total, f"Story {i + 1} of {len(todo)} · {msg}")
         try:
-            plan = plan_story(sid)
+            if sid not in filmed:
+                plan = plan_story(sid)          # a photo compilation, when those are switched on
+            elif made_from == "both":
+                try:
+                    plan = plan_story(sid, use="both")
+                except ValueError:              # no photos in this shoot to set between the clips
+                    plan = plan_story(sid, use="video")
+            else:
+                plan = plan_story(sid, use="video" if made_from == "video" else None)
             if sum(len(sc["segments"]) for sc in plan["scenes"]) < 2:
                 res["story_notes"].append(f"{plan['title']}: only one usable clip, no story made")
                 continue

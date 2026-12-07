@@ -41,7 +41,7 @@ export function install(ctx) {
       const list = state.stories;
       v.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">Video editor</span><h1>Choose a story to edit</h1></div></div>
         <div class="ai-note">${ICON.spark}<span>Change the order of clips, where each one starts and how long it runs, the song, the format and the look. Rendering makes a new story; the original stays as it is.</span></div>
-        ${list.length ? `<div class="stack">${list.map((s) => `<div class="card-detect"><div class="ico">${ICON.film}</div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}</small></div><a class="btn" href="#editor/${s.id}">Edit</a></div>`).join('')}</div>`
+        ${list.length ? `<div class="stack">${list.map((s) => { const cover = (s.scenes || []).find((x) => x.cover)?.cover; return `<a class="card-detect ed-pick" href="#editor/${s.id}" aria-label="Edit ${esc(s.title)}"><div class="ed-thumb"><img src="/api/stories/${s.id}/thumbnail" alt="" loading="lazy" ${cover ? `data-alt="/api/clips/${cover}/thumb"` : ''} onerror="if(this.dataset.alt){this.src=this.dataset.alt;delete this.dataset.alt}else{this.remove()}"></div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}${s.made_of ? ` · ${{ video: 'video only', photos: 'photos only', both: 'video and photos' }[s.made_of]}` : ''}</small></div><span class="btn">Edit</span></a>`; }).join('')}</div>`
           : '<div class="empty"><b>No stories yet</b><span>Build a story first on the Stories screen, then fine-tune it here.</span></div>'}`;
       return;
     }
@@ -381,7 +381,7 @@ export function install(ctx) {
       <div class="ai-note">${ICON.spark}<span>Every finished story and exported photo lands here with its words. Check them, pick where it goes and approve it. Approved posts move to the Schedule. When you post, the caption is copied, the file’s folder opens and the platform’s upload page opens: you upload it yourself, then mark it posted.</span></div>
       ${shown.length ? `<div class="posts">${shown.map((p) => `
         <div class="panel post" data-p="${p.id}">
-          <div class="post-media">${p.exists ? `<img src="${thumbOf(p)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph dim',textContent:'No thumbnail'}))">` : '<div class="ph dim">The file was moved or deleted</div>'}
+          <div class="post-media">${p.exists ? `<img src="${thumbOf(p)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph dim',textContent:'No thumbnail'}))">${p.kind === 'story' ? `<button class="post-play" data-play="${p.id}" aria-label="Play this video">▶</button>` : ''}` : '<div class="ph dim">The file was moved or deleted</div>'}
             <span class="chip">${p.kind === 'story' ? 'Video' : 'Photo'}</span></div>
           <div class="stack" style="gap:8px;padding:12px 14px 14px">
             <div class="field"><label>Post to</label><select class="input" data-f="platform">${platformOpts(p.platform)}</select></div>
@@ -402,6 +402,13 @@ export function install(ctx) {
         </div>`).join('')}</div>`
         : `<div class="empty"><b>${tab === 'draft' ? 'Nothing to review' : 'Nothing here'}</b><span>${tab === 'draft' ? 'Finished stories with a post pack and exported photos show up here.' : ''}</span></div>`}`;
     $$('#postTabs button', v).forEach((b) => (b.onclick = () => { state.postTab = b.dataset.t; render.approve(); }));
+    $$('[data-play]', v).forEach((b) => (b.onclick = () => {
+      $$('.post-media video', v).forEach((x) => x.pause());   // one at a time
+      const box = b.parentElement, vid = document.createElement('video');
+      Object.assign(vid, { controls: true, autoplay: true, playsInline: true, src: `/api/posts/${b.dataset.play}/media` });
+      vid.onerror = () => toast('That video could not be played. Is its drive connected?');
+      box.querySelector('img, .ph')?.remove(); b.remove(); box.prepend(vid);
+    }));
     $$('[data-p]', v).forEach((el) => {
       const id = +el.dataset.p;
       const val = (f) => $(`[data-f="${f}"]`, el)?.value;

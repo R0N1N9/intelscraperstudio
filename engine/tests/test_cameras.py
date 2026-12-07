@@ -344,3 +344,22 @@ def test_stories_by_what_they_are_made_of(cards, home, tmp_path):
     with db.session() as con:
         con.execute("UPDATE clips SET user_verdict='reject' WHERE kind='photo'")
     assert c.post(f"/api/shoots/{sid}/story", json={"use": "both"}).status_code == 400   # nothing to weave in
+
+
+def test_indexing_makes_video_only_stories_unless_told_otherwise(cards, home, tmp_path):
+    from iss import config, story
+    config.save({"stories_root": str(tmp_path / "Stories")})
+    card = tmp_path / "mix"
+    shutil.copytree(cards["sony"], card / "A7C")
+    shutil.copytree(cards["dji"], card / "DJI")
+    for i in range(3):   # photos taken in the same hour as the clips
+        f = card / f"IMG_000{i}.JPG"
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=1600x1200,hue=h={i * 90}", "-frames:v", "1", "-q:v", "2", str(f)])
+    res = story.drive_pipeline(card)
+    assert res["stories"], res["story_notes"]
+    c = TestClient(server.app)
+    listed = c.get("/api/stories").json()
+    assert listed and all(s["made_of"] == "video" and not s["photos"] for s in listed)
+    assert c.put("/api/config", json={"index_story_use": "sideways"}).status_code == 400
+    assert c.put("/api/config", json={"index_story_use": "both"}).status_code == 200
+    assert config.load()["index_story_use"] == "both"
