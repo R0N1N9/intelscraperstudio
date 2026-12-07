@@ -659,9 +659,21 @@ def list_fonts():
 
 @app.put("/api/fonts")
 async def add_font(name: str, request: Request):
-    """Keep a copy of a .ttf or .otf font file. The body is the file."""
+    """Keep a copy of a .ttf or .otf font file, or of every font in a .zip. The body is the file."""
     try:
-        return fonts.add(name, await request.body())
+        return fonts.add_any(name, await request.body())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class FontWebIn(BaseModel):
+    text: str  # a Google Fonts name, its page link, or a direct https link to a .ttf, .otf or .zip
+
+
+@app.post("/api/fonts/web")
+def font_from_web(body: FontWebIn):
+    try:
+        return fonts.from_web(body.text)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

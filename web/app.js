@@ -734,20 +734,30 @@ async function fontList(fresh) {
   }
   return fontLib.list;
 }
-const fontOptions = (list, cur, usual) => `<option value="">${usual}</option>${list.map((f) => `<option value="${esc(f.family)}" ${cur === f.family ? 'selected' : ''} style="font-family:'${esc(f.family)}'">${esc(f.family)}</option>`).join('')}<option value="+">Import font files…</option>${cur && list.some((f) => f.family === cur) ? '<option value="-">Remove this font from the app</option>' : ''}`;
+const fontOptions = (list, cur, usual) => `<option value="">${usual}</option>${list.map((f) => `<option value="${esc(f.family)}" ${cur === f.family ? 'selected' : ''} style="font-family:'${esc(f.family)}'">${esc(f.family)}</option>`).join('')}<option value="+">Import font files or a .zip…</option><option value="@">Get a font from the web…</option>${cur && list.some((f) => f.family === cur) ? '<option value="-">Remove this font from the app</option>' : ''}`;
 // Handles the two action rows of a font <select>. Returns the chosen family ('' = usual), or null when the list changed and must be redrawn.
 async function fontPicked(sel, cur) {
   if (sel.value === '+') {
-    const files = await new Promise((done) => { const i = document.createElement('input'); i.type = 'file'; i.accept = '.ttf,.otf'; i.multiple = true; i.onchange = () => done([...i.files]); i.oncancel = () => done([]); i.click(); });
+    const files = await new Promise((done) => { const i = document.createElement('input'); i.type = 'file'; i.accept = '.ttf,.otf,.zip'; i.multiple = true; i.onchange = () => done([...i.files]); i.oncancel = () => done([]); i.click(); });
     let last = cur, bad = 0;
     for (const f of files) {
       const res = await fetch(`/api/fonts?name=${encodeURIComponent(f.name)}`, { method: 'PUT', body: f });
       const d = await res.json().catch(() => ({}));
-      if (res.ok) last = d.family; else { bad++; toast(d.detail || `${f.name} could not be imported`); }
+      if (res.ok) { last = d.family; if (d.skipped.length) toast(`${plural(d.skipped.length, 'file')} in ${f.name} could not be read as fonts`); } else { bad++; toast(d.detail || `${f.name} could not be imported`); }
     }
     if (files.length > bad) toast(`${plural(files.length - bad, 'font file')} imported. Your original files were not changed.`);
     await fontList(true);
     return { family: last, redraw: true };
+  }
+  if (sel.value === '@') {
+    const text = prompt('Type the name of a font on Google Fonts (for example Bebas Neue, Playfair Display, Pacifico, Permanent Marker), or paste a link to a .ttf, .otf or .zip font file.\n\nThe app downloads that one font and keeps it. Google Fonts are free to use in videos; for a font from another site, check its licence.');
+    if (!text || !text.trim()) { sel.value = cur || ''; return { family: cur, redraw: false }; }
+    try {
+      const d = await api('/fonts/web', { method: 'POST', body: { text } });
+      await fontList(true);
+      toast(d.families.length > 1 ? `${d.families.length} fonts added: ${d.families.slice(0, 4).join(', ')}` : `${d.family} added`);
+      return { family: d.family, redraw: true };
+    } catch (e) { toast(e.message); sel.value = cur || ''; return { family: cur, redraw: false }; }
   }
   if (sel.value === '-') {
     await api(`/fonts?family=${encodeURIComponent(cur)}`, { method: 'DELETE' });

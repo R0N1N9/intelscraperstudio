@@ -122,7 +122,7 @@ def test_import_fonts(made):
     assert r.status_code == 200, r.text
     fam = r.json()["family"]
     assert fam == fonts.family(before)
-    kept = fonts.folder() / r.json()["file"]
+    kept = fonts.folder() / src.name
     assert kept.exists() and kept.parent == fonts.folder() and src.read_bytes() == before
     assert [f["family"] for f in c.get("/api/fonts").json()["fonts"]] == [fam]
     assert c.get("/api/fonts/file", params={"family": fam}).content == before
@@ -138,3 +138,52 @@ def test_import_fonts(made):
 
     assert c.delete("/api/fonts", params={"family": fam}).json()["removed"] == 1
     assert c.get("/api/fonts").json()["fonts"] == [] and src.exists()
+
+
+def test_fonts_from_a_zip_and_the_web(home, monkeypatch):
+    import io
+    import zipfile
+    src = a_font()
+    if not src:
+        pytest.skip("no TrueType font on this computer to import")
+    data, fam = src.read_bytes(), fonts.family(src.read_bytes())
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"Pack/static/{src.name}", data)
+        z.writestr("Pack/OFL.txt", "licence")
+        z.writestr("Pack/broken.ttf", "not a font")
+        z.writestr(f"__MACOSX/Pack/._{src.name}", "junk")
+    c = TestClient(server.app)
+    r = c.put("/api/fonts", params={"name": "Pack.zip"}, content=buf.getvalue())
+    assert r.status_code == 200 and r.json()["families"] == [fam] and r.json()["skipped"] == ["broken.ttf"]
+    assert [p.name for p in fonts.folder().iterdir()] == [src.name]  # nothing lands outside the font folder
+    empty = io.BytesIO()
+    with zipfile.ZipFile(empty, "w") as z:
+        z.writestr("readme.txt", "hi")
+    assert c.put("/api/fonts", params={"name": "no-fonts.zip"}, content=empty.getvalue()).status_code == 400
+    fonts.remove(fam)
+
+    asked = []
+
+    def fake(url, limit):
+        asked.append(url)
+        if url.startswith(fonts.CSS):
+            if "Bebas+Neue" not in url:
+                raise ValueError("not found")
+            return b"@font-face { src: url(https://evil.example/x.ttf); }\n@font-face { src: url(https://fonts.gstatic.com/s/b/v1/abc.ttf) format('truetype'); }"
+        if url == "https://fonts.gstatic.com/s/b/v1/abc.ttf" or url == "https://site.example/dl/pack":
+            return data if "gstatic" in url else buf.getvalue()
+        return b"<html>a web page</html>"
+
+    monkeypatch.setattr(fonts, "_get", fake)
+    r = c.post("/api/fonts/web", json={"text": "  bebas   neue "})
+    assert r.status_code == 200 and r.json()["family"] == fam and r.json()["source"] == "Google Fonts"
+    assert not any("evil" in u for u in asked)  # only Google's own file host is followed
+    fonts.remove(fam)
+    assert c.post("/api/fonts/web", json={"text": "https://fonts.google.com/specimen/Bebas+Neue?query=x"}).status_code == 200
+    fonts.remove(fam)
+    r = c.post("/api/fonts/web", json={"text": "https://site.example/dl/pack"})  # a download link with no file name
+    assert r.status_code == 200 and r.json()["source"] == "link" and r.json()["families"] == [fam]
+    for bad in ("Nope Font", "https://site.example/page.html", "http://site.example/a.ttf", "", "x; rm"):
+        assert c.post("/api/fonts/web", json={"text": bad}).status_code == 400, bad
+

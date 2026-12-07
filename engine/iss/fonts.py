@@ -1,12 +1,18 @@
 """Your own fonts, for thumbnail titles and captions.
 
-A font file you import is copied into the app's own folder; the original is not touched. Nothing is downloaded.
+A font file you import is copied into the app's own folder; the original is not touched. A font is fetched from
+the web only when you ask for one by name or link.
 """
 from __future__ import annotations
 
+import io
 import re
 import shutil
 import struct
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
 from pathlib import Path
 
 from . import config
@@ -100,6 +106,108 @@ def add(filename: str, data: bytes) -> dict:
     safe = re.sub(r"[^A-Za-z0-9._ -]", "_", name)[:120]
     (folder() / safe).write_bytes(data)
     return {"family": fam, "file": safe}
+
+
+def add_any(filename: str, data: bytes) -> dict:
+    """Import a font file, or every font inside a .zip (how most font sites hand them out)."""
+    if Path(filename or "").suffix.lower() != ".zip" and data[:4] != b"PK\x03\x04":
+        got = add(filename, data)
+        return {"family": got["family"], "families": [got["family"]], "added": 1, "skipped": []}
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("That .zip could not be opened")
+    families, skipped, added = [], [], 0
+    with z:
+        inside = [i for i in z.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in TYPES
+                  and not Path(i.filename).name.startswith("._") and "__MACOSX" not in i.filename]
+        if not inside:
+            raise ValueError("There is no .ttf or .otf font inside that .zip")
+        for i in inside[:60]:
+            if i.file_size > MAX_BYTES:
+                skipped.append(Path(i.filename).name)
+                continue
+            try:
+                got = add(Path(i.filename).name, z.read(i))
+            except ValueError:
+                skipped.append(Path(i.filename).name)
+                continue
+            added += 1
+            if got["family"] not in families:
+                families.append(got["family"])
+    if not added:
+        raise ValueError("None of the fonts in that .zip could be read")
+    return {"family": families[0], "families": families, "added": added, "skipped": skipped}
+
+
+CSS = "https://fonts.googleapis.com/css2?family="
+FILES = "https://fonts.gstatic.com/"
+WEB_MAX = 60 * 1024 * 1024
+
+
+def _get(url: str, limit: int) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "font-import"})  # a plain client is given .ttf files
+    try:
+        with urllib.request.urlopen(req, timeout=45) as r:
+            data = r.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        raise ValueError("not found" if e.code in (400, 404) else f"the site answered {e.code}")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ValueError("offline")
+    if len(data) > limit:
+        raise ValueError("That download is larger than 60 MB")
+    return data
+
+
+def from_web(text: str) -> dict:
+    """Fetch a font you asked for: a Google Fonts name (or its page link), or a direct https link to a
+    .ttf, .otf or .zip. Only that one request is made, and only when you ask."""
+    text = " ".join((text or "").split())
+    if not text:
+        raise ValueError("Type a font's name or paste a link to it")
+    m = re.match(r"https://fonts\.google\.com/(?:specimen|noto/specimen)/([^/?#]+)", text)
+    if m:
+        text = urllib.parse.unquote_plus(m.group(1))
+    if re.match(r"https?://", text, re.I):
+        if not text.lower().startswith("https://"):
+            raise ValueError("The link must start with https://")
+        name = Path(urllib.parse.unquote(urllib.parse.urlparse(text).path)).name or "font"
+        try:
+            data = _get(text, WEB_MAX)
+        except ValueError as e:
+            raise ValueError({"offline": "That link could not be reached. Check the connection and the link.",
+                              "not found": "Nothing was found at that link."}.get(str(e), str(e)))
+        if data[:4] == b"PK\x03\x04" and not name.lower().endswith(".zip"):
+            name += ".zip"
+        elif Path(name).suffix.lower() not in (*TYPES, ".zip"):
+            name += ".otf" if data[:4] == b"OTTO" else ".ttf"
+        try:
+            return {**add_any(name, data), "source": "link"}
+        except ValueError:
+            raise ValueError("That link did not lead to a .ttf, .otf or .zip font file. On a font site, copy the link of the download button itself, or download the file and use Import font files.")
+    if not re.fullmatch(r"[A-Za-z0-9 ]{2,60}", text):
+        raise ValueError("A font name has only letters, numbers and spaces")
+    try:
+        try:
+            css = _get(CSS + urllib.parse.quote_plus(text), 1 << 20).decode("utf-8", "ignore")
+        except ValueError as e:
+            if str(e) != "not found" or text == text.title():
+                raise
+            text = text.title()  # "bebas neue" is listed as "Bebas Neue"
+            css = _get(CSS + urllib.parse.quote_plus(text), 1 << 20).decode("utf-8", "ignore")
+    except ValueError as e:
+        if str(e) == "not found":
+            raise ValueError(f"Google Fonts has no font called {text}. Check the spelling at fonts.google.com (capital letters matter).")
+        raise ValueError("Google Fonts could not be reached. Check the internet connection." if str(e) == "offline" else str(e))
+    urls = [u for u in re.findall(r"url\((https://[^)\s]+)\)", css) if u.startswith(FILES) and u.lower().endswith(TYPES)]
+    if not urls:
+        raise ValueError(f"Google Fonts did not offer a file for {text}")
+    try:
+        data = _get(urls[0], MAX_BYTES)
+    except ValueError:
+        raise ValueError("The font file could not be downloaded. Try again.")
+    got = add(re.sub(r"\s+", "", text) + "-GoogleFonts" + Path(urls[0]).suffix.lower(), data)
+    return {"family": got["family"], "families": [got["family"]], "added": 1, "skipped": [], "source": "Google Fonts"}
 
 
 def remove(fam: str) -> int:

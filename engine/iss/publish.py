@@ -152,10 +152,10 @@ def make_thumbnail(video: Path, f: dict) -> Path | None:
 
 # name: (what it is, font, bold, size factor, letter spacing factor, upper case, primary, outline colour, outline, shadow, box)
 TITLE_STYLES = {
-    "bold": ("Bold: big white capitals with a black edge", "Impact", 0, 1.0, 0.0, True, "FFFFFF", "000000", 0.045, 0.02, False),
+    "bold": ("Bold: big white capitals with a black edge", "Arial", 1, 0.9, 0.0, True, "FFFFFF", "000000", 0.045, 0.02, False),
     "banner": ("Banner: dark words on an amber band", "Arial", 1, 0.72, 0.0, False, "151515", "4AB0E8", 0.16, 0.0, True),
     "minimal": ("Minimal: small clean words in a corner", "Arial", 1, 0.5, 0.0, False, "FFFFFF", "000000", 0.02, 0.03, False),
-    "cinematic": ("Cinematic: spaced capitals between black bars", "Georgia", 0, 0.5, 0.28, True, "FFFFFF", "000000", 0.015, 0.02, False),
+    "cinematic": ("Cinematic: spaced capitals between black bars", "Arial", 0, 0.5, 0.28, True, "FFFFFF", "000000", 0.015, 0.02, False),
 }
 TITLE_PLACES = ("top", "middle", "bottom")
 TITLE_MAX = 70

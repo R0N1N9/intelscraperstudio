@@ -175,9 +175,12 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   picture shows. Exported editor timelines do not carry sound effects or a second song.
 - **Several songs**: songs are matched to a part by tempo only, and a part is never shorter than 20 seconds.
 - **Title thumbnails** take a frame from the finished video, so the frame carries the video's crop and colour.
-  Frame matching uses the image model's guess; one frame per shot is offered, not every moment. The looks name
-  fonts (Impact, Georgia, Arial) that the computer substitutes if it does not have them.
+  Frame matching uses the image model's guess; one frame per shot is offered, not every moment. The looks all name
+  Arial, which the computer substitutes if it does not have it.
 - **Fonts**: `.ttf` and `.otf` only (no `.woff`, no font collections). A family is found by the name inside the
   file, so two weights of one family imported separately appear as one or two entries depending on how the font
   was named. Caption place, size and font are chosen when making the narrated version and are not stored with
   the script, apart from a line's own place.
+- **Fonts from the web**: a Google Fonts name fetches that family's regular weight only (no bold or italic
+  file), and the name must be spelled as Google has it. A pasted link must lead straight to the font file or
+  .zip; a font site's web page is not read. Licences are not checked by the app.
