@@ -121,6 +121,8 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Resolve export** is checked for structure (well-formed FCP7 XML, frame-accurate in/out points, real file
   links) but has not been opened in DaVinci Resolve itself yet. Sources at 23.976 or 59.94 fps on the 30 fps
   timeline may land a frame off.
+- **Drag and drop** was tested with a stand-in for the browser's drop event, not with a real drag from File Explorer.
+  A folder nested more than five levels deep, or on a network share, is not found and falls back to the picker.
 - **Composition** is rules of thumb, tuned on about 70 photos. It only reports a horizon it is sure of (open sea or
   flat land right across the frame), so tilted horizons behind trees, hills or buildings go unremarked, and a long
   straight roofline can pass for one. A "subject" is only judged when the model outlines it crisply, which leaves

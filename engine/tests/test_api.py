@@ -64,3 +64,28 @@ def test_full_flow_through_api(cards, home, tmp_path):
         assert client.get(f"/api/music/{t['id']}/audio").status_code == 200
 
         assert client.get("/").status_code == 200  # UI served
+
+
+def test_locate_a_dropped_folder(home, tmp_path):
+    """A browser gives a dropped folder's name and contents, not its path: the server finds it and confirms it."""
+    from fastapi.testclient import TestClient
+    from iss import server
+    a = tmp_path / "pc" / "Videos" / "Trip"
+    b = tmp_path / "pc" / "Backups" / "old" / "Trip"
+    for d, size in ((a, 1000), (b, 999)):
+        (d / "CLIPS").mkdir(parents=True)
+        (d / "C0001.MP4").write_bytes(b"x" * size)
+    (tmp_path / "pc" / ".hidden" / "Trip").mkdir(parents=True)
+    roots = [tmp_path / "pc"]
+    desc = {"name": "Trip", "files": [{"name": "C0001.MP4", "size": 1000}], "dirs": ["CLIPS"]}
+    assert server.locate_dropped(roots=roots, **desc) == [str(a)]                      # the file size tells the two apart
+    assert server.locate_dropped("trip", [], [], roots=roots) == [str(a), str(b)]      # by name alone: both, nearest first
+    assert server.locate_dropped("Trip", [{"name": "C0001.MP4", "size": 5}], [], roots=roots) == []
+    assert server.locate_dropped("Trip", [], ["NOPE"], roots=roots) == []
+    assert server.locate_dropped("Nope", [], [], roots=roots) == []
+    assert server.locate_dropped("../Trip", [], [], roots=roots) == []
+    assert server.locate_dropped("pc", [], ["Videos"], roots=roots) == [str(tmp_path / "pc")]  # a root dropped whole
+    assert server.locate_dropped("Trip", [], [], roots=roots, depth=1) == []           # too deep for a shallow look
+    with TestClient(server.app) as client:
+        r = client.post("/api/fs/locate", json={"name": "surely-not-a-folder-on-this-machine-7f3a", "files": [], "dirs": []})
+        assert r.status_code == 200 and r.json() == {"paths": [], "checked": False}

@@ -5,11 +5,13 @@ It listens on 127.0.0.1 only, so nothing is reachable from other computers.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import string
 import subprocess
 import sys
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -153,6 +155,83 @@ def browse(path: str | None = None):
     parent = str(p.parent) if p.parent != p else ""
     return {"path": str(p), "parent": parent, "dirs": [{"name": d.name, "path": str(d)} for d in dirs[:500]],
             "audio_files": audio, "video_files": vids}
+
+
+class DropFile(BaseModel):
+    name: str
+    size: int
+
+
+class DropIn(BaseModel):
+    name: str
+    files: list[DropFile] = []
+    dirs: list[str] = []
+
+
+SKIP_DIRS = {"windows", "program files", "program files (x86)", "programdata", "appdata", "node_modules", "system volume information",
+             "$recycle.bin", "library", "proc", "sys", "dev", "run", "snap", "usr", "bin", "etc", "var", "lib", "opt", "boot"}
+
+
+def _drop_roots() -> list[Path]:
+    roots: list[Path] = []
+    if sys.platform.startswith("win"):
+        roots += [Path(f"{d}:\\") for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+    else:
+        for base in ("/Volumes", "/media", "/mnt", "/run/media"):
+            b = Path(base)
+            if b.is_dir():
+                roots.append(b)
+    home = Path.home()
+    return [home] + [r for r in roots if r != home]
+
+
+def locate_dropped(name: str, files: list[dict], dirs: list[str], roots: list[Path] | None = None,
+                   depth: int = 5, seconds: float = 6.0) -> list[str]:
+    """Find where on this PC a folder dropped on the page is. A browser gives a dropped folder's name and
+    contents but never its path, so it is found by name and confirmed by a few of its files and their sizes."""
+    m = re.fullmatch(r"([A-Za-z])_drive", name)  # how Chrome names a whole drive that was dropped
+    if m and sys.platform.startswith("win") and os.path.exists(f"{m.group(1).upper()}:\\"):
+        return [f"{m.group(1).upper()}:\\"]
+    if not name or "/" in name or "\\" in name:
+        return []
+    want = name.lower()
+
+    def same(p: Path) -> bool:
+        try:
+            return (all((p / f["name"]).is_file() and (p / f["name"]).stat().st_size == f["size"] for f in files[:8])
+                    and all((p / d).is_dir() for d in dirs[:8]))
+        except OSError:
+            return False
+
+    found: list[str] = []
+    stop = time.monotonic() + seconds
+    level = [r for r in (roots if roots is not None else _drop_roots()) if r.is_dir()]
+    for r in level:  # a drive or top folder dropped by its own name
+        if (r.name.lower() == want or r.anchor.rstrip(":\\/").lower() == want) and same(r):
+            found.append(str(r))
+    for _ in range(depth):  # nearest first, so a short wait finds the usual places
+        nxt: list[Path] = []
+        for d in level:
+            if time.monotonic() > stop:
+                return found
+            try:
+                subs = [s for s in d.iterdir() if s.is_dir() and not s.is_symlink()]
+            except OSError:
+                continue
+            for s in subs:
+                low = s.name.lower()
+                if low == want and same(s) and str(s) not in found:
+                    found.append(str(s))
+                if not low.startswith((".", "$")) and low not in SKIP_DIRS:
+                    nxt.append(s)
+        level = nxt
+    return found
+
+
+@app.post("/api/fs/locate")
+def locate(body: DropIn):
+    paths = locate_dropped(body.name, [f.model_dump() for f in body.files], body.dirs)
+    return {"paths": paths[:5], "checked": bool(body.files or body.dirs)}
 
 
 @app.get("/api/sources")

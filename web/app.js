@@ -51,7 +51,7 @@ addEventListener('hashchange', route);
 const current = () => VIEWS.find((n) => !$('#v-' + n).hidden);
 
 // ------------------------------------------------------------ folder picker
-function pickFolder(title, hint = '') {
+function pickFolder(title, hint = '', start = '') {
   return new Promise((resolve) => {
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
@@ -62,7 +62,7 @@ function pickFolder(title, hint = '') {
       <div class="row-sw"><span class="dim" data-info style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Choose this folder</button></span></div></div>`;
     document.body.append(bg);
     let cur = '';
-    const close = (v) => { bg.remove(); removeEventListener('keydown', onKey); resolve(v); };
+    const close = (v) => { bg.remove(); removeEventListener('keydown', onKey); state.pickerGo = null; resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') close(null); };
     addEventListener('keydown', onKey);
     async function load(p) {
@@ -85,8 +85,85 @@ function pickFolder(title, hint = '') {
     $('[data-cancel]', bg).onclick = () => close(null);
     $('[data-ok]', bg).onclick = () => close(cur || null);
     bg.onclick = (e) => { if (e.target === bg) close(null); };
-    load('');
+    state.pickerGo = load;  // a folder dropped on the page while this is open jumps here
+    load(start);
   });
+}
+
+// ---------------------------------------------------------------- drag and drop
+// A browser tells a page a dropped folder's name and contents, never its path. So the app looks the folder up on
+// this PC by name and confirms it by a few of its files; nothing is uploaded or copied by dropping.
+function entryList(dir) {
+  return new Promise((resolve) => dir.createReader().readEntries((es) => resolve(es), () => resolve([])));
+}
+async function describeDrop(entry) {
+  const kids = await entryList(entry);
+  const files = await Promise.all(kids.filter((k) => k.isFile).slice(0, 8).map((k) => new Promise((res) => k.file((f) => res({ name: k.name, size: f.size }), () => res(null)))));
+  return { name: entry.name, files: files.filter(Boolean), dirs: kids.filter((k) => k.isDirectory).slice(0, 8).map((k) => k.name) };
+}
+async function whereIs(dt) {
+  const uris = (dt.getData('text/uri-list') || '').split(/\r?\n/).filter((u) => u.startsWith('file://'));
+  const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  const dir = entries.find((e) => e.isDirectory);
+  if (uris.length && !dir) {  // some Linux file managers do hand over the path
+    const p = decodeURIComponent(new URL(uris[0]).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+    try { return { path: (await api('/fs?path=' + encodeURIComponent(p))).path }; } catch { /* a file, or not reachable */ }
+  }
+  if (!dir) return { why: entries.length ? 'Drop a folder or a drive, not single files' : 'That could not be read as a folder' };
+  const d = await describeDrop(dir);
+  const r = await api('/fs/locate', { method: 'POST', body: d });
+  if (r.paths.length === 1 && r.checked) return { path: r.paths[0], name: d.name };
+  return { name: d.name, guess: r.paths[0] || '', why: r.paths.length ? `There is more than one folder called “${d.name}” on this PC` : `“${d.name}” was not found in your home folder or on a connected drive` };
+}
+function dropChoice(path, info) {
+  return new Promise((resolve) => {
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    const songs = info.audio_files && !info.video_files;
+    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="What to do with this folder" style="max-width:560px">
+      <div class="head"><div class="t"><h2>What should happen with this folder?</h2><span class="mono dim" style="font-size:12.5px;word-break:break-all">${esc(path)}</span></div></div>
+      <div class="stack" style="gap:8px">
+        <button class="btn ${songs ? '' : 'primary'}" data-do="index">${ICON.drive}Index in place and build stories</button><span class="dim" style="font-size:12px;margin-top:-4px">Nothing is copied or changed. Best for an SSD that stays plugged in.</span>
+        <button class="btn" data-do="import">${ICON.folder}Import a copy into the library</button><span class="dim" style="font-size:12px;margin-top:-4px">Copies the footage to your library folder. Best for camera cards.</span>
+        <button class="btn ${songs ? 'primary' : ''}" data-do="music">${ICON.folder}Add as a music folder</button>
+      </div>
+      <div class="row-sw"><span class="dim" style="font-size:12.5px">${[info.video_files && `${info.video_files} videos here`, info.audio_files && `${info.audio_files} songs here`].filter(Boolean).join(' · ') || 'Subfolders are included'}</span><button class="btn" data-do="">Cancel</button></div></div>`;
+    document.body.append(bg);
+    const close = (v) => { bg.remove(); resolve(v); };
+    $$('[data-do]', bg).forEach((b) => (b.onclick = () => close(b.dataset.do)));
+    bg.onclick = (e) => { if (e.target === bg) close(''); };
+  });
+}
+async function handleDrop(dt) {
+  let w;
+  try { w = await whereIs(dt); } catch (e) { toast(e.message); return; }
+  if (state.pickerGo) {  // a folder picker is open: take it there
+    if (w.path || w.guess) state.pickerGo(w.path || w.guess); else toast(w.why);
+    return;
+  }
+  let path = w.path;
+  if (!path) {
+    if (!w.name) { toast(w.why); return; }
+    path = await pickFolder('Where is this folder?', `${w.why}. Choose it here.`, w.guess || '');
+    if (!path) return;
+  }
+  let info = {};
+  try { info = await api('/fs?path=' + encodeURIComponent(path)); } catch { /* the choice still works */ }
+  const what = await dropChoice(path, info);
+  if (what === 'index') startIndex(path); else if (what === 'import') startImport(path); else if (what === 'music') startMusic(path);
+}
+function installDrop() {
+  const veil = document.createElement('div');
+  veil.className = 'drop-veil';
+  veil.hidden = true;
+  veil.innerHTML = `<div>${ICON.folder}<b>Drop a folder or a drive</b><span>You choose what happens next. Nothing is uploaded.</span></div>`;
+  document.body.append(veil);
+  let depth = 0;
+  const files = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  addEventListener('dragenter', (e) => { if (!files(e)) return; e.preventDefault(); depth++; veil.hidden = false; });
+  addEventListener('dragover', (e) => { if (!files(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'link'; });
+  addEventListener('dragleave', (e) => { if (!files(e)) return; depth = e.relatedTarget ? Math.max(0, depth - 1) : 0; if (!depth) veil.hidden = true; });  // leaving the window ends it
+  addEventListener('drop', (e) => { if (!files(e)) return; e.preventDefault(); depth = 0; veil.hidden = true; handleDrop(e.dataTransfer); });
 }
 
 async function startImport(path) {
@@ -135,6 +212,7 @@ render.studio = () => {
         <div class="head"><h2>Import</h2><span class="chip good"><span class="dot" style="margin-right:0"></span>Watching for cards and drives</span></div>
         ${sources}
         <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-pick-footage>${ICON.folder}Import a folder of clips…</button><button class="btn" data-pick-index>${ICON.drive}Index a drive in place…</button></div>
+        <span class="dim" style="font-size:12.5px">Or drag a folder or drive from File Explorer onto this window.</span>
         <span class="dim" style="font-size:12.5px">${auto ? 'Drives you plug in are indexed and turned into stories automatically.' : 'Want this to happen the moment a drive is plugged in? Turn it on in <a href="#settings">Settings</a>.'}</span>
         <div class="sep"></div>
         <div class="card-detect">
@@ -821,6 +899,6 @@ const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, 
   let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(drawTopo, 300); });
   await Promise.all([refreshStatus(), refreshShoots().catch(() => {}), refreshTracks().catch(() => {}), refreshStories().catch(() => {}), posting.loadPosts().catch(() => {})]);
   route();
-  pollJobs(); pollSources();
+  pollJobs(); pollSources(); installDrop();
   setInterval(refreshStatus, 5000);
 })();
