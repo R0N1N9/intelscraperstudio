@@ -52,7 +52,8 @@ export function install(ctx) {
     const byId = Object.fromEntries(d.clips.map((c) => [c.id, c]));
     state.ed = {
       id: +arg, clips: d.clips, byId,
-      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), label: sc.label }))),
+      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), speed: s.speed || 1, label: sc.label }))),
+      track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', sync: plan.sync || 'off',
       camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
@@ -60,11 +61,104 @@ export function install(ctx) {
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
     };
     state.ed.lib = (await api('/sfx').catch(() => ({ sounds: [] }))).sounds;
+    if (location.hash.endsWith('/cut')) { const e0 = state.ed; e0.cut = { open: true, cuts: [], total: Math.max(5, Math.round(e0.segs.reduce((a, s) => a + s.length, 0))), at: 0 }; await cutSong(e0); }
     drawEditor();
   };
 
   const moreList = (e, show) => (e.more?.clips || []).filter((c) => (!e.more.hideUsed || !e.segs.some((s) => s.clip_id === c.id))
     && (!show || (show === 'video' || show === 'photo' ? c.kind === show : c.kind === 'video' && c.sort === show)));
+
+  // ---- cut to the song, in the editor: play it, tap the cuts, and the app fills them with footage
+  const cutAudio = new Audio(); cutAudio.preload = 'auto';
+  let cutTick = 0;
+  const cutStop = () => { cutAudio.pause(); cancelAnimationFrame(cutTick); const b = $('#ecPlay'); if (b) b.textContent = '▶ Play the song'; };
+  const cutAt = () => { const c = state.ed?.cut; return c ? Math.max(0, Math.min(c.total, cutAudio.currentTime - (c.offset || 0))) : 0; };
+  function cutPaint() {
+    const c = state.ed?.cut, tl = $('#ecTl');
+    if (!c || !tl) return;
+    $('#ecCuts').innerHTML = c.cuts.map((x, i) => `<button class="st-cut ${x.kind ? 'k-' + x.kind : ''}" data-ec="${i}" style="left:${(x.t / c.total) * 100}%" title="Cut at ${clock(x.t)}${x.kind ? ' · then a ' + x.kind + ' shot' : ''} · click to remove"></button>`).join('');
+    $$('[data-ec]', tl).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); c.cuts.splice(+b.dataset.ec, 1); cutPaint(); }));
+    $('#ecSay').textContent = `${plural(c.cuts.length, 'cut')} · ${plural(c.cuts.length + 1, 'shot')} · ${fmtDur(c.total)}`;
+    $('#ecHead').style.left = `${(c.at / c.total) * 100}%`;
+    $('#ecFill').disabled = false;
+  }
+  function cutAdd() {
+    const c = state.ed?.cut; if (!c) return;
+    const t = +(cutAudio.paused ? c.at : cutAt()).toFixed(2);
+    if (t < 0.5 || t > c.total - 0.5 || c.cuts.some((x) => Math.abs(x.t - t) < 0.3)) return;
+    c.cuts.push({ t, kind: $('#ecNext')?.value || null }); c.cuts.sort((a, b) => a.t - b.t); cutPaint();
+  }
+  async function cutSong(e) {
+    const c = e.cut;
+    if (!e.track_id) return;
+    if (c.song !== e.track_id) {
+      c.song = e.track_id;
+      c.offset = e.track0 === e.track_id && e.offset0 != null ? e.offset0 : (await api(`/music/${e.track_id}/part?seconds=${Math.round(c.total)}`).catch(() => ({ offset: 0 }))).offset;
+      cutAudio.src = `/api/music/${e.track_id}/audio`;
+    }
+  }
+  function cutHtml(e) {
+    const c = e.cut;
+    if (!c?.open) return `<div class="row-sw"><span class="dim" style="font-size:12.5px">Play the song and tap where each cut goes; the app fills the cuts with footage.</span><button class="btn" id="ecOpen">Cut to the song…</button></div>`;
+    const t = state.tracks.find((x) => x.id === e.track_id);
+    return `<div class="panel pad stack ec" id="ecBox">
+      <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span><b style="font-weight:600">Cut to the song</b> <span class="dim" style="font-size:12.5px">${t ? `♪ ${esc(t.title)}${t.bpm ? ` · ${Math.round(t.bpm)} BPM` : ''}` : 'Choose a song on the right first'}</span></span><button class="btn ghost sm" id="ecClose">Close</button></div>
+      ${t ? `<div class="st-bar"><button class="btn primary" id="ecPlay">▶ Play the song</button><button class="btn" id="ecCut" title="Or press Enter while it plays">✂ Cut here <kbd>Enter</kbd></button>
+        <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Next shot from<select class="input sm" id="ecNext" style="width:auto"><option value="">anything</option><option value="drone">the drone</option><option value="camera">the camera</option><option value="phone">the phone</option><option value="action">the action camera</option></select></label>
+        <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">On the beat<select class="input sm" id="ecBeat" style="width:auto" ${t.bpm ? '' : 'disabled'}><option value="">place cuts…</option><option value="4">every 4 beats</option><option value="8">every 8 beats</option><option value="16">every 16 beats</option></select></label>
+        <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Length<input class="input sm mono" id="ecTotal" type="number" min="5" max="1800" step="1" value="${Math.round(c.total)}" style="width:76px"> s</label>
+        <button class="btn ghost sm" id="ecUndo">Undo</button><button class="btn ghost sm" id="ecClear">Clear</button></div>
+      <div class="st-tl" id="ecTl" tabindex="0" title="Click to move the playhead. Click a cut to remove it."><div id="ecCuts"></div><div class="st-ph" id="ecHead"></div></div>
+      <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span class="mono dim" id="ecSay" style="font-size:12px"></span>
+        <span style="display:flex;gap:8px;align-items:center"><span class="dim" style="font-size:12px">Uses this story’s clips at their good moments; brings in more from around that time if there are more shots than clips.</span><button class="btn primary" id="ecFill">Fill the cuts with footage</button></span></div>
+      ${c.notes?.length ? `<div class="dim" style="font-size:12.5px">${c.notes.map(esc).join(' · ')}. Check the list below, then <b>Render new version</b>.</div>` : ''}` : ''}</div>`;
+  }
+  function cutWire(e) {
+    if ($('#ecOpen')) $('#ecOpen').onclick = async () => { e.cut = e.cut || { cuts: [], total: Math.max(5, Math.round(e.segs.reduce((a, s) => a + s.length, 0))), at: 0 }; e.cut.open = true; await cutSong(e); drawEditor(); };
+    const c = e.cut;
+    if (!c?.open || !$('#ecBox')) return;
+    $('#ecClose').onclick = () => { c.open = false; cutStop(); drawEditor(); };
+    if (!$('#ecPlay')) return;
+    cutSong(e);
+    const tick = () => { c.at = cutAt(); const h = $('#ecHead'); if (h) h.style.left = `${(c.at / c.total) * 100}%`; if (c.at >= c.total - 0.02 || cutAudio.ended) { cutStop(); return; } cutTick = requestAnimationFrame(tick); };
+    $('#ecPlay').onclick = async () => {
+      if (!cutAudio.paused) { cutStop(); return; }
+      await cutSong(e);
+      if (c.at >= c.total - 0.1) c.at = 0;
+      cutAudio.currentTime = (c.offset || 0) + c.at;
+      try { await cutAudio.play(); } catch { toast('The song could not be played here'); return; }
+      $('#ecPlay').textContent = '❚❚ Pause'; cutTick = requestAnimationFrame(tick);
+    };
+    $('#ecCut').onclick = cutAdd;
+    $('#ecUndo').onclick = () => { c.cuts.pop(); cutPaint(); };
+    $('#ecClear').onclick = () => { c.cuts = []; cutPaint(); };
+    $('#ecTotal').onchange = (ev) => { c.total = Math.max(5, Math.min(1800, +ev.target.value || c.total)); c.cuts = c.cuts.filter((x) => x.t < c.total - 0.5); c.at = Math.min(c.at, c.total); cutPaint(); };
+    $('#ecBeat').onchange = (ev) => {
+      const n = +ev.target.value, t = state.tracks.find((x) => x.id === e.track_id); ev.target.value = '';
+      if (!n || !t?.bpm) return;
+      const step = (60 / t.bpm) * n; c.cuts = [];
+      for (let x = step; x < c.total - 0.5; x += step) c.cuts.push({ t: +x.toFixed(2), kind: null });
+      cutPaint();
+    };
+    $('#ecTl').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); c.at = Math.max(0, Math.min(c.total, ((ev.clientX - r.left) / r.width) * c.total)); if (!cutAudio.paused) cutAudio.currentTime = (c.offset || 0) + c.at; cutPaint(); };
+    $('#ecFill').onclick = async (ev) => {
+      ev.target.disabled = true; cutStop();
+      try {
+        const r = await api(`/stories/${e.id}/cuts`, { method: 'POST', body: { cuts: c.cuts, total: c.total, track_id: e.track_id, offset: c.offset } });
+        for (const cl of r.clips) if (!e.byId[cl.id]) { e.byId[cl.id] = cl; e.clips.push(cl); }
+        e.segs = r.segments.map((s) => ({ clip_id: s.clip_id, start: +(+s.start).toFixed(2), length: +(+s.length).toFixed(2), speed: s.speed || 1, label: s.label || '' }));
+        e.sel = 0; e.sync = 'off'; e.lane = { track_id: e.track_id, offset: r.offset ?? c.offset, total: r.total }; c.notes = r.notes;
+        toast(`${plural(e.segs.length, 'shot')} set on your cuts${r.added.length ? `, with ${plural(r.added.length, 'more clip')} from around that time` : ''}. Check them, then render.`);
+        drawEditor();
+      } catch (err) { toast(err.message); ev.target.disabled = false; }
+    };
+    cutPaint();
+  }
+  addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || !$('#ecBox') || !$('#v-editor')?.offsetParent || /INPUT|TEXTAREA/.test(ev.target.tagName) || (/BUTTON|A|SELECT/.test(ev.target.tagName) && !ev.target.closest('#ecBox')) || $('.modal-bg')) return;
+    ev.preventDefault(); cutAdd();   // also when Play still has the focus: Enter cuts, it does not pause
+  });
+  addEventListener('hashchange', () => { if (!location.hash.startsWith('#editor/')) cutStop(); });
 
   function drawEditor() {
     const v = $('#v-editor');
@@ -82,6 +176,7 @@ export function install(ctx) {
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
           ${sel ? `<div class="row-sw dim" style="font-size:12.5px"><span>Clip ${e.sel + 1}: <b style="color:var(--fg);font-weight:500">${esc(sc?.src_name || 'missing clip')}</b>${sc?.kind === 'video' ? ` · ${fmtDur(sc.duration)} long` : ' · photo'}</span>
             ${sc?.kind === 'video' ? '<span style="display:flex;gap:6px"><button class="btn sm" id="edIn">Set start here</button><button class="btn sm" id="edOut">Set end here</button><button class="btn sm" id="edPlay">Play this cut</button></span>' : ''}</div>` : ''}
+          ${cutHtml(e)}
           <div class="panel"><div class="ed-list" id="edList">${e.segs.map((s, i) => {
             const c = e.byId[s.clip_id];
             return `<div class="ed-row ${i === e.sel ? 'on' : ''}" data-i="${i}" draggable="true">
@@ -195,7 +290,8 @@ export function install(ctx) {
     $('#edTitle').oninput = (ev) => (e.title = ev.target.value);
     $('#edAspect').onchange = (ev) => (e.aspect = ev.target.value);
     $('#edLook').onchange = (ev) => (e.look = ev.target.value);
-    $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; drawEditor(); };
+    $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); };
+    cutWire(e);
     $('#edSync').onchange = (ev) => (e.sync = ev.target.value);
     $('#edSongs').onchange = (ev) => (e.songs = ev.target.value);
     $('#edIn2').onchange = (ev) => (e.music_in = ev.target.value);
@@ -219,7 +315,7 @@ export function install(ctx) {
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
-        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length }) => ({ clip_id, start, length })), track_id: e.track_id || null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length, speed }) => ({ clip_id, start, length, speed: speed || 1 })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
         toast('Rendering the new version. It appears on the Stories screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }

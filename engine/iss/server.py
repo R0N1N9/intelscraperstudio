@@ -1278,6 +1278,34 @@ def make_cut(body: StoryEditIn):
     return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
 
 
+class FillCutsIn(BaseModel):
+    cuts: list[CutMark] = []
+    total: float | None = None
+    track_id: int | None = None
+    offset: float | None = None      # where in the song the video starts, as you heard it while tapping
+    hours: float = 6
+
+
+@app.post("/api/stories/{story_id}/cuts")
+def story_fill_cuts(story_id: int, body: FillCutsIn):
+    """Footage for the cuts tapped in the editor: the story's clips, more from around that time when needed."""
+    try:
+        res = story.fill_cuts(story_id, [c.model_dump() for c in body.cuts], body.total, body.track_id, body.offset, body.hours)
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    ids = sorted({s["clip_id"] for s in res["segments"]})
+    clips = []
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            clips += db.rows(con.execute(
+                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, best_start, best_end, "
+                f"recorded_at, path FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500]))
+    for c in clips:
+        c["final"] = _eff(c)
+        c["usable"] = c["status"] == "analyzed" and Path(c.pop("path")).exists()
+    return {**res, "clips": clips}
+
+
 class LengthIn(BaseModel):
     seconds: float
     hours: float = 6

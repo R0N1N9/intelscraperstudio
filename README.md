@@ -296,6 +296,12 @@ it before you paste it if that matters.
 
 ### Stories: length, upload and Resolve
 
+- **Recut to the song** opens the Video editor with the story's song ready: play it, press **Enter** (or *Cut
+  here*) where each cut goes, or place cuts every 4, 8 or 16 beats, and say if the next shot should come from
+  the drone, camera or phone. *Fill the cuts with footage* sets the story's clips on your cuts at their good
+  moments, brings in the best unused footage shot within six hours when there are more shots than clips, and
+  lets clips return with another moment after that. Check the list, then render; the song starts where you
+  heard it. The same panel is in the editor for any story (*Cut to the song…*).
 - **Extend / shorten** opens a slider for the length. Longer adds the best unused footage shot within six hours,
   each shot where it belongs in time, then lets shots run longer; shorter drops the weakest shots (never the
   first or last) and trims the rest. A new version is made; the old one stays. The same button is on posts.

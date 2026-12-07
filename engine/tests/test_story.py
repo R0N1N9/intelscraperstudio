@@ -411,8 +411,18 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
     assert much["duration"] <= 18.5 and any("only enough footage" in n for n in much["notes"])
     shorter = story.resize(made["id"], 5)
     assert abs(shorter["duration"] - 5) < 0.6 and shorter["notes"][0].startswith("Made shorter") and "Shots trimmed to fit" in shorter["notes"]
+    # cuts tapped in the editor: five shots from a story of two clips, so the third clip is brought in
+    filled = story.fill_cuts(made["id"], [{"t": 2.0}, {"t": 4.0, "kind": "drone"}, {"t": 6.0}, {"t": 8.0}], total=10)
+    assert [round(s["length"], 1) for s in filled["segments"]] == [2.0, 2.0, 2.0, 2.0, 2.0] and filled["total"] == 10
+    assert filled["added"] == [rows["A002.mp4"]["id"]] and any("brought in" in n for n in filled["notes"])
+    assert all(a["clip_id"] != b["clip_id"] for a, b in zip(filled["segments"], filled["segments"][1:]))
+    with pytest.raises(ValueError, match="No such story"):
+        story.fill_cuts(9999, [])
     with TestClient(server.app) as c:
         assert c.get("/api/moves").json() == {"waiting": 0} and c.post("/api/moves").status_code == 400
+        got = c.post(f"/api/stories/{made['id']}/cuts", json={"cuts": [{"t": 3}], "total": 6}).json()
+        assert len(got["segments"]) == 2 and {x["id"] for x in got["clips"]} == {s["clip_id"] for s in got["segments"]} and not got["added"]
+        assert c.post("/api/stories/9999/cuts", json={"cuts": []}).status_code == 404
         assert c.post("/api/stories/9999/length", json={"seconds": 30}).status_code == 404
         j = c.post(f"/api/stories/{made['id']}/length", json={"seconds": 5}).json()
         for _ in range(240):

@@ -1920,6 +1920,55 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
     return plan
 
 
+def fill_cuts(story_id: int, cuts: list[dict], total: float | None = None, track_id: int | None = None,
+              offset: float | None = None, hours: float = 6) -> dict:
+    """Footage for the cuts you tapped on a story's song, for the editor to show before anything is rendered.
+
+    A new shot starts at each cut. The story's own clips are used first, each at its good moments; when there are
+    more shots to fill than clips, the best unused footage shot within `hours` of the story is brought in, and
+    after that clips return with another of their good moments. Nothing is rendered here."""
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
+        old = src["plan"] or {}
+        was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
+        ids = list(dict.fromkeys(s["clip_id"] for s in was))
+        if not ids:
+            raise ValueError("This story has no clips to go by")
+        marks = ",".join("?" * len(ids))
+        own = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))
+        span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
+        h = max(0.0, min(24.0 * 14, float(hours)))
+        near = db.rows(con.execute(
+            f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
+            (*ids, span[0], f"-{h + 24} hours", span[1], f"+{h + 24} hours"))) if span[0] else []
+    had = sum(float(s["length"]) for s in was)
+    total = max(3.0, min(1800.0, float(total or had)))
+    cuts = [{"t": float(x["t"]), "kind": x.get("kind") or None} for x in (cuts or []) if 0.5 <= float(x["t"]) <= total - 0.5]
+    times = sorted({0.0, total, *(x["t"] for x in cuts)})
+    slots = sum(max(1, round((b - a) / HOLD_MUSIC)) if b - a > AUTO_GAP else 1 for a, b in zip(times, times[1:]))
+    videos = [c for c in own if c["kind"] == "video" and _usable(c)]
+    extra: list[dict] = []
+    if slots > len(videos) and videos:
+        stamp = lambda v: ingest.to_dt(v).timestamp()  # noqa: E731
+        ts = [stamp(c["recorded_at"]) for c in own if c.get("recorded_at")]
+        if ts:
+            lo, hi = min(ts) - h * 3600, max(ts) + h * 3600
+            pool = sorted((c for c in near if c["kind"] == "video" and c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi and _usable(c)),
+                          key=lambda c: -(c.get("score") or 0))
+            extra = pool[:slots - len(videos)]
+    lanes = [{"start": 0.0, "end": total, "track_id": int(track_id), "offset": offset}] if track_id else []
+    plan = plan_on_cuts(ids + [c["id"] for c in extra], cuts, lanes, total, src["title"])
+    segs = [{"clip_id": s["clip_id"], "start": s["start"], "length": s["length"], "speed": s.get("speed", 1), "label": sc.get("label")}
+            for sc in plan["scenes"] for s in sc["segments"]]
+    notes = [n for n in plan["notes"] if not n.startswith("Music in")]
+    if extra:
+        notes.insert(1, f"{len(extra)} more {'clip' if len(extra) == 1 else 'clips'} brought in from around that time to fill the cuts")
+    return {"segments": segs, "added": [c["id"] for c in extra], "notes": notes, "total": plan["duration"],
+            "offset": (plan.get("tracks") or [{}])[0].get("offset") if lanes else None}
+
+
 def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     """Turn a hand edit of a story (clip order, in-points, lengths, song, format) into a plan to render.
 
