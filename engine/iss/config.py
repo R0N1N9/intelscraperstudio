@@ -41,6 +41,7 @@ def _defaults() -> dict:
         # Which scoring rules the catalog was last scored under (the app re-scores once when this is behind).
         "judged": 0,
         "sorted": 0,
+        "story_mix": {"mode": "auto", "weights": {"camera": 70, "phone": 10, "drone": 15, "action": 5}},
         "index_story_use": "video",   # what stories made while indexing are cut from: video | both | asis
         # Music folders that have been imported.
         "music_folders": [],

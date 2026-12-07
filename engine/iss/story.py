@@ -466,6 +466,69 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
 
 
 USES = {"video": "Video only", "photos": "Photos only", "both": "Video and photos"}
+MIX_MODES = ("auto", "asis", "camera", "phone", "drone", "action", "custom")
+MIX_KINDS = ("camera", "phone", "drone", "action")
+DRONE_SHARE = 0.2   # "auto": drone shots are establishing shots, about one clip in five at most
+
+
+def clean_mix(mix: dict | None) -> dict:
+    """A device mix as the planner reads it. Raises ValueError for one it cannot use."""
+    mix = dict(mix or {})
+    mode = mix.get("mode") or "auto"
+    if mode not in MIX_MODES:
+        raise ValueError(f"mix mode must be one of {', '.join(MIX_MODES)}")
+    w = {k: float(max(0.0, min(100.0, float((mix.get("weights") or {}).get(k, 0) or 0)))) for k in MIX_KINDS}
+    if mode == "custom" and not any(w.values()):
+        raise ValueError("Give at least one kind of device a share")
+    return {"mode": mode, "weights": w}
+
+
+def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = None) -> list[dict]:
+    """Which devices a story draws its film from. Photos are left as they are.
+
+    auto    everything, but drone shots are kept to about one clip in five (never fewer than two): establishing shots
+    asis    everything
+    camera / phone / drone / action    film from that kind of device only
+    custom  shares per kind: the best clips of each kind are kept in those proportions
+    A kind the footage does not have is passed over, and its share goes to the others."""
+    mix = clean_mix(mix)
+    mode, notes = mix["mode"], notes if notes is not None else []
+    vids = [c for c in usable if c["kind"] == "video"]
+    if mode == "asis" or not vids:
+        return usable
+    kind_of = lambda c: (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))  # noqa: E731
+    by: dict[str, list[dict]] = {}
+    for c in vids:
+        by.setdefault(kind_of(c), []).append(c)
+    keep: set[int] = set()
+    best = lambda cs, n: sorted(cs, key=lambda c: -(c.get("score") or 0))[:max(0, n)]  # noqa: E731
+    if mode in MIX_KINDS:
+        if mode not in by:
+            raise ValueError(f"There is no usable {media.DEVICE_KINDS[mode].lower()} footage here.")
+        keep = {c["id"] for c in by[mode]}
+        if len(by) > 1:
+            notes.append(f"Film from {media.DEVICE_KINDS[mode].lower()} only")
+    elif mode == "auto":
+        others = [c for k, cs in by.items() if k != "drone" for c in cs]
+        drones = by.get("drone", [])
+        keep = {c["id"] for c in others}
+        if drones and others:
+            n = max(2, round(len(others) * DRONE_SHARE / (1 - DRONE_SHARE)))
+            keep |= {c["id"] for c in best(drones, n)}
+            if n < len(drones):
+                notes.append(f"Drone shots kept to the best {n} of {len(drones)}, as establishing shots")
+        else:
+            keep |= {c["id"] for c in drones}
+    else:  # custom shares
+        w = {k: v for k, v in mix["weights"].items() if v > 0 and k in by}
+        if not w:
+            raise ValueError("None of the footage here comes from the kinds of device you gave a share.")
+        total = sum(w.values())
+        n = min(len(by[k]) / (w[k] / total) for k in w)          # the most clips that keep these proportions
+        for k in w:
+            keep |= {c["id"] for c in best(by[k], max(1, round(n * w[k] / total)))}
+        notes.append("Device mix: " + ", ".join(f"{media.DEVICE_KINDS[k].lower()} {round(100 * w[k] / total)}%" for k in w))
+    return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
 def made_of(plan: dict | None) -> dict:
@@ -499,7 +562,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                clip_ids: list[int] | None = None, title: str | None = None,
                photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
-               sfx: bool | None = None, use: str | None = None) -> dict:
+               sfx: bool | None = None, use: str | None = None, mix: dict | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     `use` chooses what it is made of: "video" (film only), "photos" (photos only) or "both" (film with photos
@@ -587,7 +650,9 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                   "photos" if use in ("photos", "both") and "photo" not in kinds else None
         if lacking:
             raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} story.")
-    if not clip_ids:  # a hand-picked selection is used as picked
+    if mix is not None or not clip_ids:  # a hand-picked selection is used as picked, unless a mix was asked for
+        usable = apply_mix(usable, mix if mix is not None else cfg.get("story_mix"), notes)
+    if not clip_ids:
         usable = _thin_photos(usable)
     arranged = d.get("order") in ("best_first", "reverse")
     scenes = []

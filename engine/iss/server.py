@@ -141,6 +141,7 @@ class Settings(BaseModel):
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
     index_story_use: str | None = None  # video | both | asis
+    story_mix: dict | None = None       # which devices stories draw film from: {mode, weights}
     photo_shutter: bool | None = None
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
@@ -178,6 +179,11 @@ def put_config(s: Settings):
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    if s.story_mix is not None:
+        try:
+            s.story_mix = story.clean_mix(s.story_mix)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, str(e))
     if s.index_story_use not in (None, "video", "both", "asis"):
         raise HTTPException(400, "index_story_use must be video, both or asis")
     if s.shake_rule not in (None, "best", "whole"):
@@ -423,11 +429,11 @@ def clear_jobs():
 
 @app.get("/api/find")
 def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
-               kind: str | None = None, limit: int = 1500):
+               kind: str | None = None, limit: int = 1500, around: str | None = None):
     try:
-        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort)
+        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort, around=around)
     except ValueError as e:
-        raise HTTPException(400, f"Could not read that date: {e}")
+        raise HTTPException(400, f"Could not read that request: {e}")
 
 
 @app.get("/api/find/overview")
@@ -459,6 +465,7 @@ class FindStoryIn(BaseModel):
     music_in: str | None = None         # quick | soft | slow
     music_out: str | None = None
     sfx: bool | None = None             # atmosphere and transition sounds where they fit
+    mix: dict | None = None             # which devices the film comes from: {mode, weights}; None = use the selection as picked
 
 
 @app.post("/api/find/story")
@@ -472,11 +479,15 @@ def find_story(body: FindStoryIn):
         raise HTTPException(400, f"generate must be one of {music.VIBES}")
     if body.sync is not None and body.sync not in story.SYNCS:
         raise HTTPException(400, f"sync must be one of {', '.join(story.SYNCS)}")
+    try:
+        mix = story.clean_mix(body.mix) if body.mix is not None else None
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
 
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
-                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx)
+                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -1013,6 +1024,34 @@ def story_full_plan(story_id: int):
             c["kind"] == "video" or c["src_name"].lower().endswith(tuple(story.PHOTO_OK)))
     return {"story": {k: st[k] for k in ("id", "shoot_id", "title", "path", "duration")}, "plan": st["plan"],
             "clips": clips}
+
+
+@app.get("/api/stories/{story_id}/nearby")
+def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
+    """Footage and photos shot around the time of a story, from any shoot, for adding to it in the editor."""
+    with db.session() as con:
+        st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not st:
+            raise HTTPException(404, "No such story")
+        used = {s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]}
+        if not used:
+            return {"clips": [], "total": 0}
+        ids = sorted(used)
+        span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({','.join('?' * len(ids))})",
+                           ids).fetchone()
+        h = max(0.0, min(24.0 * 60, float(hours)))
+        clips = db.rows(con.execute(
+            "SELECT c.id, c.src_name, c.kind, c.camera, c.duration, c.score, c.verdict, c.user_verdict, c.status, c.best_start, "
+            "c.best_end, c.recorded_at, c.path, c.thumb, s.name AS shoot FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id "
+            "WHERE c.status='analyzed' AND datetime(c.recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?) "
+            "ORDER BY datetime(c.recorded_at), c.id", (span[0], f"-{h} hours", span[1], f"+{h} hours")))
+    out = []
+    for c in clips:
+        if not Path(c.pop("path")).exists() or not (c["kind"] == "video" or c["src_name"].lower().endswith(tuple(story.PHOTO_OK))):
+            continue
+        c.update(final=_eff(c), usable=True, used=c["id"] in used, thumb=bool(c["thumb"]), sort=media.device_kind(c["camera"]))
+        out.append(c)
+    return {"clips": out[:max(1, min(limit, 3000))], "total": len(out)}
 
 
 @app.post("/api/stories/{story_id}/edit")

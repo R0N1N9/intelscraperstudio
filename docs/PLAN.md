@@ -201,3 +201,9 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
 - **Kinds of device** are decided from the device's name. A phone video that was sent through a chat app or
   re-saved by an editor has usually lost its make and model and shows as an unknown device. A DJI file that names
   no model and is not a drone's counts as an action camera. Indexing started by plugging a drive in takes every kind.
+- **A subject and what surrounds it** depends on content search finding the subject at all: it matches what a
+  frame looks like, a shoot or file name, or words spoken in the clip. It does not know who "me" is. Check the
+  matches and deselect what does not belong before making the video.
+- **Device mix**: a file whose device is unknown counts as a camera. With your own mix, the kind with the least
+  footage for its share sets the size of the cut, so a small share of a kind you have little of can make a short video.
+- **Editor drag and drop** uses the mouse; on a touch screen use the arrows.

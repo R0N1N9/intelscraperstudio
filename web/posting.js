@@ -63,6 +63,9 @@ export function install(ctx) {
     drawEditor();
   };
 
+  const moreList = (e, show) => (e.more?.clips || []).filter((c) => (!e.more.hideUsed || !e.segs.some((s) => s.clip_id === c.id))
+    && (!show || (show === 'video' || show === 'photo' ? c.kind === show : c.kind === 'video' && c.sort === show)));
+
   function drawEditor() {
     const v = $('#v-editor');
     const e = state.ed;
@@ -81,15 +84,25 @@ export function install(ctx) {
             ${sc?.kind === 'video' ? '<span style="display:flex;gap:6px"><button class="btn sm" id="edIn">Set start here</button><button class="btn sm" id="edOut">Set end here</button><button class="btn sm" id="edPlay">Play this cut</button></span>' : ''}</div>` : ''}
           <div class="panel"><div class="ed-list" id="edList">${e.segs.map((s, i) => {
             const c = e.byId[s.clip_id];
-            return `<div class="ed-row ${i === e.sel ? 'on' : ''}" data-i="${i}">
-              <span class="mono dim">${i + 1}</span><img src="/api/clips/${s.clip_id}/thumb" alt="" loading="lazy">
+            return `<div class="ed-row ${i === e.sel ? 'on' : ''}" data-i="${i}" draggable="true">
+              <span class="ed-grip" title="Drag to move this clip" aria-hidden="true">⠿</span><span class="mono dim">${i + 1}</span><img src="/api/clips/${s.clip_id}/thumb" alt="" loading="lazy">
               <span class="ed-name"><b>${esc(c?.src_name || 'Missing clip')}</b><small class="dim">${esc(s.label || '')}</small></span>
               ${c?.kind === 'video' ? `<label class="ed-num">Start<input class="input mono" type="number" step="0.1" min="0" data-k="start" value="${s.start}"></label>` : '<span class="ed-num dim">Photo</span>'}
               <label class="ed-num">Length<input class="input mono" type="number" step="0.1" min="0.5" max="30" data-k="length" value="${s.length}"></label>
               <span class="ed-btns"><button class="btn ghost sm" data-mv="-1" title="Move earlier" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost sm" data-mv="1" title="Move later" ${i < e.segs.length - 1 ? '' : 'disabled'}>↓</button><button class="btn ghost sm" data-rm title="Take out of the story">✕</button></span>
             </div>`;
           }).join('') || '<div class="empty" style="margin:12px">No clips. Add one below.</div>'}</div></div>
-          <div class="row-in"><select class="input" id="edAdd" aria-label="Clip to add">${usable.map((c) => `<option value="${c.id}">${esc(c.src_name)} · ${c.kind === 'video' ? fmtDur(c.duration) : 'photo'}${c.final === 'reject' ? ' · rejected' : ''}</option>`).join('')}</select><button class="btn" id="edAddBtn" ${usable.length ? '' : 'disabled'}>Add after clip ${e.segs.length ? e.sel + 1 : ''}</button></div>
+          <div class="row-in"><select class="input" id="edAdd" aria-label="Clip to add">${usable.map((c) => `<option value="${c.id}">${esc(c.src_name)} · ${c.kind === 'video' ? fmtDur(c.duration) : 'photo'}${c.final === 'reject' ? ' · rejected' : ''}</option>`).join('')}</select><button class="btn" id="edAddBtn" ${usable.length ? '' : 'disabled'}>Add after clip ${e.segs.length ? e.sel + 1 : ''}</button><button class="btn ${e.more ? 'primary' : ''}" id="edMore" aria-expanded="${!!e.more}">${e.more ? 'Hide more footage' : 'Select more footage…'}</button></div>
+          ${e.more ? `<div class="panel pad stack" id="edMoreBox">
+            <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span><b style="font-weight:600">More footage from around then</b><br><span class="dim" style="font-size:12.5px">Drag a picture into the list above, or click it to add it after clip ${e.segs.length ? e.sel + 1 : 1}. From any shoot.</span></span>
+              <select class="input sm" id="edHours" style="width:auto" aria-label="How far around">${[[2, 'Within 2 hours'], [12, 'Within 12 hours'], [72, 'Within 3 days'], [336, 'Within 2 weeks']].map(([h, l]) => `<option value="${h}" ${e.more.hours === h ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div class="scenes">${[['', 'All'], ['video', 'Video'], ['photo', 'Photos'], ['camera', 'Camera'], ['phone', 'Phone'], ['drone', 'Drone'], ['action', 'Action camera']].map(([k, l]) => { const n = moreList(e, k).length; return k && !n ? '' : `<button class="chip ${(e.more.show || '') === k ? 'on' : ''}" data-mshow="${k}">${l} <b>${n}</b></button>`; }).join('')}
+              <label class="fd-check" style="margin-left:auto"><input type="checkbox" id="edHideUsed" ${e.more.hideUsed ? 'checked' : ''}> Hide what is already in the story</label></div>
+            ${e.more.loading ? '<p class="dim">Looking…</p>' : `<div class="clips ed-more">${moreList(e, e.more.show || '').map((c) => `<button class="clip fd ${c.final === 'reject' ? 'rejected' : ''}" data-more="${c.id}" draggable="true" title="${esc(c.src_name)} · ${esc(c.shoot || '')}">
+              <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy" draggable="false">` : '<div class="ph">No picture</div>'}<span class="badge b-tl">${c.kind === 'photo' ? 'Photo' : fmtDur(c.duration)}</span>${c.score != null ? `<span class="badge b-tr">${c.score}</span>` : ''}${e.segs.some((s) => s.clip_id === c.id) ? '<span class="badge b-br tick">In the story</span>' : ''}</div>
+              <div class="ln"><b class="mono" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.src_name)}</b></div>
+              <div class="ln dim"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.camera || '')}</span><span style="white-space:nowrap">${new Date(c.recorded_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span></div></button>`).join('') || '<p class="dim">Nothing else was shot in that stretch. Try a wider one.</p>'}</div>`}
+          </div>` : ''}
         </div>
         <div class="panel pad stack ed-side">
           <div class="field"><label for="edTitle">Title</label><input class="input" id="edTitle" maxlength="100" value="${esc(e.title)}"></div>
@@ -136,14 +149,49 @@ export function install(ctx) {
       $$('[data-mv]', row).forEach((b) => (b.onclick = () => { const j = i + +b.dataset.mv; [e.segs[i], e.segs[j]] = [e.segs[j], e.segs[i]]; e.sel = j; drawEditor(); }));
       $('[data-rm]', row).onclick = () => { e.segs.splice(i, 1); e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor(); };
     });
-    $('#edAddBtn').onclick = () => {
-      const c = e.byId[+$('#edAdd').value];
+    const addClip = (c, at = e.segs.length ? e.sel + 1 : 0) => {
+      if (!c) return;
+      e.byId[c.id] = e.byId[c.id] || c;
       const start = c.kind === 'video' ? +(c.best_start || 0).toFixed(1) : 0;
       const length = c.kind === 'video' ? +Math.max(0.5, Math.min(5, (c.best_end || c.duration || 4) - start)).toFixed(1) : 3;
-      const at = e.segs.length ? e.sel + 1 : 0;
-      e.segs.splice(at, 0, { clip_id: c.id, start, length, label: e.segs[e.sel]?.label || '' });
+      at = Math.max(0, Math.min(e.segs.length, at));
+      e.segs.splice(at, 0, { clip_id: c.id, start, length, label: e.segs[Math.min(at, e.segs.length - 1)]?.label || e.segs[e.sel]?.label || '' });
       e.sel = at; drawEditor();
     };
+    $('#edAddBtn').onclick = () => addClip(e.byId[+$('#edAdd').value]);
+    // drag a row to move it; drag a picture from "more footage" into the list to add it there
+    const list = $('#edList');
+    const where = (ev) => { const row = ev.target.closest('.ed-row'); if (!row) return e.segs.length; const b = row.getBoundingClientRect(); return +row.dataset.i + (ev.clientY > b.top + b.height / 2 ? 1 : 0); };
+    const hint = (at) => { $$('.ed-row', list).forEach((r) => r.classList.remove('drop-before', 'drop-after')); if (at == null) return; const rows = $$('.ed-row', list); if (at < rows.length) rows[at].classList.add('drop-before'); else rows[rows.length - 1]?.classList.add('drop-after'); };
+    $$('.ed-row', list).forEach((row) => {
+      row.ondragstart = (ev) => { if (ev.target.closest('input')) { ev.preventDefault(); return; } e.drag = { seg: +row.dataset.i }; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', 'clip'); row.classList.add('dragging'); };
+      row.ondragend = () => { e.drag = null; row.classList.remove('dragging'); hint(null); };
+    });
+    list.ondragover = (ev) => { if (!e.drag) return; ev.preventDefault(); ev.dataTransfer.dropEffect = e.drag.seg != null ? 'move' : 'copy'; hint(where(ev)); };
+    list.ondragleave = (ev) => { if (!list.contains(ev.relatedTarget)) hint(null); };
+    list.ondrop = (ev) => {
+      if (!e.drag) return;
+      ev.preventDefault();
+      const d = e.drag; let at = where(ev); e.drag = null;
+      if (d.seg != null) { const [s] = e.segs.splice(d.seg, 1); if (d.seg < at) at--; e.segs.splice(at, 0, s); e.sel = at; drawEditor(); } else addClip(d.clip, at);
+    };
+    const loadMore = async () => {
+      e.more.loading = true; drawEditor();
+      try { const r = await api(`/stories/${e.id}/nearby?hours=${e.more.hours}`); e.more.clips = r.clips; } catch (err) { toast(err.message); e.more.clips = []; }
+      if (e.more) { e.more.loading = false; drawEditor(); }
+    };
+    $('#edMore').onclick = () => { if (e.more) { e.more = null; drawEditor(); } else { e.more = { hours: 12, clips: [], show: '', hideUsed: true }; loadMore(); } };
+    if ($('#edMoreBox')) {
+      $('#edHours').onchange = (ev) => { e.more.hours = +ev.target.value; loadMore(); };
+      $('#edHideUsed').onchange = (ev) => { e.more.hideUsed = ev.target.checked; drawEditor(); };
+      $$('[data-mshow]', v).forEach((b) => (b.onclick = () => { e.more.show = b.dataset.mshow; drawEditor(); }));
+      $$('[data-more]', v).forEach((b) => {
+        const c = e.more.clips.find((x) => x.id === +b.dataset.more);
+        b.onclick = () => addClip(c);
+        b.ondragstart = (ev) => { e.drag = { clip: c }; ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'clip'); };
+        b.ondragend = () => { e.drag = null; hint(null); };
+      });
+    }
     $('#edTitle').oninput = (ev) => (e.title = ev.target.value);
     $('#edAspect').onchange = (ev) => (e.aspect = ev.target.value);
     $('#edLook').onchange = (ev) => (e.look = ev.target.value);
@@ -392,7 +440,7 @@ export function install(ctx) {
               <span class="dim" style="font-size:12px">Posted ${fmtDate(p.posted_at)}</span>` : ''}
             ${p.scheduled_at && p.status === 'approved' ? `<span class="dim" style="font-size:12px">Scheduled for ${new Date(p.scheduled_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
             <div class="post-acts">
-              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>
+              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>${p.kind === 'story' && p.exists ? `<a class="btn sm" href="#editor/${p.ref_id}" title="Open this video in the editor: change the clips, their order, the song. Rendering makes a new version.">Edit video</a>` : ''}
               ${p.status === 'draft' ? '<button class="btn sm ghost" data-a="skip">Skip</button><button class="btn sm primary" data-a="approve">Approve</button>' : ''}
               ${p.status === 'approved' ? '<button class="btn sm ghost" data-a="draft">Back to review</button><button class="btn sm" data-a="post" ' + (p.exists ? '' : 'disabled') + '>Post now</button><button class="btn sm primary" data-a="posted">Mark posted</button>' : ''}
               ${p.status === 'posted' ? '<button class="btn sm ghost" data-a="approved">Not posted yet</button>' : ''}

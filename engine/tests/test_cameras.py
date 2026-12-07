@@ -392,3 +392,76 @@ def test_device_kinds_and_choosing_what_to_index(cards, dji_cards, home, tmp_pat
     got = c.get("/api/find", params={"sort": "action"}).json()
     assert got["total"] == first["indexed"] and all(media.device_kind(i["camera"]) == "action" for i in got["items"])
     assert find.search(sort="phone")["total"] == 0
+
+
+def test_device_mix_footage_around_a_subject_and_nearby_footage(cards, home, tmp_path):
+    from iss import analyze, config, find, story
+
+    def clip(i, cam, kind="video", score=70):
+        return {"id": i, "kind": kind, "camera": cam, "score": score}
+    pool = [clip(i, "Sony ILCE-7CM2", score=60 + i) for i in range(1, 9)] + [clip(i, "DJI Mavic 3", score=50 + i) for i in range(11, 21)] \
+        + [clip(31, "Apple iPhone 16 Pro"), clip(41, "Sony ILCE-7CM2", kind="photo")]
+    kinds = lambda cs: [media.device_kind(c["camera"]) for c in cs if c["kind"] == "video"]  # noqa: E731
+    notes = []
+    auto = story.apply_mix(pool, {"mode": "auto"}, notes)
+    assert kinds(auto).count("camera") == 8 and kinds(auto).count("phone") == 1 and kinds(auto).count("drone") == 2   # a couple of establishing shots
+    assert {c["id"] for c in auto if media.device_kind(c["camera"]) == "drone"} == {19, 20} and "Drone shots kept" in notes[0]   # the best two
+    assert any(c["kind"] == "photo" for c in auto)                                     # photos are not touched
+    assert story.apply_mix(pool, {"mode": "asis"}) == pool and story.apply_mix(pool, None) == auto
+    assert set(kinds(story.apply_mix(pool, {"mode": "drone"}))) == {"drone"}
+    assert set(kinds(story.apply_mix(pool, {"mode": "phone"}))) == {"phone"}
+    half = kinds(story.apply_mix(pool, {"mode": "custom", "weights": {"camera": 50, "drone": 50}}))
+    assert half.count("camera") == half.count("drone") == 8 and "phone" not in half
+    some = kinds(story.apply_mix(pool, {"mode": "custom", "weights": {"camera": 80, "drone": 20, "action": 50}}))   # no action camera here
+    assert some.count("camera") == 8 and some.count("drone") == 2
+    only_drone = [c for c in pool if media.device_kind(c["camera"]) == "drone"]
+    assert story.apply_mix(only_drone, {"mode": "auto"}) == only_drone                 # a drone trip stays a drone trip
+    for bad in ({"mode": "sideways"}, {"mode": "custom", "weights": {}}):
+        with pytest.raises(ValueError):
+            story.clean_mix(bad)
+    with pytest.raises(ValueError):
+        story.apply_mix(only_drone, {"mode": "phone"})
+
+    config.save({"stories_root": str(tmp_path / "Stories")})
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "DRONE")
+    res = ingest.index_source(drive)
+    analyze.analyze_many(res["clip_ids"])
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep'")
+        cs = db.rows(con.execute("SELECT * FROM clips ORDER BY recorded_at"))
+    c = TestClient(server.app)
+    assert c.put("/api/config", json={"story_mix": {"mode": "sideways"}}).status_code == 400
+    assert c.put("/api/config", json={"story_mix": {"mode": "custom", "weights": {"camera": 60, "drone": 40}}}).status_code == 200
+    assert config.load()["story_mix"]["weights"]["drone"] == 40
+    config.save({"story_mix": {"mode": "camera"}})
+    plan = story.plan_story(cs[0]["shoot_id"], music=False)
+    used = {s["clip_id"] for sc in plan["scenes"] for s in sc["segments"]}
+    assert used and all(media.device_kind(x["camera"]) == "camera" for x in cs if x["id"] in used)
+    picked = story.plan_story(None, music=False, clip_ids=[x["id"] for x in cs])       # hand-picked: used as picked
+    assert any(media.is_drone(x["camera"]) for x in cs if x["id"] in {s["clip_id"] for sc in picked["scenes"] for s in sc["segments"]})
+    assert c.post("/api/find/story", json={"ids": [x["id"] for x in cs], "mix": {"mode": "boats"}}).status_code == 400
+
+    # a subject, and what was shot around it
+    drone = next(x for x in cs if media.is_drone(x["camera"]))
+    with db.session() as con:
+        con.execute("UPDATE shoots SET name='Sourdough morning' WHERE id=?", (drone["shoot_id"],))
+        con.execute("UPDATE clips SET shoot_id=NULL WHERE id!=?", (drone["id"],))
+        other = con.execute("INSERT INTO shoots(name, started_at) VALUES ('Kitchen', ?)", (cs[0]["recorded_at"],)).lastrowid
+        con.execute("UPDATE clips SET shoot_id=? WHERE id!=?", (other, drone["id"]))
+    alone = find.search("sourdough")
+    assert alone["total"] == 1 and not alone["around"]
+    near = find.search("sourdough", around="60")
+    assert near["around"] and near["total"] == len(cs) and near["items"][0]["at"] <= near["items"][-1]["at"]
+    assert sum(i["why"].startswith("Shot within") for i in near["items"]) == len(cs) - 1
+    assert find.search("sourdough", around="1")["total"] < len(cs)
+    assert find.search("sourdough", around="shoot")["total"] == 1                       # nothing else is in that shoot
+    assert c.get("/api/find", params={"q": "sourdough", "around": "soon"}).status_code == 400
+
+    # the editor's "more footage": what was shot around a story, from any shoot
+    st = story.render_story(story.plan_story(None, music=False, clip_ids=[x["id"] for x in cs if not media.is_drone(x["camera"])][:2]))
+    got = c.get(f"/api/stories/{st['id']}/nearby", params={"hours": 2}).json()
+    assert 2 < got["total"] <= len(cs) and sum(x["used"] for x in got["clips"]) == 2
+    assert "camera" in {x["sort"] for x in got["clips"]} and all(x["usable"] for x in got["clips"])
+    assert c.get("/api/stories/99999/nearby").status_code == 404

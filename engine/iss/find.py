@@ -222,7 +222,8 @@ FLOOR, NEAR = 0.243, 0.05  # measured on real photos with CLIP ViT-B/32: unrelat
 
 
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
-           kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None) -> dict:
+           kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None,
+           around: str | None = None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day."""
     text = (text or "").strip()
     notes: list[str] = []
@@ -258,6 +259,14 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
 
     why: dict[int, tuple[float, str]] = {}
     unindexed = 0
+    around_used = False
+    if around not in (None, "", "shoot"):
+        try:
+            if not 1 <= float(around) <= 24 * 60:
+                raise ValueError
+        except ValueError:
+            raise ValueError("around must be a number of minutes or shoot")
+    around = around or None
     if subject and pool:
         keys = [_singular(w) for w in words if w not in _FILL and len(w) > 2]  # bridges finds bridge
         for c in pool:
@@ -277,7 +286,32 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
                 notes.append(f"{unindexed} items have not been looked at by content search yet, so they can only match by name")
         else:
             notes.append("Content search is off, so the subject was matched against shoot names, places, file names and spoken words only")
-        pool = sorted((c for c in pool if c["id"] in why), key=lambda c: (-why[c["id"]][0], c["recorded_at"] or ""))
+        matched = [c for c in pool if c["id"] in why]
+        if around and matched:
+            # the subject and what surrounds it: everything else shot close to a match, or in the same shoot
+            if around == "shoot":
+                shoots = {c["shoot_id"] for c in matched}
+                near = [c for c in pool if c["id"] not in why and c["shoot_id"] in shoots]
+                said = "Shot in the same shoot"
+            else:
+                span = float(around) * 60
+                at = sorted(ingest.to_dt(c["recorded_at"]).timestamp() for c in matched)
+                import bisect
+
+                def close(c):
+                    t = ingest.to_dt(c["recorded_at"]).timestamp()
+                    i = bisect.bisect_left(at, t)
+                    return any(abs(at[j] - t) <= span for j in (i - 1, i) if 0 <= j < len(at))
+                near = [c for c in pool if c["id"] not in why and close(c)]
+                said = f"Shot within {int(float(around))} minutes of a match"
+            for c in near:
+                why[c["id"]] = (0.0, said)
+            if near:
+                notes.append(f"{len(matched)} match “{subject}”; {len(near)} more were shot around them and are included, in the order they were shot")
+            pool = sorted(matched + near, key=lambda c: (c["recorded_at"] or "", c["id"]))
+            around_used = True
+        else:
+            pool = sorted(matched, key=lambda c: (-why[c["id"]][0], c["recorded_at"] or ""))
 
     from . import story
     items = [{"id": c["id"], "kind": c["kind"], "shoot_id": c["shoot_id"], "shoot": c.get("shoot"), "name": c["src_name"],
@@ -287,6 +321,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
+            "around": bool(around_used),
             "devices": cams, "total": len(items), "videos": sum(1 for i in items if i["kind"] == "video"),
             "photos": sum(1 for i in items if i["kind"] == "photo"), "usable": sum(1 for i in items if i["usable"]),
             "shoots": len({i["shoot_id"] for i in items}), "by_device": dict(by_cam.most_common()),

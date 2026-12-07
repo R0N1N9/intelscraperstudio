@@ -13,7 +13,7 @@ export function install(ctx) {
     draw();   // show the choice and "Searching" at once; the results follow
     const p = new URLSearchParams();
     if (f.q.trim()) p.set('q', f.q.trim());
-    for (const k of ['start', 'end', 'device', 'kind', 'sort']) if (f[k]) p.set(k, f[k]);
+    for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around']) if (f[k]) p.set(k, f[k]);
     try {
       const res = await api('/find?' + p);
       if (mine !== asked) return;   // a newer choice was made while this one was on its way
@@ -33,7 +33,7 @@ export function install(ctx) {
       return;
     }
     const groups = new Map();
-    for (const i of r.items) { const k = r.subject ? 'Best matches first' : i.day; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+    for (const i of r.items) { const k = r.subject && !r.around ? 'Best matches first' : i.day; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
     const card = (i) => `<button class="clip fd ${f.picked.has(i.id) ? 'sel' : ''} ${i.final === 'reject' ? 'rejected' : ''}" data-pick="${i.id}" aria-pressed="${f.picked.has(i.id)}" title="${esc(i.name)}${i.usable ? '' : ' · not ready for a video (rejected, a near-duplicate, still being analyzed or its drive is not connected)'}">
         <div class="frame">${i.thumb ? `<img src="/api/clips/${i.id}/thumb" alt="" loading="lazy">` : '<div class="ph">No picture yet</div>'}<span class="badge b-tl">${i.kind === 'photo' ? 'Photo' : fmtDur(i.duration)}</span>${i.score != null ? `<span class="badge b-tr">${i.score}</span>` : ''}${f.picked.has(i.id) ? '<span class="badge b-br tick">✓ In the video</span>' : ''}</div>
         <div class="ln"><b class="mono" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.name)}</b></div>
@@ -50,7 +50,7 @@ export function install(ctx) {
       </div>
       <div class="panel pad stack" id="fdBuild">
         <div class="t"><span class="eyebrow">Stitch a video</span><h2>Make one video from ${plural(chosen.length, 'item')}</h2>
-          <span class="muted" style="font-size:13px">Click a picture below to take it out or put it in. The best moment of each clip is used, in the order it was shot, cut to the music. For a photo reel, press <b style="font-weight:500">Photos only</b>; photos you edited or touched up are shown with their edit.</span></div>
+          <span class="muted" style="font-size:13px">Click a picture below to take it out or put it in. Hold <kbd>Shift</kbd> or <kbd>Ctrl</kbd> and click another to select everything in between, or press and drag across pictures. The best moment of each clip is used, in the order it was shot, cut to the music. For a photo reel, press <b style="font-weight:500">Photos only</b>; photos you edited or touched up are shown with their edit.</span></div>
         <div class="fd-form">
           <div class="field"><label for="fdTitle">Title</label><input class="input" id="fdTitle" maxlength="120" value="${esc(f.title ?? r.title)}"></div>
           <div class="field"><label for="fdLen">Length</label><select class="input" id="fdLen">${[['', 'Automatic'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [180, '3 minutes'], [300, '5 minutes']].map(([v, l]) => `<option value="${v}" ${String(f.seconds || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -65,6 +65,7 @@ export function install(ctx) {
           <div class="field"><label for="fdHold">Each photo stays for</label><select class="input" id="fdHold">${[['', 'Automatic'], [1, '1 second'], [1.5, '1½ seconds'], [2.5, '2½ seconds'], [4, '4 seconds'], [6, '6 seconds']].map(([v, l]) => `<option value="${v}" ${String(f.hold || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdShutter" ${f.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in <span class="dim">(for photo reels and galleries)</span></label>
           <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdSfx" ${f.sfx ?? state.status?.config?.story_sfx ? 'checked' : ''}> Add sound effects where they fit <span class="dim">(atmosphere under silent shots, a whoosh between scenes)</span></label>
+          <div class="field" style="grid-column:1/-1"><label for="fdMix">Which devices the film comes from</label>${ctx.mixHtml('fdMix', f.mix || null, 'Exactly what I selected')}</div>
           <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -75,9 +76,29 @@ export function install(ctx) {
         </div>
         <div data-jobs="story" hidden></div>
       </div>
-      ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
-    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; };
-    $$('[data-pick]', el).forEach((b) => (b.onclick = () => { keep(); const id = +b.dataset.pick; f.picked.has(id) ? f.picked.delete(id) : f.picked.add(id); const y = $('#main').scrollTop; drawResults(); $('#main').scrollTop = y; }));
+      ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject && !r.around ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
+    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
+    ctx.mixWire('fdMix');
+    // Picking: a click toggles one; Shift or Ctrl and a click selects everything between it and the last one clicked;
+    // pressing and dragging across pictures puts them all in (or takes them all out, if the first one was in).
+    const tiles = $$('[data-pick]', el), order = tiles.map((b) => +b.dataset.pick);
+    const redraw = () => { keep(); const y = $('#main').scrollTop; drawResults(); $('#main').scrollTop = y; };
+    const mark = (b, on) => { const id = +b.dataset.pick; on ? f.picked.add(id) : f.picked.delete(id); b.classList.toggle('sel', on); };
+    let paint = null;
+    const endPaint = () => { removeEventListener('pointerup', endPaint); const p = paint; paint = null; if (p?.moved) { f.skipClick = true; setTimeout(() => (f.skipClick = false), 0); f.last = p.lastId; redraw(); } };
+    tiles.forEach((b) => {
+      const id = +b.dataset.pick;
+      b.onpointerdown = (ev) => { if (ev.button || ev.pointerType === 'touch' || ev.shiftKey || ev.ctrlKey || ev.metaKey) return; paint = { on: !f.picked.has(id), from: b, moved: false, lastId: id }; addEventListener('pointerup', endPaint); };
+      b.onpointerenter = (ev) => { if (!paint || !(ev.buttons & 1) || b === paint.from) return; if (!paint.moved) { paint.moved = true; mark(paint.from, paint.on); } mark(b, paint.on); paint.lastId = id; };
+      b.ondragstart = (ev) => ev.preventDefault();
+      b.onclick = (ev) => {
+        if (f.skipClick) return;
+        const a = order.indexOf(f.last), z = order.indexOf(id);
+        if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && a >= 0 && a !== z) for (const x of order.slice(Math.min(a, z), Math.max(a, z) + 1)) f.picked.add(x);
+        else f.picked.has(id) ? f.picked.delete(id) : f.picked.add(id);
+        f.last = id; redraw();
+      };
+    });
     const set = (ids) => { keep(); f.picked = new Set(ids); drawResults(); };
     $('#fdAll').onclick = () => set(r.items.filter((i) => i.usable).map((i) => i.id));
     $('#fdNone').onclick = () => set([]);
@@ -89,7 +110,7 @@ export function install(ctx) {
       try {
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null } });
         toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;
@@ -107,6 +128,7 @@ export function install(ctx) {
       <div class="panel pad stack">
         <form id="fdForm" class="row-in" style="display:flex;gap:8px"><input class="input" id="fdQ" value="${esc(f.q)}" placeholder="Try: Dec 2024 · surfing last summer · drone sunsets 2023 · photos of waterfalls" aria-label="What are you looking for?" autocomplete="off">
           <select class="input" id="fdKind" style="width:auto;flex:none" aria-label="Kind"><option value="">Videos and photos</option><option value="video" ${f.kind === 'video' ? 'selected' : ''}>Videos</option><option value="photo" ${f.kind === 'photo' ? 'selected' : ''}>Photos</option></select>
+          <select class="input" id="fdAround" style="width:auto;flex:none" aria-label="What to include around a subject" title="When you name a subject (“me making bread”), also bring in what was shot around it: the room, the table, the walk there.">${[['', 'Only what matches the subject'], ['15', 'Plus what was shot within 15 minutes'], ['60', 'Plus what was shot within an hour'], ['180', 'Plus what was shot within 3 hours'], ['shoot', 'Plus the rest of the same shoot']].map(([k, l]) => `<option value="${k}" ${(f.around || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <button class="btn primary" style="flex:none">Find</button>${f.res ? '<button type="button" class="btn ghost" id="fdClear" style="flex:none">Clear</button>' : ''}</form>
         <span class="dim" style="font-size:12.5px">Type a time, a subject, a camera, or any mix of them. Times can be a month, a year, a season, a day, or a stretch such as “June 2023 to August 2023” or “last 3 months”.</span>
         ${years.size ? `<div class="stack" style="gap:6px"><span class="eyebrow">By month</span>${[...years].map(([y, ms]) => `<div class="fd-year"><button class="chip ${f.start === y + '-01-01' && f.end === (+y + 1) + '-01-01' ? 'on' : ''}" data-year="${y}"><b>${y}</b></button>${MONTH.map((n, i) => { const m = ms.get(i + 1); return m ? `<button class="chip ${active(m.month) ? 'on' : ''}" data-month="${m.month}" title="${plural(m.videos, 'video')}, ${plural(m.photos, 'photo')}">${n} <b>${m.videos + m.photos}</b></button>` : `<span class="chip off">${n}</span>`; }).join('')}</div>`).join('')}</div>` : ''}
@@ -116,9 +138,10 @@ export function install(ctx) {
       </div>
       <div id="fdBusy" class="loading" ${f.busy ? '' : 'hidden'}><div class="meter busy"><i style="width:35%"></i></div><span class="dim">Searching your library…</span></div>
       <div id="fdResults" class="stack ${f.busy ? 'stale' : ''}"></div>`;
-    $('#fdForm').onsubmit = (ev) => { ev.preventDefault(); f.q = $('#fdQ').value; f.kind = $('#fdKind').value; f.title = null; run(); };
+    $('#fdForm').onsubmit = (ev) => { ev.preventDefault(); f.q = $('#fdQ').value; f.kind = $('#fdKind').value; f.around = $('#fdAround').value; f.title = null; run(); };
+    $('#fdAround').onchange = () => { f.around = $('#fdAround').value; f.q = $('#fdQ').value; if (f.res?.subject || f.q.trim()) run(); };
     $('#fdKind').onchange = () => { f.kind = $('#fdKind').value; f.q = $('#fdQ').value; run(); };
-    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', kind: '', res: null, title: null }); draw(); };
+    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', around: '', kind: '', res: null, title: null }); draw(); };
     const span = (a, b) => { f.q = $('#fdQ').value; f.title = null; if (f.start === a && f.end === b) { f.start = f.end = ''; } else { f.start = a; f.end = b; } run(); };
     $$('[data-month]', v).forEach((b) => (b.onclick = () => span(b.dataset.month + '-01', nextMonth(b.dataset.month))));
     $$('[data-year]', v).forEach((b) => (b.onclick = () => span(b.dataset.year + '-01-01', (+b.dataset.year + 1) + '-01-01')));

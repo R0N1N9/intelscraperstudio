@@ -503,3 +503,17 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .kind-row input{margin-top:3px;accent-color:var(--accent)}
 .kind-row span{display:flex;flex-direction:column;gap:2px}
 .kind-row small{color:var(--mute);font-size:12px}
+
+/* device mix, editor drag and drop */
+.mix{display:grid;gap:6px;max-width:420px;margin-top:8px}
+.mix[hidden]{display:none}
+.mix label{display:grid;grid-template-columns:110px 1fr 44px;gap:10px;align-items:center;font-size:12.5px}
+.mix input[type=range]{accent-color:var(--accent);width:100%}
+.mix b{text-align:right;font-weight:500}
+.ed-grip{cursor:grab;color:var(--mute);font-size:15px;line-height:1;user-select:none}
+.ed-row.dragging{opacity:.4}
+.ed-row.drop-before{box-shadow:inset 0 3px 0 var(--accent)}
+.ed-row.drop-after{box-shadow:inset 0 -3px 0 var(--accent)}
+.ed-more{max-height:46vh;overflow:auto}
+.ed-more .clip{cursor:grab}
+.clip.fd{user-select:none}

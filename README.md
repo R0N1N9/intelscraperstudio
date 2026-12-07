@@ -158,6 +158,14 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Phones, drones, action cameras, cameras.** Videos and photos from a phone are indexed like any others: the app reads the device from each file (an iPhone or Android phone writes its make and model into its videos and photos) and sorts every device into cameras, phones and tablets, drones, action cameras, or unknown. Find & build has *By kind of device* next to *By device*. When you index a drive, *What to index* asks which kinds to take in; files from the kinds you leave out are skipped and can be taken in later by indexing the same drive again.
 
+**Selecting in Find & build.** Click a picture to put it in or take it out. Hold Shift or Ctrl and click another to select everything in between, or press and drag across pictures.
+
+**A subject and what surrounds it.** Type what the video is of ("me making bread") and choose *Plus what was shot within 15 minutes / an hour / 3 hours* or *Plus the rest of the same shoot*. The matches and the footage around them come back together, in the order they were shot, so the video has the moment and its atmosphere.
+
+**Which devices a story uses.** Settings has *Which devices a story takes its film from*: mostly camera with a few drone establishing shots (the default: drone shots are kept to the best one in five, never fewer than two), everything as shot, camera only, phone only, drone only, action camera only, or your own mix with a slider per kind. Find & build has the same menu for a video made from clips you picked.
+
+**Editing a story.** In the Video editor, drag a clip by its row to move it. *Select more footage…* opens what was shot around the story (within 2 hours up to 2 weeks, from any shoot, filtered by video, photos or kind of device): drag a picture into the list or click it to add it. A video post in Approve posts has *Edit video*, which opens it in the editor.
+
 **What indexing makes.** Stories made while indexing are cut from video only. Settings has *Stories made while indexing are cut from* (video only, video with photos set between the clips, or film and photos as they come) and the *Make photo compilations while indexing* switch.
 
 **Small things.** Quit is red and Restart is amber, and both ask before they act, as does cancelling a task. *Mark cuts* in the music library is a filled button. The story list in the Video editor shows each story's thumbnail and the whole row opens it. Video posts in Approve posts play in place with the play button.

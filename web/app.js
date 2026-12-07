@@ -194,6 +194,29 @@ async function startImport(path) {
   try { await api('/import', { method: 'POST', body: { path } }); toast('Import started. Your card is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
+// Which devices a story draws its film from: a menu, and sliders for your own mix.
+const MIX_MODES = [['auto', 'Mostly camera, a few drone establishing shots'], ['asis', 'Everything, as it was shot'], ['camera', 'Camera only'], ['phone', 'Phone only'], ['drone', 'Drone only'], ['action', 'Action camera only'], ['custom', 'My own mix…']];
+const MIX_KINDS = [['camera', 'Camera'], ['phone', 'Phone'], ['drone', 'Drone'], ['action', 'Action camera']];
+const MIX0 = { camera: 70, phone: 10, drone: 15, action: 5 };
+function mixHtml(id, mix, first = null) {
+  const mode = mix ? mix.mode || 'auto' : '', w = { ...MIX0, ...(mix?.weights || {}) };
+  const sum = MIX_KINDS.reduce((a, [k]) => a + (+w[k] || 0), 0) || 1;
+  return `<select class="input" id="${id}" style="max-width:420px">${first ? `<option value="">${first}</option>` : ''}${MIX_MODES.map(([k, l]) => `<option value="${k}" ${mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <div class="mix" id="${id}W" ${mode === 'custom' ? '' : 'hidden'}>${MIX_KINDS.map(([k, l]) => `<label><span>${l}</span><input type="range" min="0" max="100" step="5" value="${+w[k] || 0}" data-mix="${k}" aria-label="${l} share"><b class="mono" data-mixp="${k}">${Math.round((100 * (+w[k] || 0)) / sum)}%</b></label>`).join('')}
+      <small class="dim">The best clips of each kind are kept in these proportions. A kind the footage does not have is passed over.</small></div>`;
+}
+function mixRead(id) {
+  const mode = $('#' + id)?.value;
+  if (!mode) return null;
+  return { mode, weights: Object.fromEntries($$(`#${id}W [data-mix]`).map((x) => [x.dataset.mix, +x.value])) };
+}
+function mixWire(id, onChange = () => {}) {
+  const box = $(`#${id}W`);
+  if (!box) return;
+  const shares = () => { const xs = $$('[data-mix]', box), sum = xs.reduce((a, x) => a + +x.value, 0) || 1; xs.forEach((x) => { $(`[data-mixp="${x.dataset.mix}"]`, box).textContent = Math.round((100 * +x.value) / sum) + '%'; }); };
+  $('#' + id).onchange = () => { box.hidden = $('#' + id).value !== 'custom'; onChange(); };
+  $$('[data-mix]', box).forEach((x) => (x.oninput = () => { shares(); onChange(); }));
+}
 const DEVICE_KINDS = [['camera', 'Cameras', 'Sony, Canon, Fujifilm and other cameras'], ['phone', 'Phones and tablets', 'iPhone, Pixel, Galaxy and other phones'], ['drone', 'Drones', 'Mavic, Mini, Air and other drones'], ['action', 'Action cameras', 'GoPro, Osmo Action, Insta360'], ['unknown', 'Unknown devices', 'files that do not say what made them']];
 // Before indexing: which sorts of device to take in. Resolves to a list, null for everything, or false if cancelled.
 function askDeviceKinds(path) {
@@ -1527,6 +1550,7 @@ render.settings = () => {
       ${sw('swVerify', c.verify_copies, 'Verify every copy', 'Re-reads each copied file and compares it with the card. Slower, but you can trust the backup.')}
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available. Turning this off makes analysis much faster; clips then play from the original files while reviewing.')}
       <div class="field"><label for="anWorkers">Files analyzed at the same time</label><select class="input" id="anWorkers" style="max-width:260px">${[[0, 'Automatic (from this computer’s processor)'], [1, '1 (slowest, lightest on the PC)'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8']].map(([k, n]) => `<option value="${k}" ${(c.analyze_workers || 0) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label for="stMix">Which devices a story takes its film from</label>${mixHtml('stMix', c.story_mix || { mode: 'auto' })}<span class="dim" style="font-size:12px">Used when the app chooses the clips: stories made while indexing, <i>Build story</i> and <i>Describe the edit</i>. A video you make from clips you picked yourself uses what you picked, unless you choose a mix there.</span></div>
       <div class="field"><label for="idxUse">Stories made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Stories screen.</span></div>
       ${sw('swPhotoStories', c.index_photo_stories, 'Make photo compilations while indexing', 'Off: indexing makes stories from film only, and shoots that hold only photos wait for the “Make photo compilations” button on the Stories screen.')}
       <div class="field"><label for="shakeRule">Judge shake in video clips by</label><select class="input" id="shakeRule" style="max-width:420px"><option value="best" ${(c.shake_rule || 'best') === 'best' ? 'selected' : ''}>The best moment only (run-and-gun: move, settle, stop)</option><option value="whole" ${c.shake_rule === 'whole' ? 'selected' : ''}>The whole clip</option></select><span class="dim" style="font-size:12px">With “best moment”, a clip that shakes on the way in is kept if it settles for a couple of seconds, and that settled part is what stories use. Changing this re-scores every clip in a few seconds; your own Keep and Reject calls stay.</span></div>
@@ -1564,10 +1588,11 @@ render.settings = () => {
       <dt>Library</dt><dd>${state.status?.counts?.clips ?? 0} files · ${fmtBytes(state.status?.counts?.bytes)}</dd>
       <dt>Version</dt><dd>${esc(state.status?.version || '')}</dd></dl></div>`;
   $$('.switch', v).forEach((s) => (s.onclick = () => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true')));
+  mixWire('stMix');
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };
@@ -1737,7 +1762,7 @@ function drawTopo() {
 }
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
-installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS });
+installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked });
 
 // ------------------------------------------------------------ boot
