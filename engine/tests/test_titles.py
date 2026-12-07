@@ -215,3 +215,15 @@ def test_quit_and_restart(home, monkeypatch):
     assert fake.should_exit and left == [lifecycle.RESTART]
     assert jobs.get(job["id"])["status"] == "cancelled"
     assert c.post("/api/app/quit").json()["restart"] is False
+
+
+def test_usage_meters(home):
+    """Processor and memory in use, by the app and the whole computer, for the sidebar."""
+    from fastapi.testclient import TestClient
+    from iss import server, usage
+    with TestClient(server.app) as client:
+        r = client.get("/api/usage").json()
+    u = r["usage"]
+    assert "gpu" in r and u["pc"]["cores"] >= 1 and u["pc"]["ram_total"] > u["app"]["ram"] > 10_000_000
+    assert 0 <= u["app"]["cpu"] <= 100 and 0 <= u["pc"]["cpu"] <= 100 and u["app"]["threads"] >= 1
+    assert u["jobs"] == {"running": 0, "waiting": 0} and u["app"]["helpers"] == len(usage._procs) - 1

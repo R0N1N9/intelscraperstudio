@@ -37,6 +37,14 @@
         <div class="row"><b style="font-weight:600"><span class="dot" id="devDot"></span>This PC</b><span class="dim mono" id="devOs"></span></div>
         <div class="row muted"><span id="gpuName">Checking GPU…</span><span class="mono" id="gpuPct"></span></div>
         <div class="meter"><i id="gpuBar" style="width:0%"></i></div>
+        <div class="row muted" id="vramRow" hidden><span>Graphics memory</span><span class="mono" id="vramTxt"></span></div>
+        <div id="useBox" hidden>
+          <div class="row muted" id="cpuRow"><span>Processor, this app</span><span class="mono" id="cpuTxt"></span></div>
+          <div class="meter two"><i id="cpuPc" class="back"></i><i id="cpuBar"></i></div>
+          <div class="row muted" id="ramRow"><span>Memory, this app</span><span class="mono" id="ramTxt"></span></div>
+          <div class="meter two"><i id="ramPc" class="back"></i><i id="ramBar"></i></div>
+          <div class="row dim" id="busyRow"><span id="busyTxt"></span></div>
+        </div>
         <div class="row dim"><span>Library drive</span><span class="mono" id="diskTxt">–</span></div>
       </div>
       <div class="app-btns"><button class="btn sm" id="appRestart" title="Stop the app and start it again, for example after an update">Restart</button><button class="btn sm" id="appQuit" title="Stop the app. Start it again with run.bat (Windows) or Start intelscraperstudio.command (Mac).">Quit</button></div>

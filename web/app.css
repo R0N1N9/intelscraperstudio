@@ -457,3 +457,8 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
 .ex-row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
 .ex-row label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)}
 .ex-row label[hidden]{display:none}
+#useBox{display:flex;flex-direction:column;gap:6px}
+#useBox[hidden]{display:none}
+.meter.two{position:relative}
+.meter.two i{position:absolute;left:0;top:0}
+.meter.two i.back{background:var(--mute);opacity:.45}

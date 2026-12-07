@@ -506,20 +506,24 @@ function drawDetail() {
       <div style="display:flex;gap:6px;flex-wrap:wrap"><select class="input sm" id="cxPart" aria-label="Which part" style="width:auto">${c.best_end ? '<option value="best">Best moment</option>' : ''}<option value="whole">Whole clip</option></select>
         <select class="input sm" id="cxShape" aria-label="Shape" style="width:auto">${[['16:9', 'Wide 16:9'], ['9:16', 'Vertical 9:16'], ['1:1', 'Square']].map(([k, l]) => `<option value="${k}" ${(state.cxShape || '16:9') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button class="btn sm primary" id="cxGo" ${c.status === 'analyzed' ? '' : 'disabled'}>Export</button></div>
-      <span class="dim" id="cxOut" style="font-size:12px;overflow-wrap:anywhere">A new 1080p video file in Clips inside your Stories folder. The original is not changed.</span></div>`;
+      <span class="dim" id="cxOut" style="font-size:12px;overflow-wrap:anywhere">${state.cxBusy?.[c.id] ? 'Exporting…' : 'A new 1080p video file in Clips inside your Stories folder. The original is not changed.'}</span></div>`;
+  state.cxDone ||= {}; state.cxBusy ||= {};
+  const cxShown = (r) => { const o = $('#cxOut'); if (!o) return; o.innerHTML = `Saved ${r.seconds} s to <span class="mono">${esc(r.path)}</span> <button class="btn ghost sm" id="cxShow">Show file</button>`; $('#cxShow').onclick = () => api('/exports/reveal', { method: 'POST', body: { path: r.path } }).catch((err) => toast(err.message)); };
+  if (state.cxDone[c.id]) cxShown(state.cxDone[c.id]);
+  if (state.cxBusy[c.id]) $('#cxGo').disabled = true;
   $('#cxShape').onchange = (e) => { state.cxShape = e.target.value; };
   $('#cxGo').onclick = async (e) => {
-    const btn = e.target, out = $('#cxOut'); btn.disabled = true;
+    const btn = e.target, out = $('#cxOut'); btn.disabled = true; state.cxBusy[c.id] = true;
+    const here = () => state.clips[0] && visible()[state.sel]?.id === c.id && $('#cxOut');   // still looking at this clip
     try {
       let j = await api(`/clips/${c.id}/export`, { method: 'POST', body: { part: $('#cxPart').value, aspect: $('#cxShape').value } });
       out.textContent = 'Exporting…'; pollJobs(true);
       while (!['done', 'error', 'cancelled'].includes(j.status)) { await new Promise((r) => setTimeout(r, 700)); j = await api('/jobs/' + j.id); }
-      if (!out.isConnected) { if (j.status === 'done') toast('Clip exported to ' + j.result.path); return; }
-      if (j.status !== 'done') { out.textContent = j.error || 'Stopped before it finished.'; btn.disabled = false; return; }
-      out.innerHTML = `Saved ${j.result.seconds} s to <span class="mono">${esc(j.result.path)}</span> <button class="btn ghost sm" id="cxShow">Show file</button>`;
-      $('#cxShow').onclick = () => api('/exports/reveal', { method: 'POST', body: { path: j.result.path } }).catch((err) => toast(err.message));
-      btn.disabled = false; toast('Clip exported');
-    } catch (err) { toast(err.message); btn.disabled = false; }
+      delete state.cxBusy[c.id];
+      if (j.status !== 'done') { toast(j.error || 'The export stopped before it finished.'); if (here()) { $('#cxOut').textContent = j.error || 'Stopped before it finished.'; $('#cxGo').disabled = false; } return; }
+      state.cxDone[c.id] = j.result; toast('Clip exported');
+      if (here()) { cxShown(j.result); $('#cxGo').disabled = false; }
+    } catch (err) { delete state.cxBusy[c.id]; toast(err.message); if (btn.isConnected) btn.disabled = false; }
   };
   $('#dK').onclick = () => setVerdict('keep');
   $('#dX').onclick = () => setVerdict('reject');
@@ -1455,6 +1459,10 @@ render.settings = () => {
     <div class="panel pad stack" style="max-width:760px"><h2>System</h2>
       <dl class="kv"><dt>FFmpeg</dt><dd>${state.status?.ffmpeg ? 'Installed' : 'Missing. Install with: winget install Gyan.FFmpeg'}</dd>
       <dt>GPU</dt><dd>${esc(state.status?.gpu?.name || 'No NVIDIA GPU detected')}</dd>
+      <dt>This app now</dt><dd id="sysUse">Measuring…</dd>
+      <dt>Whole computer</dt><dd id="sysPc">Measuring…</dd>
+      <dt>Previews and catalog</dt><dd id="sysCache">Measuring…</dd>
+      <dt>Library drive</dt><dd>${state.status?.disk ? `${fmtBytes(state.status.disk.free)} free of ${fmtBytes(state.status.disk.total)}` : 'Not found'}</dd>
       <dt>Library</dt><dd>${state.status?.counts?.clips ?? 0} files · ${fmtBytes(state.status?.counts?.bytes)}</dd>
       <dt>Version</dt><dd>${esc(state.status?.version || '')}</dd></dl></div>`;
   $$('.switch', v).forEach((s) => (s.onclick = () => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true')));
@@ -1525,6 +1533,32 @@ async function refreshStatus() {
     $('#devDot').classList.toggle('off', !s.ffmpeg);
     $('#diskTxt').textContent = s.disk ? `${fmtBytes(s.disk.used)} / ${fmtBytes(s.disk.total)}` : '–';
   } catch { $('#devDot').classList.add('off'); }
+}
+async function refreshUsage() {
+  if (document.hidden) return;
+  try {
+    const { usage: u, gpu: g } = await api('/usage');
+    if (g) {
+      $('#gpuPct').textContent = g.util + '%'; $('#gpuBar').style.width = g.util + '%';
+      $('#vramRow').hidden = !g.mem_total; $('#vramTxt').textContent = `${(g.mem_used / 1024).toFixed(1)} / ${(g.mem_total / 1024).toFixed(0)} GB`;
+    }
+    $('#useBox').hidden = !u;
+    if (!u) return;
+    state.usage = u;
+    const pct = (a, b) => Math.min(100, Math.round((a / b) * 100)) + '%';
+    $('#cpuTxt').textContent = `${Math.round(u.app.cpu)}%`;
+    $('#cpuBar').style.width = Math.min(100, u.app.cpu) + '%'; $('#cpuPc').style.width = Math.min(100, u.pc.cpu) + '%';
+    $('#cpuRow').title = `This app is keeping about ${u.app.cores_busy} of ${u.pc.cores} processor cores busy. The whole computer is at ${Math.round(u.pc.cpu)}% (the faint bar).`;
+    $('#ramTxt').textContent = fmtBytes(u.app.ram);
+    $('#ramBar').style.width = pct(u.app.ram, u.pc.ram_total); $('#ramPc').style.width = pct(u.pc.ram_used, u.pc.ram_total);
+    $('#ramRow').title = `This app holds ${fmtBytes(u.app.ram)}. The whole computer uses ${fmtBytes(u.pc.ram_used)} of ${fmtBytes(u.pc.ram_total)} (the faint bar); ${fmtBytes(u.pc.ram_free)} is free.`;
+    const tools = Object.entries(u.app.helper_names).map(([n, c]) => (c > 1 ? `${c} × ${n}` : n)).join(', ');
+    $('#busyTxt').textContent = u.jobs.running || u.jobs.waiting ? `${plural(u.jobs.running, 'job')} running${u.jobs.waiting ? `, ${u.jobs.waiting} waiting` : ''}${tools ? ` · ${tools}` : ''}` : 'Idle';
+    const sys = $('#sysUse');
+    if (sys) sys.textContent = `Processor ${Math.round(u.app.cpu)}% (about ${u.app.cores_busy} of ${u.pc.cores} cores) · Memory ${fmtBytes(u.app.ram)} · ${plural(u.app.threads, 'thread')} · ${plural(u.app.helpers, 'helper program')}${tools ? ` (${tools})` : ''}`;
+    if ($('#sysPc')) $('#sysPc').textContent = `Processor ${Math.round(u.pc.cpu)}% · Memory ${fmtBytes(u.pc.ram_used)} of ${fmtBytes(u.pc.ram_total)}, ${fmtBytes(u.pc.ram_free)} free`;
+    if ($('#sysCache') && u.cache_bytes != null) $('#sysCache').textContent = fmtBytes(u.cache_bytes);
+  } catch { /* the next look will do */ }
 }
 async function refreshShoots() {
   state.shoots = await api('/shoots');
@@ -1616,4 +1650,5 @@ const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, 
   route();
   pollJobs(); pollSources(); installDrop();
   setInterval(refreshStatus, 5000);
+  refreshUsage(); setInterval(refreshUsage, 2000);
 })();

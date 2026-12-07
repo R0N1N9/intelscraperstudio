@@ -192,3 +192,5 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   that spans years has coarse bars; pick a shoot first for a finer strip.
 - **Exporting one clip** re-encodes it to 1080p at 30 fps like a story does; it is not a copy at the camera's own
   resolution. Log footage gets the same quick normalise as previews, not a LUT.
+- **Usage meters** need `psutil` (in requirements.txt; without it they stay hidden). On Windows a helper program
+  that starts and ends between two readings (2 seconds apart) is not counted. Disk read and write speed is not shown.

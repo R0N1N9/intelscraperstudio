@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, vision
+from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -124,6 +124,12 @@ def status():
         counts["stories"] = con.execute("SELECT COUNT(*) FROM stories").fetchone()[0]
     return {"version": __version__, "platform": sys.platform, "gpu": _gpu(), "disk": disk, "counts": counts,
             "ffmpeg": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")), "config": cfg}
+
+
+@app.get("/api/usage")
+def app_usage():
+    """Processor, memory and graphics card in use right now, by the app and by the whole computer."""
+    return {"usage": usage.snapshot(), "gpu": _gpu()}
 
 
 class Settings(BaseModel):
