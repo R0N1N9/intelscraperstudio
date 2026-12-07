@@ -210,6 +210,7 @@ export function install(ctx) {
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
         <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Cancel</a><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
+        <button class="btn sm key" id="edFresh" title="A fresh version of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed.">Regenerate…</button>
         <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. It is made as a new version from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
         <button class="btn sm" id="edResolve" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Export to Resolve</button>
@@ -305,6 +306,7 @@ export function install(ctx) {
     });
     $('#edPlayAll').onclick = () => playAll(e);
     $$('[data-blk]', v).forEach((b) => (b.onclick = () => { e.sel = +b.dataset.blk; drawEditor(); const r = $(`.ed-row[data-i="${e.sel}"]`); if (r) r.scrollIntoView({ block: 'nearest' }); }));
+    $('#edFresh').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a fresh version is made from the saved one'); window.freshDialog(s.id, s.title); } catch (err) { toast(err.message); } };
     $('#edLen').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: the new length is cut from the saved version'); window.lengthDialog(s.id, s.duration, s.title); } catch (err) { toast(err.message); } };
     $('#edCutOpen').onclick = () => { const o = $('#ecOpen'); if (o) { o.click(); } const box = $('#ecBox') || o; if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
     $('#edResolve').onclick = () => api(`/stories/${e.id}/timeline`, { method: 'POST' }).then((r) => toast(`Saved the timeline${r.missing?.length ? `, but ${plural(r.missing.length, 'source file')} can’t be found right now` : ''}. In DaVinci Resolve: File → Import → Timeline, and choose the .xml file beside the video.`)).catch((err) => toast(err.message));

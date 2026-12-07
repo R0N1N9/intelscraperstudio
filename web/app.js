@@ -1294,6 +1294,29 @@ function lengthDialog(id, now, title) {
   show(); r.focus();
 }
 window.lengthDialog = lengthDialog;
+// Regenerate: a fresh version of a video with the same song, in the order it was shot.
+function freshDialog(id, title) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Regenerate" style="max-width:560px">
+    <div class="head"><div class="t"><h2>Regenerate</h2><span class="dim" style="font-size:12.5px">${esc(title || '')}</span></div></div>
+    <span class="dim" style="font-size:12.5px">Makes a new version beside this one. The song, the shape and the look stay. Shots are put in the order they were filmed, earliest first.</span>
+    <div class="stack" style="gap:6px">
+      <label class="kind-row"><input type="radio" name="fr" value="cuts" checked><span><b>Freshen the cuts</b><small>The same footage. Strong, steady shots run a little longer, weaker ones shorter, and some clips show another good moment. The length stays what it is.</small></span></label>
+      <label class="kind-row"><input type="radio" name="fr" value="more"><span><b>Bring in more from around that time</b><small>Adds the best unused footage shot near it, each where it belongs in time. The video gets longer.</small></span></label>
+      <label class="kind-row"><input type="radio" name="fr" value="both"><span><b>Both</b><small>Retimed cuts and more footage.</small></span></label></div>
+    <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">More footage comes from within <select class="input sm" data-h style="width:auto">${[[2, '2 hours'], [6, '6 hours'], [24, 'a day'], [72, '3 days'], [168, 'a week']].map(([v, l]) => `<option value="${v}" ${v === 6 ? 'selected' : ''}>${l}</option>`).join('')}</select> of it</label>
+    <div class="row-sw"><span></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Regenerate</button></span></div></div>`;
+  document.body.append(bg);
+  const close = () => bg.remove();
+  $('[data-cancel]', bg).onclick = close;
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  $('[data-ok]', bg).onclick = async () => {
+    try { await api(`/stories/${id}/refresh`, { method: 'POST', body: { how: $('[name="fr"]:checked', bg).value, hours: +$('[data-h]', bg).value } }); close(); toast('Making a fresh version. It appears on the Stories screen when it is done.'); pollJobs(true); }
+    catch (e) { toast(e.message); }
+  };
+}
+window.freshDialog = freshDialog;
 const resolveSay = (r) => `${r.missing.length ? `Saved, but ${plural(r.missing.length, 'source file')} can’t be found right now: plug the drive in before opening it. ` : ''}In DaVinci Resolve: File → Import → Timeline, and choose the .xml file. It opens with your original clips${r.music ? ' and the music on its own track' : ''}. Premiere Pro opens the same file.`;
 async function exportResolve(id) {
   try { const r = await api(`/stories/${id}/timeline`, { method: 'POST' }); toast(resolveSay(r)); } catch (e) { toast(e.message); }
@@ -1469,7 +1492,11 @@ render.stories = () => {
   const SORTS = { newest: ['Newest first', (a, b) => b.id - a.id], oldest: ['Oldest first', (a, b) => a.id - b.id], shot: ['Date shot, latest first', (a, b) => String(b.started_at || '').localeCompare(String(a.started_at || ''))], long: ['Longest first', (a, b) => (b.duration || 0) - (a.duration || 0)], short: ['Shortest first', (a, b) => (a.duration || 0) - (b.duration || 0)], title: ['Title, A to Z', (a, b) => String(a.title).localeCompare(String(b.title))] };
   const every = state.stories;
   if (state.skind && !every.some((s) => s.made_of === state.skind)) state.skind = '';
-  const made = every.filter((s) => !state.skind || s.made_of === state.skind).sort(SORTS[state.ssort || 'newest'][1]);
+  const songsOf = (s) => (s.songs && s.songs.length ? s.songs : ['']);
+  const songCount = {};
+  every.forEach((s) => songsOf(s).forEach((t) => { songCount[t] = (songCount[t] || 0) + 1; }));
+  if (state.ssong != null && !(state.ssong in songCount)) state.ssong = null;
+  const made = every.filter((s) => (!state.skind || s.made_of === state.skind) && (state.ssong == null || songsOf(s).includes(state.ssong))).sort(SORTS[state.ssort || 'newest'][1]);
   const busy = new Set(state.jobs.filter((j) => j.kind === 'story' && (j.status === 'running' || j.status === 'queued')).map((j) => j.title));
   const ps = state.promptStatus;
   state.smarked ||= new Set();
@@ -1486,7 +1513,7 @@ render.stories = () => {
         ${s.exists ? packPanel(s) : ''}
         <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
-        <div class="st-btns"><a class="btn sm" href="#editor/${s.id}/cut" title="Opens the editor with the song ready to play: tap where each cut goes and the app fills the cuts with footage, bringing in more from around that time if needed. You can change the song there too.">Recut to the song</a><button class="btn sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, without opening the editor">Quick recut</button><button class="btn sm key" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn sm key" href="#editor/${s.id}">Open in the editor</a><a class="btn sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn sm key" data-reveal="${s.id}" title="Opens the video in Explorer or Finder, and the folders holding the clips it was cut from, with the first clip of each selected">Show files and sources</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
+        <div class="st-btns"><a class="btn sm" href="#editor/${s.id}/cut" title="Opens the editor with the song ready to play: tap where each cut goes and the app fills the cuts with footage, bringing in more from around that time if needed. You can change the song there too.">Recut to the song</a><button class="btn sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, without opening the editor">Quick recut</button><button class="btn sm key" data-fresh="${s.id}" title="A fresh version with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed.">Regenerate</button><button class="btn sm key" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn sm key" href="#editor/${s.id}">Open in the editor</a><a class="btn sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn sm key" data-reveal="${s.id}" title="Opens the video in Explorer or Finder, and the folders holding the clips it was cut from, with the first clip of each selected">Show files and sources</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
         ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
       </div>
     </div>`).join('');
@@ -1507,7 +1534,7 @@ render.stories = () => {
     <span>${ps.model ? `Requests are read by <b>${esc(ps.model)}</b>, running on this PC.` : 'Requests are read by built-in rules. For free-form wording, install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and one model; it is free and runs on this PC.'}</span>
     <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
-    <div class="head"><div class="t"><span class="eyebrow">${state.skind ? `${made.length} of ` : ''}${plural(every.length, 'story', 'stories')}</span><h1>Stories</h1></div>
+    <div class="head"><div class="t"><span class="eyebrow">${state.skind || state.ssong != null ? `${made.length} of ` : ''}${plural(every.length, 'story', 'stories')}</span><h1>Stories</h1></div>
       <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${state.smarked.size ? `<span class="bulk" style="margin:0"><b>${state.smarked.size} selected</b><button class="btn sm primary" id="selResolve">Export these to Resolve</button><button class="btn sm" id="selForget" title="Removes them from this list. The video files are kept.">Remove from the list</button><button class="btn sm ghost" id="selClear">Clear</button></span>` : made.length > 1 ? '<span class="dim" style="font-size:12px">Ctrl-click a card to select it, Shift-click for everything in between</span>' : ''}${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'story', 'stories')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
@@ -1518,7 +1545,7 @@ render.stories = () => {
     </div>` : ''}
     ${stylePanel()}
     <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every story comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
-    ${every.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><div class="seg" id="sKinds"><button data-k="" class="${state.skind ? '' : 'on'}">All <span class="mono dim">${every.length}</span></button>${Object.entries(KINDS).map(([k, l]) => `<button data-k="${k}" class="${state.skind === k ? 'on' : ''}" ${every.some((s) => s.made_of === k) ? '' : 'disabled'}>${l} <span class="mono dim">${every.filter((s) => s.made_of === k).length}</span></button>`).join('')}</div>
+    ${every.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><select class="input" id="sSong" aria-label="Show only the videos that use a song" style="width:auto;max-width:300px"><option value="\u0000">Any song</option>${Object.keys(songCount).sort((a, b) => (a === '') - (b === '') || a.localeCompare(b)).map((t) => `<option value="${esc(t)}" ${state.ssong === t ? 'selected' : ''}>${t ? esc(t) : 'No music'} (${songCount[t]})</option>`).join('')}</select><div class="seg" id="sKinds"><button data-k="" class="${state.skind ? '' : 'on'}">All <span class="mono dim">${every.length}</span></button>${Object.entries(KINDS).map(([k, l]) => `<button data-k="${k}" class="${state.skind === k ? 'on' : ''}" ${every.some((s) => s.made_of === k) ? '' : 'disabled'}>${l} <span class="mono dim">${every.filter((s) => s.made_of === k).length}</span></button>`).join('')}</div>
       <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-left:auto">Order<select class="input sm" id="sSort" style="width:auto">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${(state.ssort || 'newest') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>` : ''}
     ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
     ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build the standard cut</h2></div>${rows}</div>` : ''}`;
@@ -1548,6 +1575,8 @@ render.stories = () => {
   }));
   $$('[data-story]', v).forEach((b) => (b.onclick = () => { b.disabled = true; startStory(+b.dataset.story, '', $(`[data-use="${b.dataset.story}"]`, v)?.value || ''); }));
   $$('#sKinds button', v).forEach((b) => (b.onclick = () => { state.skind = b.dataset.k; render.stories(); }));
+  if ($('#sSong')) $('#sSong').onchange = () => { const x = $('#sSong').value; state.ssong = x === '\u0000' ? null : x; render.stories(); };
+  $$('[data-fresh]', v).forEach((b) => (b.onclick = () => freshDialog(+b.dataset.fresh, state.stories.find((x) => x.id === +b.dataset.fresh)?.title)));
   if ($('#sSort', v)) $('#sSort', v).onchange = (e) => { state.ssort = e.target.value; render.stories(); };
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal?sources=1`, { method: 'POST' }).then((r) => toast(`Opened the video${r.opened ? ` and ${plural(r.opened, 'folder')} of source clips` : ''}. It was cut from ${plural(r.files.length, 'file')} in ${plural(r.folders.length, 'folder')}${r.folders.length > r.opened ? `; the other folders: ${r.folders.slice(r.opened).join(', ')}` : ''}.${r.missing ? ` ${plural(r.missing, 'source file')} can’t be found right now: is the drive plugged in?` : ''}`)).catch((e) => toast(e.message))));
@@ -1748,9 +1777,31 @@ async function drawPlaylists() {
   $('#plSum').textContent = d.songs ? `${plural(d.songs, 'song')} · ${d.in_library} in your library` : 'not imported';
   el.innerHTML = `<span class="muted" style="font-size:13px">A video of a trip can use a song you were adding to playlists on that trip. Ask Spotify for your data (Account → Privacy → <b style="font-weight:500">Download your data</b>, the “Account data” package; it arrives by email in a few days), then choose the folder it unpacks to, or type the path of the .zip. Nothing is sent to Spotify and no login is needed. Songs you do not have are listed with a link to open them in Spotify; the app does not download music.</span>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="plImport">${ICON.folder}Choose the Spotify data folder…</button><a class="btn" href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">Spotify privacy page ↗</a>${d.songs ? '<button class="btn ghost" id="plClear">Forget these playlists</button>' : ''}</div>
+    ${d.songs ? `<div class="stack" id="plFoot" style="gap:8px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-weight:500">Songs added while you were filming</b><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">footage within <select class="input sm" id="plDays" style="width:auto">${[[0, 'the same day'], [1, 'a day'], [3, '3 days'], [7, 'a week'], [14, '2 weeks'], [30, 'a month']].map(([v, l]) => `<option value="${v}" ${+(state.plDays ?? 3) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="plPhotos" ${state.plPhotos === false ? '' : 'checked'}> photos too</label></div><div id="plFootList" class="pl-songs"><span class="dim" style="font-size:12.5px">Looking…</span></div></div>` : ''}
     ${d.playlists.map((p) => `<details class="pl"><summary><b style="font-weight:500">${esc(p.name)}</b> <span class="dim">${plural(p.songs.length, 'song')} · ${p.in_library} in your library${p.first ? ` · added ${esc(p.first)}${p.last !== p.first ? ' to ' + esc(p.last) : ''}` : ''}</span></summary>
       <div class="pl-songs">${p.songs.map((s) => `<div class="pl-song"><span class="mono dim">${esc(s.added_on || '')}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)}</span></span>${s.track_id ? '<span class="chip good">in your library</span>' : s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : '<span class="dim">not in your library</span>'}</div>`).join('')}</div></details>`).join('')}`;
   $('#plImport').onclick = async () => { const p = await pickFolder('Spotify data', 'Choose the folder Spotify\'s data export unpacked to (it holds Playlist1.json), or type the path of the .zip.'); if (!p) return; try { const r = await api('/playlists/import', { method: 'POST', body: { path: p } }); toast(`${plural(r.playlists, 'playlist')}, ${plural(r.songs, 'song')}: ${r.in_library} in your music library, ${r.dated} with the day they were added.`); drawPlaylists(); } catch (e) { toast(e.message); } };
+  if ($('#plFoot')) {
+    const foot = async () => {
+      const box = $('#plFootList');
+      let r;
+      try { r = await api('/playlists/footage?days=' + (state.plDays ?? 3)); } catch (e) { box.textContent = e.message; return; }
+      const songs = state.tracks.filter((t) => t.status === 'analyzed');
+      box.innerHTML = r.songs.length ? r.songs.map((s) => `<div class="pl-song pl-foot"><span class="mono dim">${esc(s.added_on)}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)} · ${esc(s.playlist)}</span><small class="dim" style="display:block">${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(s.first)}${fmtDate(s.last) !== fmtDate(s.first) ? ' to ' + fmtDate(s.last) : ''}</small></span>
+        <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${s.track_id ? `<button class="btn sm key" data-plmake="${s.id}">Make a video with this song</button>` : `${s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ''}${songs.length ? `<select class="input sm" data-plsong="${s.id}" style="width:auto;max-width:180px" aria-label="A song from your library to use instead"><option value="">A song that suits it</option>${songs.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}</select>` : ''}<button class="btn sm" data-plmake="${s.id}" title="This song is not in your music library, so the video uses the song you pick here, or one that suits the footage">Make a video of that time</button>`}</span></div>`).join('')
+        : '<span class="dim" style="font-size:12.5px">No song was added to a playlist that close to anything in the library. Try a wider time.</span>';
+      $$('[data-plmake]', box).forEach((b) => (b.onclick = async () => {
+        b.disabled = true;
+        const pick = $(`[data-plsong="${b.dataset.plmake}"]`, box);
+        try { await api('/playlists/video', { method: 'POST', body: { song: +b.dataset.plmake, days: +(state.plDays ?? 3), photos: state.plPhotos !== false, ...(pick && pick.value ? { track_id: +pick.value } : {}) } }); toast('Making the video. It appears on the Stories screen when it is done.'); pollJobs(true); }
+        catch (e) { toast(e.message); }
+        b.disabled = false;
+      }));
+    };
+    $('#plDays').onchange = () => { state.plDays = +$('#plDays').value; foot(); };
+    $('#plPhotos').onchange = () => { state.plPhotos = $('#plPhotos').checked; };
+    foot();
+  }
   if ($('#plClear')) $('#plClear').onclick = async () => { try { await api('/playlists', { method: 'DELETE' }); drawPlaylists(); } catch (e) { toast(e.message); } };
 }
 // The videos cut to a song, listed under it: where each one cuts on the song, and the way into the editor to redo them.

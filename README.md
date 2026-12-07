@@ -430,6 +430,12 @@ it before you paste it if that matters.
 
 - Find & build has a calendar, *By exact day*: days with footage show how many files there are. Click a day,
   then a second day to take everything from the first to it, or type the two dates.
+- Music library → *Playlists from Spotify* → **Songs added while you were filming** lists each playlist song
+  with the videos and photos shot within a few days of the day it was added, and makes a video of that
+  footage with that song (or, when the song is not in the library, with one you pick).
+- Stories can be filtered by the song they use. **Regenerate** (on a story and in the editor) makes a fresh
+  version with the same song: the cuts retimed, more footage from around that time, or both, always in the
+  order it was filmed.
 - Indexing a drive asks what to do: **Index** (list the files), **Analyze** (score what is indexed from there
   and waiting), **Make videos** (one for each analyzed shoot from there without one), or **All three**, with
   **Cancel** beside them. A running job can be paused or cancelled from its progress bar.

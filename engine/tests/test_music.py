@@ -241,5 +241,16 @@ def test_playlists_from_a_spotify_data_export(tmp_path, home):
         assert c.post("/api/playlists/import", json={"path": str(tmp_path / "nowhere")}).status_code == 400
         assert c.post("/api/playlists/import", json={"path": str(songs)}).status_code == 400    # no Playlist file there
         assert c.post("/api/playlists/around", json={"ids": []}).json() == {"songs": []}
+        # songs added while filming: two files shot the day after "Morning Drive" went on the playlist, one a year off
+        with db.session() as con:
+            for n, (kind, when) in enumerate([("video", "2025-07-05T09:00:00+00:00"), ("photo", "2025-07-05T10:00:00+00:00"), ("video", "2024-07-05T09:00:00+00:00")]):
+                con.execute("INSERT INTO clips (hash, path, kind, recorded_at) VALUES (?, ?, ?, ?)", (f"h{n}", f"/nowhere/{n}", kind, when))
+        foot = c.get("/api/playlists/footage", params={"days": 1}).json()["songs"]
+        mine = next(s for s in foot if s["title"].startswith("Morning Drive"))
+        assert mine["videos"] == 1 and mine["photos"] == 1 and mine["track_id"] == drive_id
+        assert playlists.footage_ids(mine["id"], 1, photos=False)[1] and len(playlists.footage_ids(mine["id"], 1)[1]) == 2
+        assert mine["id"] not in [s["id"] for s in c.get("/api/playlists/footage", params={"days": 0}).json()["songs"]]
+        assert c.post("/api/playlists/video", json={"song": 99999}).status_code == 404
+        assert c.post("/api/playlists/video", json={"song": mine["id"], "days": 0}).status_code == 400
         assert c.delete("/api/playlists").json() == {"removed": 3} and c.get("/api/playlists").json()["songs"] == 0
 

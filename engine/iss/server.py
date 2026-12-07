@@ -427,6 +427,37 @@ def playlists_clear():
     return {"removed": playlists.clear()}
 
 
+@app.get("/api/playlists/footage")
+def playlists_footage(days: int = 3):
+    """Playlist songs added while you were filming, with how much was shot around each."""
+    from . import playlists
+    playlists.match()
+    return {"days": max(0, min(60, days)), "songs": playlists.footage(days)}
+
+
+class PlaylistVideoIn(BaseModel):
+    song: int                       # a playlist song, by the id /api/playlists/footage gives
+    days: int = 3
+    photos: bool = True
+    track_id: int | None = None     # another song from the library, when this one is not in it
+
+
+@app.post("/api/playlists/video")
+def playlists_video(body: PlaylistVideoIn):
+    """One video of what was shot around the day a song was added to a playlist, cut to that song."""
+    from . import playlists
+    playlists.match()
+    try:
+        s, ids = playlists.footage_ids(body.song, body.days, body.photos)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    if not ids:
+        raise HTTPException(400, "Nothing was shot around the day that song was added")
+    return find_story(FindStoryIn(ids=ids, title=(f"{s['title']} · {s['playlist']}" if s["track_id"] and not body.track_id
+                                         else f"{s['playlist']} · {s['added_on']}")[:120], music=True,
+                                  track_id=body.track_id or s["track_id"]))
+
+
 class AroundIn(BaseModel):
     ids: list[int]
     days: int = 14
@@ -912,6 +943,7 @@ def list_stories():
         s["exists"] = Path(s["path"]).exists()
         plan = s.pop("plan") or {}
         s["track"] = " → ".join(x["title"] for x in plan.get("tracks") or []) or (plan.get("track") or {}).get("title")
+        s["songs"] = list(dict.fromkeys(x["title"] for x in plan.get("tracks") or [])) or [t for t in [(plan.get("track") or {}).get("title")] if t]
         s["sfx"] = len(plan.get("sfx") or [])
         s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes", "mode", "sync")})
         s["aspect"] = (plan.get("render") or {}).get("aspect", "16:9")
@@ -1493,6 +1525,21 @@ def story_length(story_id: int, body: LengthIn):
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
+
+
+class FreshIn(BaseModel):
+    how: str = "cuts"       # cuts | more | both
+    hours: float = 6
+
+
+@app.post("/api/stories/{story_id}/refresh")
+def story_refresh(story_id: int, body: FreshIn):
+    """A fresh version of a story: same song and look, cuts retimed and/or more footage from around then, in shot order."""
+    try:
+        plan = story.refresh(story_id, body.how, body.hours)
+    except ValueError as e:
+        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (freshened up)", lambda p: story.render_story(plan, p))
 
 
 @app.get("/api/moves")

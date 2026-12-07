@@ -162,6 +162,55 @@ def around(start: float, end: float, days: int = DAYS) -> list[dict]:
     return sorted(out, key=lambda r: (r["days_away"], r["title"]))
 
 
+FOOTAGE_DAYS = 3    # footage counts as shot "around" a song when it is within this many days of the day it was added
+
+
+def _window(day: str, days: int) -> tuple[float, float]:
+    t = _ts(day)
+    return t - days * 86400, t + (days + 1) * 86400
+
+
+def footage(days: int = FOOTAGE_DAYS) -> list[dict]:
+    """Playlist songs that were added while you were filming: each with how much was shot within `days` days of
+    the day it was added. Newest first; songs with no footage near them are left out."""
+    from bisect import bisect_left, bisect_right
+    from . import ingest
+    _table()
+    days = max(0, min(60, int(days)))
+    with db.session() as con:
+        songs = db.rows(con.execute("SELECT * FROM playlist_songs WHERE added_on IS NOT NULL ORDER BY added_on DESC, id"))
+        clips = [(ingest.to_dt(r["recorded_at"]).timestamp(), r["kind"], r["recorded_at"])
+                 for r in con.execute("SELECT kind, recorded_at FROM clips WHERE recorded_at IS NOT NULL")]
+    clips.sort()
+    at = [c[0] for c in clips]
+    out = []
+    for s in songs:
+        a, b = _window(s["added_on"], days)
+        got = clips[bisect_left(at, a):bisect_right(at, b)]
+        if not got:
+            continue
+        out.append({"id": s["id"], "title": s["title"], "artist": s["artist"], "playlist": s["playlist"], "added_on": s["added_on"],
+                    "track_id": s["track_id"], "link": link(s["uri"]),
+                    "videos": sum(1 for g in got if g[1] == "video"), "photos": sum(1 for g in got if g[1] == "photo"),
+                    "first": got[0][2], "last": got[-1][2]})
+    return out
+
+
+def footage_ids(song_id: int, days: int = FOOTAGE_DAYS, photos: bool = True) -> tuple[dict, list[int]]:
+    """The playlist song with this id, and every file shot within `days` days of the day it was added."""
+    from . import ingest
+    _table()
+    days = max(0, min(60, int(days)))
+    with db.session() as con:
+        s = db.row(con.execute("SELECT * FROM playlist_songs WHERE id=?", (song_id,)).fetchone())
+        if not s or not s.get("added_on"):
+            raise ValueError("No such playlist song")
+        a, b = _window(s["added_on"], days)
+        ids = [r["id"] for r in con.execute("SELECT id, kind, recorded_at FROM clips WHERE recorded_at IS NOT NULL ORDER BY recorded_at, id")
+               if a <= ingest.to_dt(r["recorded_at"]).timestamp() <= b and (photos or r["kind"] == "video")]
+    return s, ids
+
+
 def summary() -> dict:
     """What was imported: each playlist with its songs, newest additions first."""
     _table()

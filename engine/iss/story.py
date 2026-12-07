@@ -2504,6 +2504,150 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True, 
     return plan
 
 
+FRESH = {"cuts": "the same footage, with the cuts retimed", "more": "more footage from around that time",
+         "both": "retimed cuts and more footage from around that time"}
+FRESH_HOURS = 6.0      # how far from the story's own footage "around that time" reaches
+FRESH_SHARE = 0.25     # how much more footage "more" brings in, as a share of the shots already there
+
+
+def refresh(story_id: int, how: str = "cuts", hours: float = FRESH_HOURS) -> dict:
+    """A plan for a fresh version of a story: the same song, format and look, in the order it was shot.
+
+    cuts   the same footage; strong, steady shots with room in their clip run longer, the weaker ones shorter, and a
+           clip with another good moment may show that one instead. The length stays what it was.
+    more   also brings in the best unused footage shot within `hours` of it, each where it belongs in time.
+    both   does both. Every way puts the shots in the order they were filmed, earliest first."""
+    import random
+    if how not in FRESH:
+        raise ValueError(f"how must be one of {', '.join(FRESH)}")
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
+        old = src["plan"] or {}
+        was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
+        ids = sorted({s["clip_id"] for s in was})
+        if not ids:
+            raise ValueError("This story has no clips to go by")
+        marks = ",".join("?" * len(ids))
+        own = {c["id"]: c for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))}
+        span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
+        h = max(0.0, min(24.0 * 31, float(hours)))
+        near = db.rows(con.execute(
+            f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
+            (*ids, span[0], f"-{h + 24} hours", span[1], f"+{h + 24} hours"))) if span[0] and how != "cuts" else []
+        versions = con.execute("SELECT COUNT(*) FROM stories").fetchone()[0]
+    rng = random.Random(story_id * 7919 + versions)   # another try gives another version
+    stamp = lambda v: ingest.to_dt(v).timestamp()  # noqa: E731
+    segs = [{"clip_id": s["clip_id"], "start": float(s.get("start") or 0), "length": float(s["length"]),
+             "speed": clean_speed(s.get("speed")), **({"words": s["words"]} if s.get("words") else {})} for s in was]
+    was_len = sum(s["length"] for s in segs)
+    notes: list[str] = []
+
+    if how in ("cuts", "both"):
+        scores = sorted((own.get(s["clip_id"]) or {}).get("score") or 0 for s in segs)
+        low, high = scores[len(scores) // 3], scores[(2 * len(scores)) // 3]
+        longer = shorter = moved = 0
+        for s in segs:
+            c = own.get(s["clip_id"])
+            if not c or c["kind"] != "video":
+                continue
+            if sum(1 for x in segs if x["clip_id"] == s["clip_id"]) == 1 and rng.random() < 0.34:
+                # another good moment of the same clip, where it has one
+                first = {"clip_id": c["id"], "kind": "video", "win": [s["start"], s["start"] + s["length"] * s["speed"]], "length": s["length"]}
+                other = more_moments(c, first, 1)
+                if other:
+                    s["start"] = float(other[0]["win"][0])
+                    moved += 1
+            sc = c.get("score") or 0
+            room = (float(c["duration"] or 0) - s["start"]) / s["speed"] - s["length"]
+            if high == low:     # nothing tells the shots apart: vary them by turns
+                sc = high + rng.choice((-1, 0, 1))
+            if sc >= high and room > 0.5 and (high > low or sc > high):
+                s["length"] = min(s["length"] * rng.uniform(1.15, 1.4), s["length"] + room, MAX_SEG * 2.5)
+                longer += 1
+            elif sc <= low and (high > low or sc < low) and s is not segs[0] and s is not segs[-1]:
+                s["length"] = max(MIN_SEG / 2, s["length"] * rng.uniform(0.7, 0.88))
+                shorter += 1
+            elif room > 0.3:
+                s["length"] = max(MIN_SEG / 2, min(s["length"] + room, s["length"] * rng.uniform(0.9, 1.12)))
+        k = was_len / max(0.1, sum(s["length"] for s in segs))    # the length stays what it was, so the song still fits
+        for s in segs:
+            c = own.get(s["clip_id"])
+            cap = PHOTO_HOLD_MAX if not c or c["kind"] == "photo" else max(0.5, (float(c["duration"] or 0) - s["start"]) / s["speed"])
+            s["length"] = round(max(min(MIN_SEG / 2, s["length"]), min(cap, s["length"] * k)), 3)
+        word = lambda n: "run" if n != 1 else "runs"  # noqa: E731
+        bits = [f"{longer} of the strongest shots {word(longer)} longer" if longer else "",
+                f"{shorter} of the weaker ones {word(shorter)} shorter" if shorter else "",
+                f"{moved} {'show' if moved != 1 else 'shows'} another good moment of the same clip" if moved else ""]
+        notes.append("; ".join(b for b in bits if b) or "The cuts are retimed a little")
+
+    if how in ("more", "both"):
+        times = [stamp(c["recorded_at"]) for c in own.values() if c.get("recorded_at")]
+        only_photos = all(c["kind"] == "photo" for c in own.values())
+        fits = [c for c in near if times and c.get("recorded_at") and _usable(c) and (c["kind"] == "video") != only_photos
+                and max(0.0, min(times) - stamp(c["recorded_at"]), stamp(c["recorded_at"]) - max(times)) / 3600 <= h]
+        want = max(2, round(len(segs) * FRESH_SHARE))
+        added = 0
+        for c in sorted(fits, key=lambda c: -(c.get("score") or 0))[:want]:
+            if len(segs) >= MAX_SEGMENTS:
+                break
+            new = _segment(c)
+            own[c["id"]] = c
+            segs.append({"clip_id": c["id"], "start": new["win"][0], "length": new["length"], "speed": clean_speed(new.get("speed"))})
+            added += 1
+        if added:
+            notes.append(f"{added} more {'shot' if added == 1 else 'shots'} added from within {h:g} hours of it")
+        elif how == "more":
+            raise ValueError(f"There is no other usable footage within {h:g} hours of this video. Try a wider time, or freshen the cuts instead.")
+        else:
+            notes.append(f"No other usable footage was shot within {h:g} hours of it, so nothing was added")
+
+    # the order it was shot: earlier footage earlier in the video; a clip with no time stays beside the shot before it
+    last, keys = 0.0, []
+    for i, s in enumerate(segs):
+        c = own.get(s["clip_id"]) or {}
+        last = stamp(c["recorded_at"]) if c.get("recorded_at") else last
+        keys.append((last, s["start"] if c.get("recorded_at") else 0.0, i))
+    order = sorted(range(len(segs)), key=lambda i: (keys[i][0], keys[i][1] if segs[i]["clip_id"] in {segs[j]["clip_id"] for j in range(len(segs)) if j != i} else 0.0, i))
+    if order != list(range(len(segs))):
+        notes.append("Shots put in the order they were filmed")
+    segs = [segs[i] for i in order]
+
+    tr = old.get("track") or {}
+    goal = sum(x["length"] for x in segs)
+    if tr.get("id") and old.get("sync") not in (None, "off", "marks"):
+        # the cuts sat on beats: put each new cut on the beat nearest to it, so the planner leaves them be
+        with db.session() as con:
+            row = db.row(con.execute("SELECT beats FROM tracks WHERE id=?", (tr["id"],)).fetchone())
+        off = float(tr.get("offset") or 0)
+        beats = [b - off for b in ((row or {}).get("beats") or []) if b >= off - 1e-6]
+        t = 0.0
+        for s in segs[:-1]:
+            c = own.get(s["clip_id"])
+            cap = PHOTO_HOLD_MAX if not c or c["kind"] == "photo" else max(0.5, (float(c["duration"] or 0) - s["start"]) / s["speed"])
+            near_b = [b - t for b in beats if MIN_SEG / 2 <= b - t <= cap and abs(b - t - s["length"]) <= 1.5]
+            if near_b:
+                s["length"] = round(min(near_b, key=lambda g: abs(g - s["length"])), 3)
+            t += s["length"]
+        segs[-1]["length"] = round(max(MIN_SEG / 2, segs[-1]["length"] + goal - sum(x["length"] for x in segs)), 3)
+    r = old.get("render") or {}
+    one = old.get("tracks") or []
+    keep = {}
+    if len(one) == 1 and not old.get("lanes") and float(one[0].get("start") or 0) < 0.01:
+        # one song under all of it: it plays from the same place in the song as before
+        keep = {"music": [{"start": 0, "end": None, "track_id": one[0]["id"], "offset": one[0].get("offset")}]}
+    plan = plan_from_edit(story_id, {**keep,
+        "segments": segs[:MAX_SEGMENTS], "track_id": (old.get("track") or {}).get("id"), "sync": old.get("sync"),
+        "aspect": r.get("aspect"), "look": r.get("look"), "camera_sound": r.get("camera_sound", True),
+        "songs": "several" if len({x["id"] for x in old.get("tracks") or []}) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
+    if keep:
+        plan["lanes"] = False
+        notes.append(f"“{one[0]['title']}” plays from the same place in the song as before")
+    plan["notes"] = [f"Freshened up: {FRESH[how]}", *notes, *plan["notes"][1:]]
+    return plan
+
+
 KIND_WORD = {"camera": "camera", "phone": "phone", "drone": "drone", "action": "action camera"}
 AUTO_GAP = 9.0     # a stretch with no cut of yours for this long is cut up by the app
 HOLD_MUSIC, HOLD_QUIET = 4.0, 6.0   # how long those shots run: under a song, and where the camera's sound carries it

@@ -654,3 +654,5 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .cal-wd.on{background:var(--accent);color:var(--accent-ink)}
 .cal{width:330px}
 .fd-total{font-size:13px;color:var(--mute)}.fd-total b{color:var(--fg);font-weight:600}
+.pl-foot{align-items:center}
+#plFoot{border:1px solid var(--line);border-radius:var(--r-sm);padding:10px}

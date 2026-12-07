@@ -682,3 +682,40 @@ def test_a_video_is_shaped_as_a_story(monkeypatch):
     monkeypatch.setattr(story, "leaving_scores", lambda cs: {})
     plain = [{"label": "a", "segments": [seg(1), seg(2), seg(3), seg(4)]}]
     assert story.shape_arc(plain, clips, []) == 0 and [s["clip_id"] for s in plain[0]["segments"]] == [1, 2, 3, 4]
+
+
+def test_a_story_is_regenerated_in_the_order_it_was_shot(home, cards, tmp_path):
+    import shutil
+    import pytest
+    from fastapi.testclient import TestClient
+    from iss import server
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive)
+    story.drive_pipeline(drive, stories=False)
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep', similar_to=NULL")
+        ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' ORDER BY id")]
+        for n, i in enumerate(ids):     # ten minutes apart, in id order
+            con.execute("UPDATE clips SET recorded_at=? WHERE id=?", (f"2025-07-04T10:{n * 10:02d}:00+00:00", i))
+    first = story.render_story(story.plan_from_edit(None, {"title": "Day", "segments": [
+        {"clip_id": ids[2], "start": 0, "length": 2}, {"clip_id": ids[0], "start": 0, "length": 2}]}))
+    sid = first["id"]
+    plan = story.refresh(sid, "cuts")
+    shots = [s for sc in plan["scenes"] for s in sc["segments"]]
+    assert [s["clip_id"] for s in shots] == [ids[0], ids[2]]                 # earlier footage first
+    assert abs(plan["duration"] - 4) < 1.0 and plan["notes"][0].startswith("Freshened up")
+    assert "Shots put in the order they were filmed" in plan["notes"]
+    more = story.refresh(sid, "more")
+    got = [s["clip_id"] for sc in more["scenes"] for s in sc["segments"]]
+    assert len(got) > 2 and got == sorted(got) and more["duration"] > 4
+    with db.session() as con:
+        con.execute("UPDATE clips SET recorded_at='2024-01-01T00:00:00+00:00' WHERE id NOT IN (?, ?)", (ids[0], ids[2]))
+    with pytest.raises(ValueError):
+        story.refresh(sid, "more")
+    assert len([s for sc in story.refresh(sid, "both")["scenes"] for s in sc["segments"]]) == 2
+    with pytest.raises(ValueError):
+        story.refresh(sid, "sideways")
+    c = TestClient(server.app)
+    assert c.post(f"/api/stories/{sid}/refresh", json={"how": "sideways"}).status_code == 400
+    assert c.post("/api/stories/99999/refresh", json={}).status_code == 404
+    assert c.get("/api/stories").json()[0]["songs"] == []
