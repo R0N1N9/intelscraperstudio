@@ -194,3 +194,52 @@ def test_the_music_steps_back_for_what_the_camera_heard(tmp_path, home):
     made = story.render_story(p)
     assert abs(float(media.ffprobe(made["path"])["format"]["duration"]) - p["duration"]) < 0.5
 
+
+def test_playlists_from_a_spotify_data_export(tmp_path, home):
+    import json
+    import zipfile
+
+    from fastapi.testclient import TestClient
+
+    from iss import db, music, playlists, server, story
+
+    assert playlists.norm("Morning Drive (Remastered 2011)") == playlists.norm("morning  drive") == "morning drive"
+    assert playlists.link("spotify:track:4uLU6hMCjMI75M1A2tKUQC") == "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
+    assert playlists.link("https://evil.example/x") is None
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    synth_song(songs / "Morning Drive.wav", bpm=120, seconds=30)
+    synth_song(songs / "Other Song.wav", bpm=100, seconds=30)
+    music.import_folder(songs)
+    export = {"playlists": [{"name": "Idaho trip", "lastModifiedDate": "2025-07-06", "items": [
+        {"track": {"trackName": "Morning Drive - Remastered", "artistName": "Somebody", "albumName": "A", "trackUri": "spotify:track:abc123"}, "episode": None, "addedDate": "2025-07-04"},
+        {"track": {"trackName": "Not Owned", "artistName": "Nobody", "albumName": "B", "trackUri": "spotify:track:zzz999"}, "episode": None, "addedDate": "2025-07-05"},
+        {"track": None, "episode": {"episodeName": "A podcast"}, "addedDate": "2025-07-05"}]},
+        {"name": "Winter", "items": [{"track": {"trackName": "Other Song", "artistName": "X", "trackUri": "spotify:track:w1"}, "addedDate": "2024-12-20"}]}]}
+    folder = tmp_path / "my_spotify_data" / "Spotify Account Data"
+    folder.mkdir(parents=True)
+    (folder / "Playlist1.json").write_text(json.dumps(export), encoding="utf-8")
+    (folder / "Userdata.json").write_text("{}", encoding="utf-8")
+    r = playlists.import_export(tmp_path / "my_spotify_data")
+    assert r == {"playlists": 2, "songs": 3, "new": 3, "dated": 3, "in_library": 2}
+    assert playlists.import_export(tmp_path / "my_spotify_data")["new"] == 0          # reading it again adds nothing
+    with zipfile.ZipFile(tmp_path / "data.zip", "w") as z:
+        z.write(folder / "Playlist1.json", "Spotify Account Data/Playlist1.json")
+    assert len(playlists.read_export(tmp_path / "data.zip")) == 3
+    july = playlists._ts("2025-07-04")
+    near = playlists.around(july, july + 3600)
+    assert [s["title"] for s in near] == ["Morning Drive - Remastered", "Not Owned"] and near[1]["link"].endswith("/zzz999") and near[0]["track_id"]
+    # a video of footage from that week takes the song added that week; footage from another time does not
+    with db.session() as con:
+        drive_id = con.execute("SELECT id FROM tracks WHERE title LIKE 'Morning%'").fetchone()[0]
+    assert story.pick_track(20, when=(july, july + 3600))["id"] == drive_id
+    assert story.pick_track(20, when=(july, july + 3600))["playlist"] == {"name": "Idaho trip", "added_on": "2025-07-04"}
+    assert "playlist" not in story.pick_track(20, when=(playlists._ts("2023-01-01"), playlists._ts("2023-01-02")))
+    with TestClient(server.app) as c:
+        got = c.get("/api/playlists").json()
+        assert got["songs"] == 3 and got["in_library"] == 2 and got["playlists"][0]["name"] == "Idaho trip"
+        assert c.post("/api/playlists/import", json={"path": str(tmp_path / "nowhere")}).status_code == 400
+        assert c.post("/api/playlists/import", json={"path": str(songs)}).status_code == 400    # no Playlist file there
+        assert c.post("/api/playlists/around", json={"ids": []}).json() == {"songs": []}
+        assert c.delete("/api/playlists").json() == {"removed": 3} and c.get("/api/playlists").json()["songs"] == 0
+

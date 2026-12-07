@@ -584,3 +584,63 @@ def export_keepers(shoot_id: int, size: str = "full", progress=lambda *a: None) 
             errors.append(f"{r['src_name']}: {str(e)[:100]}")
     progress(len(keep), len(keep), f"Exported {len(done)} photos")
     return {"exported": len(done), "errors": errors, "folder": str(Path(done[0]).parent) if done else None}
+
+
+ALBUM_GAP_HOURS = 8.0     # a break this long between photos starts a new album
+ALBUM_KM = 60.0           # ...and so does moving this far from where the album began
+ALBUM_MIN = 3
+ALBUM_PICKS = 40
+
+
+def albums(within: int | None = None) -> list[dict]:
+    """The library's photos gathered into albums by when and where they were taken, newest first.
+
+    Photos belong together while they follow one another within eight hours and stay within 60 km of where the
+    album began. Each album carries its picks: no rejected photo, one photo from each set of near-duplicates
+    (the best one), at most forty, the best-scored first when there are more. The picks are what a video of the
+    album is made of."""
+    import math
+    from collections import Counter
+
+    from . import find, ingest, story
+    within = find.read_borrow(within)
+    clips = find._all()
+    pos = find.positions(clips, within)
+    photos = sorted((c for c in clips if c["kind"] == "photo" and c.get("recorded_at")), key=lambda c: ingest.to_dt(c["recorded_at"]).timestamp())
+    groups: list[list[dict]] = []
+    anchor = None
+    last_t = None
+    for c in photos:
+        t = ingest.to_dt(c["recorded_at"]).timestamp()
+        at = pos.get(c["id"])
+        far = False
+        if anchor and at:
+            far = 111.2 * math.hypot(at[0] - anchor[0], (at[1] - anchor[1]) * math.cos(math.radians(at[0]))) > ALBUM_KM
+        if not groups or t - last_t > ALBUM_GAP_HOURS * 3600 or far:
+            groups.append([])
+            anchor = None
+        groups[-1].append(c)
+        anchor = anchor or (at and (at[0], at[1]))
+        last_t = t
+    out = []
+    for g in groups:
+        if len(g) < ALBUM_MIN:
+            continue
+        good = [c for c in g if story._usable(c) and (c.get("set_id") is None or c["set_id"] == c["id"])]
+        picks = sorted(sorted(good, key=lambda c: -(c.get("score") or 0))[:ALBUM_PICKS], key=lambda c: ingest.to_dt(c["recorded_at"]).timestamp())
+        a, b = ingest.to_dt(g[0]["recorded_at"]).astimezone(), ingest.to_dt(g[-1]["recorded_at"]).astimezone()
+        days = f"{a:%B} {a.day}, {a.year}" if a.date() == b.date() else (
+            f"{a:%B} {a.day}–{b.day}, {a.year}" if (a.year, a.month) == (b.year, b.month) else f"{a:%b} {a.day} – {b:%b} {b.day}, {b.year}")
+        parks = Counter(c["place"] for c in g if c.get("place"))
+        where = parks.most_common(1)[0][0] if parks else None
+        if not where:
+            spots = [pos[c["id"]] for c in g if c["id"] in pos]
+            if spots:
+                where = find.nearest_city(sum(x[0] for x in spots) / len(spots), sum(x[1] for x in spots) / len(spots))
+        cover = max(picks or g, key=lambda c: c.get("score") or 0)
+        out.append({"id": g[0]["id"], "title": f"{where} · {days}" if where else days, "where": where, "in_park": bool(parks),
+                    "start": g[0]["recorded_at"], "end": g[-1]["recorded_at"], "count": len(g), "picks": [c["id"] for c in picks],
+                    "cover": cover["id"], "similar_left_out": sum(1 for c in g if c.get("set_id") not in (None, c["id"]) or c.get("similar_to")),
+                    "rejected": sum(1 for c in g if story._final(c) == "reject")})
+    return out[::-1]
+

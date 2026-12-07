@@ -89,3 +89,42 @@ def locate_shoot(shoot_id: int) -> int:
     with db.session() as con:
         con.executemany("UPDATE clips SET place=?, place_kind=?, place_from=? WHERE id=?", updates)
     return placed
+
+
+def locate_all(within: int | None = None, progress=lambda *a: None) -> dict:
+    """Say for every file in the library, videos and photos alike, which national park or site it was shot in.
+
+    A file with its own GPS is placed by it. One without takes the position the map gives it: that of the
+    GPS-tagged file shot closest in time, when that is within `within` minutes (the same choice as on the map).
+    Only the catalog is written; no file is touched."""
+    from . import find
+    within = find.read_borrow(within)
+    clips = find._all()
+    pos = find.positions(clips, within)
+    updates, placed, guessed = [], 0, 0
+    for i, c in enumerate(clips):
+        if i % 500 == 0:
+            progress(i, len(clips), "Looking up national parks")
+        at = pos.get(c["id"])
+        p = find_park(at[0], at[1]) if at else None
+        if p:
+            placed += 1
+            guessed += bool(at[2])
+        updates.append((p["name"] if p else None, p["kind"] if p else None, ("near" if at[2] else "gps") if p else None, c["id"]))
+    with db.session() as con:
+        con.executemany("UPDATE clips SET place=?, place_kind=?, place_from=? WHERE id=?", updates)
+    progress(len(clips), len(clips), f"{placed} files are in a national park or site")
+    return {"files": len(clips), "in_parks": placed, "by_a_nearby_file": guessed, "parks": len(tally()), "within": within}
+
+
+def tally() -> list[dict]:
+    """The parks and sites your library was shot in, with how much there is from each."""
+    with db.session() as con:
+        rows = db.rows(con.execute(
+            "SELECT place AS name, place_kind AS kind, SUM(kind='video') AS videos, SUM(kind='photo') AS photos, "
+            "MIN(recorded_at) AS first, MAX(recorded_at) AS last, SUM(place_from<>'gps') AS estimated "
+            "FROM clips WHERE place IS NOT NULL GROUP BY place, place_kind ORDER BY COUNT(*) DESC"))
+    return [{**r, "kind_name": KIND_NAMES.get(r["kind"], "Site")} for r in rows]
+
+
+find_park = find

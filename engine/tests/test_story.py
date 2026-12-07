@@ -423,6 +423,18 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
     assert rows["A002.mp4"]["id"] in [s["clip_id"] for sc in story.resize(made["id"], made["duration"] + 3, hours=72, wider=False)["scenes"] for s in sc["segments"]]
     with db.session() as con:
         con.execute("UPDATE clips SET recorded_at=? WHERE id=?", (rows["A002.mp4"]["recorded_at"], rows["A002.mp4"]["id"]))
+    # where more footage may come from: one side of the video only, or days chosen by hand
+    in_ = lambda p: rows["A002.mp4"]["id"] in [s["clip_id"] for sc in p["scenes"] for s in sc["segments"]]  # noqa: E731
+    day = story.ingest.to_dt(rows["A002.mp4"]["recorded_at"]).astimezone().date()
+    sides = [in_(story.resize(made["id"], made["duration"] + 3, wider=False, side=sd)) for sd in ("before", "after")]
+    assert sides in ([True, False], [False, True], [False, False])     # A002 lies on one side of the video at most
+    picked = story.resize(made["id"], made["duration"] + 3, hours=0, wider=False, since=day.isoformat(), until=day.isoformat())
+    assert in_(picked) and any(n.startswith("Footage taken from") for n in picked["notes"])
+    assert not in_(story.resize(made["id"], made["duration"] + 3, since="2001-01-01", until="2001-01-02"))
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        story.resize(made["id"], 30, since="last week")
+    with pytest.raises(ValueError, match="side must be"):
+        story.resize(made["id"], 30, side="sideways")
     shorter = story.resize(made["id"], 5)
     assert abs(shorter["duration"] - 5) < 0.6 and shorter["notes"][0].startswith("Made shorter") and "Shots trimmed to fit" in shorter["notes"]
     # cuts tapped in the editor: five shots from a story of two clips, so the third clip is brought in
@@ -438,6 +450,13 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
         assert len(got["segments"]) == 2 and {x["id"] for x in got["clips"]} == {s["clip_id"] for s in got["segments"]} and not got["added"]
         assert c.post("/api/stories/9999/cuts", json={"cuts": []}).status_code == 404
         assert c.post("/api/stories/9999/length", json={"seconds": 30}).status_code == 404
+        near = c.get(f"/api/stories/{made['id']}/nearby", params={"since": day.isoformat(), "until": day.isoformat()}).json()
+        assert rows["A002.mp4"]["id"] in [k["id"] for k in near["clips"]]
+        assert not c.get(f"/api/stories/{made['id']}/nearby", params={"since": "2001-01-01", "until": "2001-01-02"}).json()["clips"]
+        assert c.get(f"/api/stories/{made['id']}/nearby", params={"since": "soon"}).status_code == 400
+        ids3 = [r["id"] for r in rows.values()]
+        assert c.post("/api/find/story", json={"ids": ids3, "since": "2001-01-01", "until": "2001-01-02"}).status_code == 400
+        assert c.post("/api/find/story", json={"ids": ids3, "until": "yesterday"}).status_code == 400
         assert c.get("/api/stories/9999/length").status_code == 404 and len(c.get(f"/api/stories/{made['id']}/length").json()["within"]) == 5
         j = c.post(f"/api/stories/{made['id']}/length", json={"seconds": 5}).json()
         for _ in range(240):

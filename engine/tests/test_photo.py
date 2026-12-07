@@ -119,3 +119,58 @@ def test_photo_screen_api(roll):
             time.sleep(0.2)
         assert j["status"] == "done" and j["result"]["exported"] >= 2 and j["result"]["errors"] == []
         assert client.get("/api/photos/9999/preview").status_code == 404
+
+
+def test_photos_gather_into_albums_and_an_album_becomes_a_video(tmp_path, home):
+    import os
+    import time
+    from datetime import datetime
+
+    from conftest import ff
+    from fastapi.testclient import TestClient
+
+    from iss import db, jobs, photo, server, story
+
+    d = tmp_path / "CARD" / "DCIM"
+    d.mkdir(parents=True)
+    # four photos one morning in Yellowstone, three two days later near Boise, one stray
+    shots = [("2025-07-04T09:00:00", 0), ("2025-07-04T09:20:00", 1), ("2025-07-04T10:00:00", 2), ("2025-07-04T11:30:00", 3),
+             ("2025-07-06T15:00:00", 4), ("2025-07-06T15:10:00", 5), ("2025-07-06T16:00:00", 6), ("2025-09-01T12:00:00", 7)]
+    for when, i in shots:
+        f = d / f"IMG_{i:04d}.JPG"
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=1200x800", "-vf", f"hue=h={i * 45},drawbox=x={i * 100}:y=100:w=300:h=300:color=white:t=fill", "-frames:v", "1", str(f)])
+        ts = datetime.fromisoformat(when + "-06:00").timestamp()
+        os.utime(f, (ts, ts))
+    story.drive_pipeline(d.parent, stories=False)
+    with db.session() as con:
+        rows = {r["src_name"]: r["id"] for r in db.rows(con.execute("SELECT id, src_name FROM clips"))}
+        con.execute("UPDATE clips SET verdict='keep', similar_to=NULL, set_id=NULL, lat=NULL, lon=NULL")
+        con.execute("UPDATE shoots SET lat=NULL, lon=NULL")
+        for i in range(4):
+            con.execute("UPDATE clips SET lat=44.46, lon=-110.83, place='Yellowstone National Park', place_kind='park' WHERE id=?", (rows[f"IMG_{i:04d}.JPG"],))
+        for i in range(4, 7):
+            con.execute("UPDATE clips SET lat=43.615, lon=-116.202 WHERE id=?", (rows[f"IMG_{i:04d}.JPG"],))
+        con.execute("UPDATE clips SET user_verdict='reject' WHERE id=?", (rows["IMG_0001.JPG"],))                      # rejected
+        con.execute("UPDATE clips SET set_id=?, similar_to=? WHERE id=?", (rows["IMG_0002.JPG"], rows["IMG_0002.JPG"], rows["IMG_0003.JPG"]))  # a near-duplicate
+        con.execute("UPDATE clips SET set_id=? WHERE id=?", (rows["IMG_0002.JPG"], rows["IMG_0002.JPG"]))
+    got = photo.albums()
+    assert len(got) == 2                       # the stray photo is no album
+    boise, park = got                          # newest first
+    assert park["title"] == "Yellowstone National Park · July 4, 2025" and park["in_park"] and park["count"] == 4
+    assert park["picks"] == [rows["IMG_0000.JPG"], rows["IMG_0002.JPG"]] and park["rejected"] == 1 and park["similar_left_out"] >= 1
+    assert boise["title"].startswith("Boise") and boise["count"] == 3 and len(boise["picks"]) == 3 and not boise["in_park"]
+    with TestClient(server.app) as c:
+        assert len(c.get("/api/photos/albums").json()["albums"]) == 2
+        assert c.post("/api/photos/albums/video", json={"ids": []}).status_code == 400
+        assert c.post("/api/photos/albums/video", json={"ids": boise["picks"], "music": "loud"}).status_code == 400
+        c.post("/api/photos/albums/video", json={"ids": boise["picks"], "title": boise["title"], "music": "none", "shutter": True, "hold": 1})
+        for _ in range(400):
+            if all(x["status"] in jobs.FINISHED for x in c.get("/api/jobs").json()):
+                break
+            time.sleep(0.25)
+        made = [s for s in c.get("/api/stories").json() if s["title"] == boise["title"]]
+        assert len(made) == 1 and abs(made[0]["duration"] - 3) < 0.6 and made[0]["photos"] == 3
+    with db.session() as con:
+        plan = db.rows(con.execute("SELECT plan FROM stories"))[0]["plan"]
+    assert plan["render"]["shutter"] and not plan["tracks"]
+

@@ -1,0 +1,180 @@
+"""Playlists from Spotify's own "Download your data" file: which songs you added, and when.
+
+Nothing is fetched from Spotify and no account is linked. You ask Spotify for your data (Account → Privacy →
+Download your data), and point the app at the folder or .zip it sends. The Playlist files in it list every
+playlist with its songs and the day each song was added. Songs you already have in the music library are matched
+by title and artist, so a video of a trip can use what you were adding to playlists on that trip. Songs you do
+not have are listed with a link that opens them in Spotify; the app does not download music.
+"""
+from __future__ import annotations
+
+import json
+import re
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import db
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS playlist_songs (
+    id INTEGER PRIMARY KEY, playlist TEXT, title TEXT, artist TEXT, album TEXT, uri TEXT,
+    added_on TEXT,            -- the day the song was added to the playlist, YYYY-MM-DD
+    track_id INTEGER,         -- the song in the music library this was matched to, when there is one
+    UNIQUE(playlist, title, artist, added_on))"""
+DAYS = 14           # a song counts as "from that time" when it was added within this many days of the footage
+_DROP = re.compile(r"\s*[\(\[][^\)\]]*(remaster|version|edit|feat|with|live|mono|stereo|deluxe|bonus)[^\)\]]*[\)\]]"
+                   r"|\s+-\s+.*(remaster|version|edit|live|mono|stereo).*$|\s+(feat|ft)\.? .*$", re.I)
+
+
+def _table() -> None:
+    with db.session() as con:
+        con.execute(SCHEMA)
+
+
+def norm(s: str | None) -> str:
+    """A title or artist reduced to what has to agree: no case, no "(Remastered 2011)", no punctuation."""
+    s = _DROP.sub("", str(s or ""))
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def link(uri: str | None) -> str | None:
+    """A Spotify address for a song, from the id the export carries."""
+    m = re.fullmatch(r"spotify:(track|episode):([A-Za-z0-9]+)", uri or "")
+    return f"https://open.spotify.com/{m.group(1)}/{m.group(2)}" if m else None
+
+
+def _day(v) -> str | None:
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(v or ""))
+    return m.group(0) if m else None
+
+
+def _rows(data) -> list[dict]:
+    out = []
+    for pl in (data.get("playlists") if isinstance(data, dict) else None) or []:
+        name = str(pl.get("name") or "Playlist")[:200]
+        for it in pl.get("items") or []:
+            t = it.get("track") if isinstance(it, dict) else None
+            if not isinstance(t, dict) or not t.get("trackName"):
+                continue    # podcast episodes and local files are left out
+            out.append({"playlist": name, "title": str(t["trackName"])[:300], "artist": str(t.get("artistName") or "")[:300],
+                        "album": str(t.get("albumName") or "")[:300], "uri": t.get("trackUri"),
+                        "added_on": _day(it.get("addedDate")) or _day(pl.get("lastModifiedDate"))})
+    return out
+
+
+def read_export(path: str | Path) -> list[dict]:
+    """Every song of every playlist in a Spotify data export: a folder, a .zip, or one Playlist file."""
+    p = Path(path)
+    texts: list[str] = []
+    if p.is_file() and p.suffix.lower() == ".zip":
+        with zipfile.ZipFile(p) as z:
+            for n in z.namelist():
+                if re.search(r"(^|/)Playlist\d*\.json$", n, re.I):
+                    texts.append(z.read(n).decode("utf-8", "replace"))
+    elif p.is_file():
+        texts.append(p.read_text(encoding="utf-8", errors="replace"))
+    elif p.is_dir():
+        for f in sorted(p.rglob("*.json")):
+            if re.fullmatch(r"Playlist\d*\.json", f.name, re.I):
+                texts.append(f.read_text(encoding="utf-8", errors="replace"))
+    else:
+        raise ValueError("That folder or file was not found")
+    rows: list[dict] = []
+    for t in texts:
+        try:
+            rows += _rows(json.loads(t))
+        except ValueError:
+            continue
+    if not texts:
+        raise ValueError("No Playlist file was found there. In Spotify's data export it is called Playlist1.json.")
+    return rows
+
+
+def match() -> int:
+    """Tie each playlist song to the same song in the music library, by title and (when the file says) artist."""
+    _table()
+    with db.session() as con:
+        tracks = db.rows(con.execute("SELECT id, title, path, tags FROM tracks"))
+        songs = db.rows(con.execute("SELECT id, title, artist FROM playlist_songs"))
+    by_title: dict[str, list[dict]] = {}
+    for t in tracks:
+        tags = t.get("tags") if isinstance(t.get("tags"), dict) else {}
+        names = {norm(tags.get("title")), norm(t["title"]), norm(Path(t["path"]).stem)}
+        stem = norm(Path(t["path"]).stem)
+        for n in names - {""}:
+            by_title.setdefault(n, []).append({"id": t["id"], "artist": norm(tags.get("artist")), "stem": stem})
+    found, updates = 0, []
+    for s in songs:
+        title, artist = norm(s["title"]), norm(s["artist"])
+        first = norm((s["artist"] or "").split(",")[0])
+        got = None
+        for c in by_title.get(title, []):
+            if not c["artist"] or not artist or c["artist"] in artist or first in c["artist"]:
+                got = c["id"]
+                break
+        if got is None and title and first:   # a file named "Artist - Title"
+            for n, cs in by_title.items():
+                if title in n and first in n:
+                    got = cs[0]["id"]
+                    break
+        found += got is not None
+        updates.append((got, s["id"]))
+    with db.session() as con:
+        con.executemany("UPDATE playlist_songs SET track_id=? WHERE id=?", updates)
+    return found
+
+
+def import_export(path: str | Path) -> dict:
+    """Read a Spotify data export and remember its playlists. Reading it again adds only what is new."""
+    rows = read_export(path)
+    _table()
+    with db.session() as con:
+        before = con.execute("SELECT COUNT(*) FROM playlist_songs").fetchone()[0]
+        con.executemany("INSERT OR IGNORE INTO playlist_songs (playlist, title, artist, album, uri, added_on) VALUES (?,?,?,?,?,?)",
+                        [(r["playlist"], r["title"], r["artist"], r["album"], r["uri"], r["added_on"]) for r in rows])
+        after = con.execute("SELECT COUNT(*) FROM playlist_songs").fetchone()[0]
+    matched = match()
+    return {"playlists": len({r["playlist"] for r in rows}), "songs": len(rows), "new": after - before,
+            "dated": sum(1 for r in rows if r["added_on"]), "in_library": matched}
+
+
+def clear() -> int:
+    _table()
+    with db.session() as con:
+        return con.execute("DELETE FROM playlist_songs").rowcount
+
+
+def _ts(day: str) -> float:
+    return datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+
+def around(start: float, end: float, days: int = DAYS) -> list[dict]:
+    """Playlist songs added between `days` before the footage starts and `days` after it ends, nearest first."""
+    _table()
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT * FROM playlist_songs WHERE added_on IS NOT NULL"))
+    out = []
+    for r in rows:
+        t = _ts(r["added_on"]) + 43200
+        gap = max(0.0, start - t, t - end) / 86400
+        if gap <= days:
+            out.append({**r, "days_away": round(gap, 1), "link": link(r["uri"])})
+    return sorted(out, key=lambda r: (r["days_away"], r["title"]))
+
+
+def summary() -> dict:
+    """What was imported: each playlist with its songs, newest additions first."""
+    _table()
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT * FROM playlist_songs ORDER BY added_on DESC, id"))
+    lists: dict[str, dict] = {}
+    for r in rows:
+        p = lists.setdefault(r["playlist"], {"name": r["playlist"], "songs": [], "first": r["added_on"], "last": r["added_on"], "in_library": 0})
+        p["songs"].append({"title": r["title"], "artist": r["artist"], "album": r["album"], "added_on": r["added_on"],
+                           "track_id": r["track_id"], "link": link(r["uri"])})
+        p["in_library"] += r["track_id"] is not None
+        if r["added_on"]:
+            p["first"] = min(p["first"] or r["added_on"], r["added_on"])
+            p["last"] = max(p["last"] or r["added_on"], r["added_on"])
+    return {"playlists": sorted(lists.values(), key=lambda p: p["last"] or "", reverse=True), "songs": len(rows),
+            "in_library": sum(1 for r in rows if r["track_id"] is not None)}

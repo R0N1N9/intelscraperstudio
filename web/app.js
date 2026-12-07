@@ -961,6 +961,7 @@ render.photos = async () => {
       <div class="t"><span class="eyebrow">${all ? 'Whole library' : fmtDate(shoot.started_at)} · ${plural(lib.total, 'photo')}${lib.total > state.photos.length ? ` (showing ${state.photos.length})` : ''}</span><h1>Photos</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <div id="pShoot"></div>
+        <button class="btn key" id="pAlbums" title="Your photos gathered by where and when you took them, with the best of each picked. Make a video of any album with a song, or silent with a shutter sound.">Albums by place and time</button>
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
         <button class="btn" id="pTouchAll" ${n('keep') ? '' : 'disabled'} title="Automatic touch-up for every kept photo you have not edited yourself. Originals are not changed.">Touch up ${plural(n('keep'), 'keeper')}</button>
         <a class="btn" href="#cleanup/${all ? 'all' : shoot.id}" title="Review the rejected photos and the weaker frames of each set, move them to a To delete folder, and delete them when you are sure">Clean up weak photos…</a>
@@ -1002,6 +1003,7 @@ render.photos = async () => {
     if (location.hash === '#photos/all') render.photos(); else location.hash = 'photos/all';
   }, ['All photos', 'photo']);
   $$('#pFilters button').forEach((b) => (b.onclick = () => { state.pfilter = b.dataset.f; state.psel = 0; render.photos(); }));
+  if ($('#pAlbums')) $('#pAlbums').onclick = albumsDialog;
   for (const [id, key] of [['pDev', 'pdev'], ['pExt', 'pext'], ['pNear', 'pnear']]) if ($('#' + id)) $('#' + id).onchange = (e) => { state[key] = e.target.value || null; state.psel = 0; state.pmarked?.clear(); render.photos(); };
   if ($('#pMoreOff')) $('#pMoreOff').onclick = () => { state.pdev = state.pext = state.pnear = null; state.psel = 0; render.photos(); };
   $$('[data-genre]', v).forEach((b) => (b.onclick = () => { state.pgenre = b.dataset.genre || null; state.psel = 0; render.photos(); }));
@@ -1195,6 +1197,47 @@ const PRESETS = [
 const POST_LINKS = { 'YouTube video': ['YouTube upload page ↗', 'https://www.youtube.com/upload'], 'YouTube Short': ['YouTube upload page ↗', 'https://www.youtube.com/upload'], 'Instagram Reel': ['Instagram ↗', 'https://www.instagram.com/'], 'Instagram feed video': ['Instagram ↗', 'https://www.instagram.com/'] };
 let readTimer = 0;
 
+// Photo albums: photos gathered by where and when, the best of each picked, and a video of any album in one go.
+async function albumsDialog() {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = '<div class="panel modal" role="dialog" aria-modal="true" aria-label="Albums" style="max-width:1100px;width:94vw;max-height:90vh;overflow:auto"><div class="head"><div class="t"><h2>Albums by place and time</h2><span class="dim" style="font-size:12.5px">Photos taken within eight hours of each other and within 60 km belong to one album. Rejected photos and all but the best of each set of near-duplicates are left out of the picks.</span></div><button class="btn ghost" data-x>Close</button></div><div data-body class="stack" style="gap:12px"><div class="loading"><span class="dim">Gathering your photos…</span></div></div></div>';
+  document.body.append(bg);
+  const close = () => bg.remove();
+  $('[data-x]', bg).onclick = close;
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  const body = $('[data-body]', bg);
+  let albums = [];
+  try { albums = (await api('/photos/albums')).albums; } catch (e) { body.textContent = e.message; return; }
+  const songs = state.tracks.filter((t) => t.status === 'analyzed');
+  const list = () => {
+    body.innerHTML = albums.length ? `<div class="alb-grid">${albums.map((a, i) => `<button class="alb" data-alb="${i}"><img src="/api/clips/${a.cover}/thumb" alt="" loading="lazy"><b>${esc(a.title)}</b><small class="dim">${plural(a.count, 'photo')} · ${a.picks.length} picked${a.in_park ? ' · national park' : ''}</small></button>`).join('')}</div>` : '<div class="empty"><b>No albums yet</b><span>An album needs at least three photos taken around the same time.</span></div>';
+    $$('[data-alb]', body).forEach((b) => (b.onclick = () => open(albums[+b.dataset.alb])));
+  };
+  const open = (a) => {
+    const on = new Set(a.picks);
+    body.innerHTML = `<div class="row-sw"><button class="btn ghost sm" data-back>← All albums</button><span class="dim" style="font-size:12.5px">${plural(a.count, 'photo')} in the album${a.similar_left_out ? ` · ${a.similar_left_out} near-duplicates left out` : ''}${a.rejected ? ` · ${a.rejected} rejected` : ''}</span></div>
+      <div class="field"><label>Title</label><input class="input" data-title maxlength="120" value="${esc(a.title)}"></div>
+      <div class="fd-form">
+        <div class="field"><label>Music</label><select class="input" data-music><option value="none">No music</option><option value="auto">Pick a song for me</option>${songs.length ? `<optgroup label="From your music library">${songs.map((t) => `<option value="${t.id}">${esc(t.title)} · ${fmtDur(t.duration)}</option>`).join('')}</optgroup>` : ''}</select></div>
+        <div class="field"><label>Each photo stays for</label><select class="input" data-hold>${[['', 'Automatic'], [1, '1 second'], [1.5, '1½ seconds'], [2.5, '2½ seconds'], [4, '4 seconds'], [6, '6 seconds']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+        <div class="field"><label>Shape</label><select class="input" data-aspect><option value="">Wide (16:9)</option><option value="9:16">Vertical (9:16)</option><option value="1:1">Square</option></select></div>
+        <label class="fd-check"><input type="checkbox" data-shutter checked> A shutter sound as each photo comes in</label>
+      </div>
+      <span class="dim" style="font-size:12.5px">Click a photo to leave it out or put it back. <span data-n></span></span>
+      <div class="alb-picks">${a.picks.map((id) => `<button class="alb-p on" data-p="${id}" aria-pressed="true"><img src="/api/clips/${id}/thumb" alt="" loading="lazy"></button>`).join('')}</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn primary" data-make>Make a video of this album</button></div>`;
+    const say = () => { $('[data-n]', body).textContent = `${plural(on.size, 'photo')} in the video.`; $('[data-make]', body).disabled = !on.size; };
+    say();
+    $('[data-back]', body).onclick = list;
+    $$('[data-p]', body).forEach((b) => (b.onclick = () => { const id = +b.dataset.p; if (on.has(id)) on.delete(id); else on.add(id); b.classList.toggle('on', on.has(id)); b.setAttribute('aria-pressed', on.has(id)); say(); }));
+    $('[data-make]', body).onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { await api('/photos/albums/video', { method: 'POST', body: { ids: a.picks.filter((id) => on.has(id)), title: $('[data-title]', body).value, music: $('[data-music]', body).value, shutter: $('[data-shutter]', body).checked, hold: +$('[data-hold]', body).value || null, aspect: $('[data-aspect]', body).value || null } }); toast('Making the video. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); ev.target.disabled = false; }
+    };
+  };
+  list();
+}
 // Make a story longer or shorter: a slider for the length, then a new version is cut.
 function lengthDialog(id, now, title) {
   const bg = document.createElement('div');
@@ -1205,7 +1248,9 @@ function lengthDialog(id, now, title) {
     <div class="len-big mono" data-say>${fmt(now)}</div>
     <input type="range" min="10" max="${top}" step="5" value="${Math.round(now / 5) * 5}" data-len aria-label="How long the video should be" style="width:100%;accent-color:var(--accent)">
     <div style="display:flex;gap:6px;flex-wrap:wrap">${[15, 30, 60, 90, 120, 180, 300].map((t) => `<button class="chip" data-to="${t}">${fmt(t)}</button>`).join('')}</div>
-    <div class="field" data-longer hidden><label>Take more footage shot within</label><select class="input" data-hours>${[[6, '6 hours of this video'], [24, 'a day'], [72, 'three days'], [168, 'a week'], [720, 'a month']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+    <div class="field" data-longer hidden><label>Where more footage may come from</label><select class="input" data-side><option value="around">Around the video: before its first clip and after its last</option><option value="before">Only before its first clip</option><option value="after">Only after its last clip</option><option value="days">Between two dates I choose</option></select>
+      <div data-days hidden style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input class="input" type="date" data-since aria-label="First day" style="width:auto"><span class="dim">to</span><input class="input" type="date" data-until aria-label="Last day" style="width:auto"></div>
+      <label data-hl>Take more footage shot within</label><select class="input" data-hours>${[[6, '6 hours of this video'], [24, 'a day'], [72, 'three days'], [168, 'a week'], [720, 'a month']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
       <label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" data-wider checked> Look further away when that is not enough</label><span class="dim" data-room style="font-size:12.5px"></span></div>
     <span class="dim" data-what style="font-size:12.5px"></span>
     <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" data-no>Cancel</button><button class="btn primary" data-go disabled>Make this version</button></div></div>`;
@@ -1214,6 +1259,8 @@ function lengthDialog(id, now, title) {
   const roomSay = () => { if (!room) return; const w = room.within.find((x) => x.hours === +$('[data-hours]', bg).value); $('[data-room]', bg).textContent = `${w && w.clips ? plural(w.clips, 'unused clip') : 'No unused clips'} in that time${room.moments ? `, and ${plural(room.moments, 'more good moment')} in the clips already used` : ''}. ${room.within.map((x) => `${x.hours < 24 ? x.hours + ' h' : x.hours / 24 + ' d'}: ${x.clips}`).join(' · ')}`; };
   api(`/stories/${id}/length`).then((x) => { room = x; roomSay(); }).catch(() => {});
   $('[data-hours]', bg).onchange = roomSay;
+  $('[data-side]', bg).onchange = (e) => { const days = e.target.value === 'days'; $('[data-days]', bg).hidden = !days; $('[data-days]', bg).style.display = days ? 'flex' : 'none'; for (const k of ['[data-hours]', '[data-hl]', '[data-room]']) $(k, bg).hidden = days; $('[data-wider]', bg).closest('label').hidden = days; };
+  $('[data-days]', bg).style.display = 'none';
   const r = $('[data-len]', bg), go = $('[data-go]', bg);
   const show = () => {
     const v = +r.value;
@@ -1232,7 +1279,7 @@ function lengthDialog(id, now, title) {
   bg.onclick = (e) => { if (e.target === bg) close(); };
   go.onclick = async () => {
     go.disabled = true;
-    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
+    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked, ...($('[data-side]', bg).value === 'days' ? { since: $('[data-since]', bg).value || null, until: $('[data-until]', bg).value || null } : { side: $('[data-side]', bg).value }) } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
   };
   show(); r.focus();
 }
@@ -1619,8 +1666,11 @@ render.music = () => {
     <div data-jobs="compose music" hidden></div>
     <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there; <kbd>Space</kbd> pauses and plays.</span>
     <div class="panel"><div class="tracks" id="trackList"></div></div>
+    <details class="types" id="plBox" ${state.plOpen ? 'open' : ''}><summary><span>Playlists from Spotify</span><span class="chip" id="plSum">…</span></summary><div id="plList" class="stack" style="gap:10px;padding:12px"></div></details>
     <details class="types" id="sfxBox" ${state.sfxOpen ? 'open' : ''}><summary><span>Sound effects library</span><span class="chip" id="sfxSum">…</span></summary><div id="sfxList" class="sfx-list"></div></details>`;
   drawSfx();
+  drawPlaylists();
+  $('#plBox').ontoggle = () => { state.plOpen = $('#plBox').open; };
   $('#genGo').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await api('/music/generate', { method: 'POST', body: { vibe: $('#genVibe').value, seconds: +$('#genLen').value } }); toast('Composing. The new track appears in the list when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
   $('#musSort').onchange = () => { state.musSort = $('#musSort').value; drawTracks(); };
@@ -1679,6 +1729,20 @@ function ribbon(t, big = false) {
   return `<div class="ribbon ${big ? 'big' : ''}" data-seek="${t.id}" role="slider" tabindex="0" aria-label="Position in ${esc(t.title)}" aria-valuemin="0" aria-valuemax="${Math.round(d)}" aria-valuenow="0"><i class="ph" hidden></i><span class="at" hidden></span>${secs}${(t.used || []).map((u) => `<span class="use" style="left:${(Math.min(u.start, d) / d) * 100}%;width:${((Math.min(u.end, d) - Math.min(u.start, d)) / d) * 100}%" title="Used in “${esc(u.title)}”: ${fmtDur(u.start)} to ${fmtDur(Math.min(u.end, d))}${u.end > d + 0.5 ? ' (the video runs past the end of the song)' : ''}"></span>`).join('')}<span class="mks">${marksHtml(t)}</span><div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div></div>`;
 }
 
+// Playlists read from Spotify's own data export: what you added and when, matched to the songs you have.
+async function drawPlaylists() {
+  const el = $('#plList');
+  if (!el) return;
+  let d;
+  try { d = await api('/playlists'); } catch (e) { el.textContent = e.message; return; }
+  $('#plSum').textContent = d.songs ? `${plural(d.songs, 'song')} · ${d.in_library} in your library` : 'not imported';
+  el.innerHTML = `<span class="muted" style="font-size:13px">A video of a trip can use a song you were adding to playlists on that trip. Ask Spotify for your data (Account → Privacy → <b style="font-weight:500">Download your data</b>, the “Account data” package; it arrives by email in a few days), then choose the folder it unpacks to, or type the path of the .zip. Nothing is sent to Spotify and no login is needed. Songs you do not have are listed with a link to open them in Spotify; the app does not download music.</span>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="plImport">${ICON.folder}Choose the Spotify data folder…</button><a class="btn" href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">Spotify privacy page ↗</a>${d.songs ? '<button class="btn ghost" id="plClear">Forget these playlists</button>' : ''}</div>
+    ${d.playlists.map((p) => `<details class="pl"><summary><b style="font-weight:500">${esc(p.name)}</b> <span class="dim">${plural(p.songs.length, 'song')} · ${p.in_library} in your library${p.first ? ` · added ${esc(p.first)}${p.last !== p.first ? ' to ' + esc(p.last) : ''}` : ''}</span></summary>
+      <div class="pl-songs">${p.songs.map((s) => `<div class="pl-song"><span class="mono dim">${esc(s.added_on || '')}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)}</span></span>${s.track_id ? '<span class="chip good">in your library</span>' : s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : '<span class="dim">not in your library</span>'}</div>`).join('')}</div></details>`).join('')}`;
+  $('#plImport').onclick = async () => { const p = await pickFolder('Spotify data', 'Choose the folder Spotify\'s data export unpacked to (it holds Playlist1.json), or type the path of the .zip.'); if (!p) return; try { const r = await api('/playlists/import', { method: 'POST', body: { path: p } }); toast(`${plural(r.playlists, 'playlist')}, ${plural(r.songs, 'song')}: ${r.in_library} in your music library, ${r.dated} with the day they were added.`); drawPlaylists(); } catch (e) { toast(e.message); } };
+  if ($('#plClear')) $('#plClear').onclick = async () => { try { await api('/playlists', { method: 'DELETE' }); drawPlaylists(); } catch (e) { toast(e.message); } };
+}
 // The videos cut to a song, listed under it: where each one cuts on the song, and the way into the editor to redo them.
 function usedPanel(t) {
   const vids = [...new Map((t.used || []).map((u) => [u.story, u])).values()];
@@ -1940,6 +2004,7 @@ render.settings = () => {
         <div class="field"><label for="musicOut">The music goes out</label><select class="input" id="musicOut">${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${(c.music_out || 'soft') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="storyWords">Words on the picture</label><select class="input" id="storyWords" title="For stories made automatically. They come in on a cut or a beat and go out a few beats later.">${[['none', 'None'], ['title', 'The title over the opening shot'], ['stamps', 'Place and date in the corner as each scene opens'], ['both', 'Title, and place and date stamps']].map(([k, n]) => `<option value="${k}" ${(c.story_words || 'none') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="musicAmount">How much music</label><select class="input" id="musicAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns.">${[...[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close']], ['vary', 'Vary it: a different amount from one story to the next, some with none']].map(([k, n]) => `<option value="${k}" ${(c.music_amount || 'breaks') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="musicPl">Songs from your playlists</label><select class="input" id="musicPl" title="Needs playlists imported in the Music library"><option value="1" ${c.music_playlists !== false ? 'selected' : ''}>Prefer a song added around when the footage was shot</option><option value="0" ${c.music_playlists === false ? 'selected' : ''}>Do not use playlist dates</option></select></div>
         <div class="field"><label for="musicSongs">Songs in one video</label><select class="input" id="musicSongs">${SONGS.map(([k, n]) => `<option value="${k}" ${(c.music_songs || 'one') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       </div>
       ${sw('swSfx', c.story_sfx, 'Add sound effects to stories', 'Atmosphere under shots that have no sound of their own (sea, rain, forest, city, wind) when the picture shows it, a whoosh on each change of scene, and a riser into the song’s biggest lift. All sounds are made in the app.')}
@@ -1970,7 +2035,7 @@ render.settings = () => {
   }).catch(() => {});
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', story_variety: $('#swVariety').getAttribute('aria-checked') === 'true', story_moves: $('#swMoves').getAttribute('aria-checked') === 'true', story_arc: $('#swArc').getAttribute('aria-checked') === 'true', story_split_shapes: $('#swShapes').getAttribute('aria-checked') === 'true', story_speed: $('#swSpeed').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, music_amount: $('#musicAmount').value, story_words: $('#storyWords').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', story_variety: $('#swVariety').getAttribute('aria-checked') === 'true', story_moves: $('#swMoves').getAttribute('aria-checked') === 'true', story_arc: $('#swArc').getAttribute('aria-checked') === 'true', story_split_shapes: $('#swShapes').getAttribute('aria-checked') === 'true', story_speed: $('#swSpeed').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, music_playlists: $('#musicPl').value === '1', music_amount: $('#musicAmount').value, story_words: $('#storyWords').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };

@@ -250,7 +250,8 @@ export function install(ctx) {
     draw();   // show the choice and "Searching" at once; the results follow
     const p = new URLSearchParams();
     if (f.q.trim()) p.set('q', f.q.trim());
-    for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around']) if (f[k]) p.set(k, f[k]);
+    for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around', 'park']) if (f[k]) p.set(k, f[k]);
+    if (f.wdays && f.wdays.size) p.set('weekdays', [...f.wdays].join(','));
     if (f.box) { p.set('box', f.box.join(',')); if (f.place) p.set('place', f.place); }
     if (f.months.size) p.set('months', [...f.months].join(','));
     if (f.within) p.set('within', f.within);
@@ -297,6 +298,8 @@ export function install(ctx) {
       </div>
       <div class="panel pad stack" id="fdBuild">
         <div class="t"><span class="eyebrow">Stitch a video</span><h2>Make one video from ${plural(chosen.length, 'item')}</h2>
+          ${(() => { const vids = chosen.filter((i) => i.kind === 'video'); if (!vids.length) return ''; const all = vids.reduce((a, i) => a + (i.duration || 0), 0), best = vids.reduce((a, i) => a + (i.usable ? (i.moment || 0) : 0), 0); const hm = (t) => t >= 3600 ? `${Math.floor(t / 3600)} h ${Math.round((t % 3600) / 60)} min` : fmtDur(t);
+            return `<span class="fd-total"><b>${hm(all)}</b> of video in ${plural(vids.length, 'clip')} · <b>${hm(best)}</b> in their best moments, which is about how long a video of these can be before shots repeat or run long</span>`; })()}
           <span class="muted" style="font-size:13px">Click a picture below to take it out or put it in. Hold <kbd>Shift</kbd> or <kbd>Ctrl</kbd> and click another to select everything in between, or press and drag across pictures. The best moment of each clip is used, in the order it was shot, cut to the music. For a photo reel, press <b style="font-weight:500">Photos only</b>; photos you edited or touched up are shown with their edit.</span></div>
         <div class="fd-form">
           <div class="field"><label for="fdTitle">Title</label><input class="input" id="fdTitle" maxlength="120" value="${esc(f.title ?? r.title)}"></div>
@@ -305,8 +308,11 @@ export function install(ctx) {
             <option value="auto">Pick a song for me</option><option value="none" ${f.music === 'none' ? 'selected' : ''}>No music</option>
             <optgroup label="Compose a new atmospheric track">${Object.entries(ctx.VIBES).map(([k, n]) => `<option value="gen:${k}" ${f.music === 'gen:' + k ? 'selected' : ''}>New ${n.toLowerCase()} track</option>`).join('')}</optgroup>
             ${state.tracks.some((t) => t.status === 'analyzed') ? `<optgroup label="From your music library">${state.tracks.filter((t) => t.status === 'analyzed').map((t) => `<option value="${t.id}" ${String(f.music) === String(t.id) ? 'selected' : ''}>${esc(t.title)} · ${fmtDur(t.duration)}</option>`).join('')}</optgroup>` : ''}</select></div>
+          <div class="field" id="fdPl" hidden style="grid-column:1/-1"><label>Added to your playlists around then</label><div id="fdPlList" style="display:flex;gap:6px;flex-wrap:wrap"></div></div>
           <div class="field"><label for="fdSync">How cuts follow the music</label><select class="input" id="fdSync"><option value="">As set in Settings</option>${ctx.SYNCS.map(([k, n, about]) => `<option value="${k}" ${f.sync === k ? 'selected' : ''} title="${esc(about)}">${n}${k === 'marks' ? ` (${state.tracks.filter((t) => (t.marks || []).length).length} marked ${state.tracks.filter((t) => (t.marks || []).length).length === 1 ? 'song' : 'songs'})` : ''}</option>`).join('')}</select></div>
           <div class="field"><label for="fdSongs">Songs</label><select class="input" id="fdSongs"><option value="">As set in Settings</option>${ctx.SONGS.map(([k, n]) => `<option value="${k}" ${f.songs === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="fdSince">First footage from</label><input class="input" type="date" id="fdSince" value="${esc(f.since || '')}" title="Leave out anything in your selection shot before this day"></div>
+          <div class="field"><label for="fdUntil">Last footage until</label><input class="input" type="date" id="fdUntil" value="${esc(f.until || '')}" title="Leave out anything in your selection shot after this day"></div>
           <div class="field"><label for="fdWords">Words on the picture</label><select class="input" id="fdWords" title="They come in on a cut or a beat and go out a few beats later. The title sits in the middle of a wide opening shot, otherwise on the quieter side; stamps sit small in the corner. You can change or add words on any shot in the Video editor."><option value="">As set in Settings</option>${[['none', 'None'], ['title', 'The title over the opening shot'], ['stamps', 'Place and date in the corner as each scene opens'], ['both', 'Title, and place and date stamps']].map(([k, n]) => `<option value="${k}" ${f.words === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="fdAmount">How much music</label><select class="input" id="fdAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns. For none at all, choose No music above."><option value="">As set in Settings</option>${[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close']].map(([k, n]) => `<option value="${k}" ${f.amount === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="fdIn">The music comes in</label><select class="input" id="fdIn"><option value="">As set in Settings</option>${ctx.MUSIC_IN.map(([k, n]) => `<option value="${k}" ${f.min === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -327,6 +333,7 @@ export function install(ctx) {
         ${stHtml()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button class="btn primary" id="fdMake" ${chosen.length ? '' : 'disabled'}>Make the video</button>
+          <button class="btn sm" id="fdGroups" ${chosen.length > 1 ? '' : 'disabled'} title="Splits your selection into groups shot together (no more than a day and a half apart, within 60 km) and makes one video of each, named for the place and the dates. Uses the choices above.">One video per place</button>
           <button class="btn ghost sm" id="fdAll">Select all that can be used (${r.items.filter((i) => i.usable).length})</button>
           <button class="btn ghost sm" id="fdNone">Clear selection</button>
           <button class="btn ghost sm" id="fdVideos">Videos only</button><button class="btn ghost sm" id="fdPhotos">Photos only</button>
@@ -334,7 +341,7 @@ export function install(ctx) {
         <div data-jobs="story" hidden></div>
       </div>
       ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject && !r.around ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
-    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.words = $('#fdWords').value; f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
+    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.words = $('#fdWords').value; f.since = $('#fdSince').value; f.until = $('#fdUntil').value; f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
     ctx.mixWire('fdMix');
     // Picking: a click toggles one; Shift or Ctrl and a click selects everything between it and the last one clicked;
     // pressing and dragging across pictures puts them all in (or takes them all out, if the first one was in).
@@ -363,11 +370,22 @@ export function install(ctx) {
     $('#fdVideos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'video').map((i) => i.id));
     $('#fdPhotos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'photo').map((i) => i.id));
     if ($('#fdIndex')) $('#fdIndex').onclick = async (ev) => { ev.target.disabled = true; try { await api('/find/index', { method: 'POST' }); toast('Looking at your library. Search again when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
+    api('/playlists/around', { method: 'POST', body: { ids: chosen.map((i) => i.id) } }).then((r) => {
+      if (!r.songs.length || !$('#fdPl')) return;
+      $('#fdPl').hidden = false;
+      $('#fdPlList').innerHTML = r.songs.slice(0, 14).map((s) => s.track_id ? `<button class="chip" type="button" data-pl="${s.track_id}" title="Added to “${esc(s.playlist)}” on ${esc(s.added_on)}. Click to use it for this video.">♪ ${esc(s.title)}</button>` : s.link ? `<a class="chip" href="${esc(s.link)}" target="_blank" rel="noopener" title="Added to “${esc(s.playlist)}” on ${esc(s.added_on)}. Not in your music library; opens in Spotify.">${esc(s.title)} ↗</a>` : '').join('');
+      $$('[data-pl]', $('#fdPlList')).forEach((b) => (b.onclick = () => { $('#fdMusic').value = b.dataset.pl; f.music = b.dataset.pl; toast('That song is set for this video.'); }));
+    }).catch(() => {});
     if ($('#fdShape')) $('#fdShape').onchange = (e) => { f.shape = e.target.value; };
     drawTypes();
     drawBrief();
     stWire();
     $('#fdSpeed').onchange = (e) => { f.speed = e.target.checked; };
+    $('#fdGroups').onclick = async (ev) => {
+      keep(); ev.target.disabled = true;
+      try { await api('/find/story', { method: 'POST', body: { ids: [...f.picked], group: 'place', seconds: f.seconds ? +f.seconds : null, music: f.music !== 'none', track_id: /^\d+$/.test(f.music) ? +f.music : null, sync: f.sync || null, amount: f.amount || null, words: f.words || null, shutter: !!f.shutter, shape: $('#fdShape') ? $('#fdShape').value : null } }); toast('Making one video for each place. They appear on the Stories screen as they finish.'); pollJobs(true); } catch (e) { toast(e.message); }
+      ev.target.disabled = false;
+    };
     $('#fdMake').onclick = async (ev) => {
       keep(); ev.target.disabled = true;
       try {
@@ -378,7 +396,7 @@ export function install(ctx) {
         }
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, amount: f.amount || null, words: f.words || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent(), shape: $('#fdShape') ? $('#fdShape').value : null } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, amount: f.amount || null, words: f.words || null, since: f.since || null, until: f.until || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent(), shape: $('#fdShape') ? $('#fdShape').value : null } });
         toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;
@@ -414,6 +432,25 @@ export function install(ctx) {
   }
   const withinWord = (m) => ({ 60: 'the hour', 360: '6 hours', 1440: 'a day', 10080: 'a week', 44640: 'a month' }[m] || `${Math.round(m / 60)} hours`);
   if (!f.within && localStorage.getItem('iss.within')) f.within = localStorage.getItem('iss.within');
+  // A calendar of exact days: the days with footage are marked with how much there is; click one, then another for a stretch.
+  const calMonth = (o) => f.cal || (f.start ? f.start.slice(0, 7) : (o.months[0] || {}).month || new Date().toISOString().slice(0, 7));
+  const shiftMonth = (m, by) => { const [y, mo] = m.split('-').map(Number); const t = new Date(Date.UTC(y, mo - 1 + by, 1)); return t.toISOString().slice(0, 7); };
+  function calHtml(o) {
+    const m = calMonth(o), [y, mo] = m.split('-').map(Number), days = o.days || {};
+    const first = new Date(Date.UTC(y, mo - 1, 1)).getUTCDay(), n = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    const lastDay = (() => { if (!f.end) return ''; const t = new Date(f.end + 'T12:00:00'); t.setDate(t.getDate() - 1); return t.toISOString().slice(0, 10); })();
+    const cells = Array.from({ length: first }, () => '<span></span>').concat(Array.from({ length: n }, (_, i) => {
+      const d = `${m}-${String(i + 1).padStart(2, '0')}`, c = days[d] || 0, on = f.start && d >= f.start && d <= lastDay;
+      return `<button type="button" class="cal-d ${c ? 'has' : ''} ${on ? 'on' : ''}" data-day="${d}" ${c ? '' : 'disabled'} title="${c ? plural(c, 'file') : 'Nothing shot'} on ${d}">${i + 1}${c ? `<small>${c}</small>` : ''}</button>`;
+    }));
+    return `<div class="stack" style="gap:6px" id="fdCal"><span class="eyebrow">By exact day</span>
+      <div class="cal-row"><div class="cal"><div class="cal-h"><button type="button" class="btn ghost sm" id="fdCalPrev" aria-label="Month before">‹</button><b>${new Date(Date.UTC(y, mo - 1, 1)).toLocaleString('en', { month: 'long', year: 'numeric', timeZone: 'UTC' })}</b><button type="button" class="btn ghost sm" id="fdCalNext" aria-label="Month after">›</button></div>
+        <div class="cal-g wk"><i></i>${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((x, i) => `<button type="button" class="cal-wd ${f.wdays && f.wdays.has((i + 6) % 7) ? 'on' : ''}" data-wd="${(i + 6) % 7}" title="Only ${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][i]}, in whatever time is chosen">${x}</button>`).join('')}
+          ${Array.from({ length: Math.ceil(cells.length / 7) }, (_, w) => { const row = cells.slice(w * 7, w * 7 + 7); const d1 = Math.max(1, w * 7 - first + 1), d2 = Math.min(n, w * 7 - first + 7); const a = `${m}-${String(d1).padStart(2, '0')}`, b = `${m}-${String(d2).padStart(2, '0')}`; return `<button type="button" class="cal-wk" data-week="${a},${b}" title="The whole week, ${a} to ${b}">›</button>${row.join('')}${'<span></span>'.repeat(7 - row.length)}`; }).join('')}</div></div>
+        <div class="stack" style="gap:8px;font-size:12.5px"><span class="dim">Days with footage show how many files there are. Click a day; click a second day to take everything from the first to it. The arrow at the start of a row takes that whole week. The letters on top keep only those days of the week (Saturdays and Sundays, say), across whatever time is chosen.</span>
+          <button type="button" class="btn sm key" id="fdEverything" style="align-self:flex-start">Show everything in the library</button>
+          <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">From <input class="input" type="date" id="fdFrom" value="${esc(f.start || '')}" style="width:auto"> to <input class="input" type="date" id="fdTo" value="${esc(lastDay)}" style="width:auto"></span></div></div></div>`;
+  }
   // The map as a picture to show where you have been: what is on screen now, drawn larger, with a caption under it.
   async function saveMap() {
     const el = $('#fdMap');
@@ -591,8 +628,11 @@ export function install(ctx) {
           <button class="btn primary" style="flex:none">Find</button>${f.res ? '<button type="button" class="btn ghost" id="fdClear" style="flex:none">Clear</button>' : ''}</form>
         <span class="dim" style="font-size:12.5px">Type a time, a subject, a camera, or any mix of them. Times can be a month, a year, a season, a day, or a stretch such as “June 2023 to August 2023” or “last 3 months”.</span>
         ${years.size ? `<div class="stack" style="gap:6px"><span class="eyebrow">By month</span>${[...years].map(([y, ms]) => `<div class="fd-year"><button class="chip ${f.start === y + '-01-01' && f.end === (+y + 1) + '-01-01' ? 'on' : ''}" data-year="${y}"><b>${y}</b></button>${MONTH.map((n, i) => { const m = ms.get(i + 1); return m ? `<button class="chip ${active(m.month) ? 'on' : ''}" data-month="${m.month}" title="${plural(m.videos, 'video')}, ${plural(m.photos, 'photo')}">${n} <b>${m.videos + m.photos}</b></button>` : `<span class="chip off">${n}</span>`; }).join('')}</div>`).join('')}</div>` : ''}
+        ${calHtml(o)}
         ${mapHtml()}
         ${o.devices.length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By kind of device</span><div class="vibe-filter">${Object.entries(o.device_kinds || {}).map(([k, l]) => { const ds = o.devices.filter((d) => d.sort === k); const n = ds.reduce((a, d) => a + d.videos + d.photos, 0); return n ? `<button class="chip ${f.sort === k ? 'on' : ''}" data-sort="${k}" title="${esc(ds.map((d) => d.name).join(', '))}">${esc(l)} <b>${n}</b></button>` : ''; }).join('')}</div></div>
+        <div class="stack" style="gap:6px"><span class="eyebrow">By national park</span><div class="vibe-filter">${(o.parks || []).length ? `<button class="chip ${f.park === 'any' ? 'on' : ''}" data-park="any">Any park or site <b>${o.parks.reduce((a, x) => a + x.videos + x.photos, 0)}</b></button>` : ''}${(o.parks || []).map((x) => `<button class="chip ${f.park === x.name ? 'on' : ''}" data-park="${esc(x.name)}" title="${esc(x.kind_name)} · ${plural(x.videos, 'video')}, ${plural(x.photos, 'photo')} · ${fmtDate(x.first)} to ${fmtDate(x.last)}${x.estimated ? ` · ${x.estimated} placed by a nearby GPS file` : ''}">${esc(x.name)} <b>${x.videos + x.photos}</b></button>`).join('')}<button class="btn sm" id="fdParks" title="Goes through every video and photo and says which national park or National Park Service site it was shot in. Cameras without GPS are placed the same way as on the map above, by a drone or phone file shot within the time you chose there.">${(o.parks || []).length ? 'Check again' : 'Find the national parks in my library'}</button></div>
+          <span class="dim" style="font-size:12px">Park boundaries ship with the app; nothing is looked up online. United States national parks and National Park Service sites only.</span></div>
         <div class="stack" style="gap:6px"><span class="eyebrow">By device</span><div class="vibe-filter">${o.devices.map((d) => `<button class="chip ${f.device === d.name ? 'on' : ''}" data-device="${esc(d.name)}" title="${plural(d.videos, 'video')}, ${plural(d.photos, 'photo')} · ${fmtDate(d.first)} to ${fmtDate(d.last)}">${esc(d.name)} <b>${d.videos + d.photos}</b></button>`).join('')}</div>
           <span class="dim" style="font-size:12px">Read from each file's own details: the camera model a photo records, a phone's name in its videos, a drone's flight log, a Sony camera's sidecar file. Files that say nothing show as Unknown camera.</span></div>` : ''}
       </div>
@@ -603,9 +643,26 @@ export function install(ctx) {
     $('#fdKind').onchange = () => { f.kind = $('#fdKind').value; f.q = $('#fdQ').value; run(); };
     if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', around: '', kind: '', res: null, title: null, box: null, place: '' }); f.months.clear(); f.pts = null; draw(); };
     const span = (a, b) => { f.q = $('#fdQ').value; f.title = null; if (f.start === a && f.end === b) { f.start = f.end = ''; } else { f.start = a; f.end = b; } run(); };
+    if ($('#fdCal')) {
+      $('#fdCalPrev').onclick = () => { f.cal = shiftMonth(calMonth(o), -1); draw(); };
+      $('#fdCalNext').onclick = () => { f.cal = shiftMonth(calMonth(o), 1); draw(); };
+      $$('[data-day]', v).forEach((b) => (b.onclick = (ev) => {
+        const d = b.dataset.day, next = (x) => { const t = new Date(x + 'T12:00:00'); t.setDate(t.getDate() + 1); return t.toISOString().slice(0, 10); };
+        // a first click picks one day; a click on another day (or Shift-click) makes it a stretch from the first to it
+        const one = f.calFrom && f.start === f.calFrom && f.end === next(f.calFrom);
+        if ((one || ev.shiftKey) && f.calFrom && d !== f.calFrom) { const [a, b2] = [f.calFrom, d].sort(); f.calFrom = null; span(a, next(b2)); }
+        else { f.calFrom = d; span(d, next(d)); }
+      }));
+      $$('[data-week]', v).forEach((b) => (b.onclick = () => { const [a, b2] = b.dataset.week.split(','); const t = new Date(b2 + 'T12:00:00'); t.setDate(t.getDate() + 1); f.calFrom = null; span(a, t.toISOString().slice(0, 10)); }));
+      $$('[data-wd]', v).forEach((b) => (b.onclick = () => { f.wdays = f.wdays || new Set(); const k = +b.dataset.wd; if (f.wdays.has(k)) f.wdays.delete(k); else f.wdays.add(k); f.q = $('#fdQ').value; run(); }));
+      $('#fdEverything').onclick = () => { f.q = ''; f.start = f.end = f.device = f.kind = f.park = ''; f.box = null; f.place = ''; f.months = new Set(); f.wdays = new Set(); f.title = 'Everything'; run(); };
+      for (const [id, k] of [['fdFrom', 'from'], ['fdTo', 'to']]) $('#' + id).onchange = () => { const a = $('#fdFrom').value, b2 = $('#fdTo').value; if (!a && !b2) return; const t = new Date((b2 || a) + 'T12:00:00'); t.setDate(t.getDate() + 1); f.calFrom = null; span(a || b2, t.toISOString().slice(0, 10)); };
+    }
     $$('[data-month]', v).forEach((b) => (b.onclick = () => span(b.dataset.month + '-01', nextMonth(b.dataset.month))));
     $$('[data-year]', v).forEach((b) => (b.onclick = () => span(b.dataset.year + '-01-01', (+b.dataset.year + 1) + '-01-01')));
     $$('[data-sort]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.sort = f.sort === b.dataset.sort ? '' : b.dataset.sort; run(); }));
+    $$('[data-park]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = b.dataset.park === 'any' ? 'National parks' : b.dataset.park; f.park = f.park === b.dataset.park ? '' : b.dataset.park; run(); }));
+    if ($('#fdParks')) $('#fdParks').onclick = async (ev) => { ev.target.disabled = true; try { await api('/places/locate', { method: 'POST', body: { within: f.within ? +f.within : null } }); toast('Placing every file. The parks appear here when it is done.'); ctx.pollJobs && ctx.pollJobs(true); const t = setInterval(async () => { const j = (await api('/jobs')).find((x) => x.title.startsWith('National parks')); if (!j || ['done', 'error', 'stopped'].includes(j.status)) { clearInterval(t); f.over = await api('/find/overview'); draw(); } }, 1500); } catch (e) { toast(e.message); ev.target.disabled = false; } };
     $$('[data-device]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.device = f.device === b.dataset.device ? '' : b.dataset.device; run(); }));
     wireMap();
     drawResults();

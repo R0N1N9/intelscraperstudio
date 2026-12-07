@@ -664,3 +664,44 @@ def test_photos_say_roughly_where_and_on_what_they_were_taken(library):
     assert got["sea_tilt.JPG"]["near"] == "Atlanta, Georgia" and got["sea_tilt.JPG"]["near_estimated"]   # shot at the same time as the drone
     assert got["city_01.JPG"]["near"] is None and got["city_01.JPG"]["device"] == "phone" and got["city_01.JPG"]["ext"] == "jpg"
 
+
+def test_national_parks_across_the_whole_library(tmp_path, home):
+    from conftest import ff
+    from fastapi.testclient import TestClient
+
+    from iss import db, find, places, server, story
+
+    d = tmp_path / "CARD" / "DCIM"
+    d.mkdir(parents=True)
+    for i in range(1, 4):
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=320x180:r=30:d=3", "-vf", f"hue=h={i * 90}", "-pix_fmt", "yuv420p", str(d / f"A00{i}.mp4")])
+    story.drive_pipeline(d.parent, stories=False)
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM clips ORDER BY id")]
+        # one clip with its own GPS in Yellowstone, one without GPS shot the same hour, one with GPS in Boise
+        con.execute("UPDATE clips SET lat=44.46, lon=-110.83, recorded_at='2025-07-04T10:00:00-06:00' WHERE id=?", (ids[0],))
+        con.execute("UPDATE clips SET lat=NULL, lon=NULL, recorded_at='2025-07-04T10:20:00-06:00' WHERE id=?", (ids[1],))
+        con.execute("UPDATE clips SET lat=43.615, lon=-116.202, recorded_at='2025-07-06T10:00:00-06:00' WHERE id=?", (ids[2],))
+        con.execute("UPDATE shoots SET lat=NULL, lon=NULL")
+    assert places.find(44.46, -110.83)["name"].startswith("Yellowstone")
+    r = places.locate_all(60)
+    assert r["files"] == 3 and r["in_parks"] == 2 and r["by_a_nearby_file"] == 1 and r["parks"] == 1
+    park = places.tally()[0]
+    assert park["name"].startswith("Yellowstone") and park["videos"] == 2 and park["estimated"] == 1 and park["kind_name"] == "National park"
+    assert {i["id"] for i in find.search(park=park["name"])["items"]} == set(ids[:2])
+    assert {i["id"] for i in find.search(park="any")["items"]} == set(ids[:2]) and not find.search(park="Nowhere")["items"]
+    with TestClient(server.app) as c:
+        assert c.get("/api/find/overview").json()["parks"][0]["name"] == park["name"]
+        assert c.get("/api/find/overview").json()["days"] == {"2025-07-04": 2, "2025-07-06": 1}
+        # days of the week (July 4, 2025 was a Friday, the 6th a Sunday), and groups by place and time
+        assert {i["id"] for i in c.get("/api/find", params={"weekdays": "4"}).json()["items"]} == set(ids[:2])
+        assert {i["id"] for i in c.get("/api/find", params={"weekdays": "5,6"}).json()["items"]} == {ids[2]}
+        assert c.get("/api/find", params={"weekdays": "9"}).status_code == 400
+        assert c.get("/api/find").json()["items"][0]["moment"] is not None
+        assert c.post("/api/find/story", json={"ids": ids, "group": "town"}).status_code == 400
+        assert len(c.get("/api/find", params={"park": "any"}).json()["items"]) == 2
+        assert c.post("/api/places/locate", json={"within": 0}).status_code == 400
+    groups = find.groups_by_place(ids)
+    assert [g["ids"] for g in groups] == [ids[:2], [ids[2]]]
+    assert groups[0]["title"].startswith("Yellowstone National Park · Jul 4, 2025") and groups[1]["title"].startswith("Boise")
+

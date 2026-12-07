@@ -173,6 +173,53 @@ def _all() -> list[dict]:
             "SELECT c.*, s.name AS shoot FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id ORDER BY c.recorded_at, c.id"))
 
 
+GROUP_GAP_HOURS = 36.0
+GROUP_KM = 60.0
+
+
+def groups_by_place(ids: list[int], within=None) -> list[dict]:
+    """Split a selection into groups shot together: files follow one another within a day and a half and stay within
+    60 km of where the group began. Each is {"title", "ids"}, in the order they were shot."""
+    import math
+    within = read_borrow(within)
+    want = set(ids)
+    clips = [c for c in _all() if c["id"] in want and c.get("recorded_at")]
+    pos = positions(_all(), within)
+    clips.sort(key=lambda c: ingest.to_dt(c["recorded_at"]).timestamp())
+    groups: list[list[dict]] = []
+    anchor = last = None
+    for c in clips:
+        t, at = ingest.to_dt(c["recorded_at"]).timestamp(), pos.get(c["id"])
+        far = bool(anchor and at and 111.2 * math.hypot(at[0] - anchor[0], (at[1] - anchor[1]) * math.cos(math.radians(at[0]))) > GROUP_KM)
+        if not groups or t - last > GROUP_GAP_HOURS * 3600 or far:
+            groups.append([])
+            anchor = None
+        groups[-1].append(c)
+        anchor = anchor or (at and (at[0], at[1]))
+        last = t
+    out = []
+    for g in groups:
+        a, b = ingest.to_dt(g[0]["recorded_at"]).astimezone(), ingest.to_dt(g[-1]["recorded_at"]).astimezone()
+        when = f"{a:%b} {a.day}, {a.year}" if a.date() == b.date() else f"{a:%b} {a.day} – {b:%b} {b.day}, {b.year}"
+        parks = [c["place"] for c in g if c.get("place")]
+        where = max(set(parks), key=parks.count) if parks else None
+        if not where:
+            spots = [pos[c["id"]] for c in g if c["id"] in pos]
+            where = nearest_city(sum(x[0] for x in spots) / len(spots), sum(x[1] for x in spots) / len(spots)) if spots else None
+        out.append({"title": f"{where} · {when}" if where else when, "ids": [c["id"] for c in g]})
+    return out
+
+
+def days() -> dict[str, int]:
+    """How many files were shot on each day, by the clock where they were shot: {"2025-07-04": 31, ...}."""
+    out: dict[str, int] = {}
+    with db.session() as con:
+        for r in con.execute("SELECT recorded_at FROM clips WHERE recorded_at IS NOT NULL"):
+            k = _local_day(r["recorded_at"]).isoformat()
+            out[k] = out.get(k, 0) + 1
+    return out
+
+
 def timeline() -> list[dict]:
     """How much was shot in each month, newest first."""
     out: dict[str, dict] = {}
@@ -375,7 +422,8 @@ def map_points(months=None, cell: float = 0.01, within=None) -> dict:
 
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
            kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None,
-           around: str | None = None, box=None, months=None, place: str | None = None, within=None) -> dict:
+           around: str | None = None, box=None, months=None, place: str | None = None, within=None,
+           park: str | None = None, weekdays=None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day.
     `box` (south, west, north, east) keeps what was shot inside that area; `months` keeps those months of any year."""
     box, months = read_box(box), read_months(months)
@@ -413,6 +461,13 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         pool = [c for c in pool if c["kind"] == kind]
     if months:
         pool = [c for c in pool if _local_day(c["recorded_at"]).month in months]
+    if weekdays:    # days of the week, Monday = 0 ... Sunday = 6
+        wd = {int(x) for x in (weekdays.split(",") if isinstance(weekdays, str) else weekdays)}
+        if any(not 0 <= x <= 6 for x in wd):
+            raise ValueError("weekdays are numbers from 0 (Monday) to 6 (Sunday)")
+        pool = [c for c in pool if _local_day(c["recorded_at"]).weekday() in wd]
+    if park:    # a national park or site by name, or "any" for all of them
+        pool = [c for c in pool if c.get("place") and (park == "any" or c["place"] == park)]
     within = read_borrow(within)
     pos = positions(clips, within) if box else {}
     outside_box = 0
@@ -488,6 +543,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
     items = [{"id": c["id"], "kind": c["kind"], "shoot_id": c["shoot_id"], "shoot": c.get("shoot"), "name": c["src_name"],
               "camera": c["camera"] or "Unknown camera", "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
+              "moment": round(max(0.0, float(c["best_end"]) - float(c.get("best_start") or 0)), 1) if c["kind"] == "video" and c.get("best_end") else None,
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
               "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
               "shape": story.orient(c) if c["kind"] == "video" else None,

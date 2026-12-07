@@ -142,6 +142,7 @@ class Settings(BaseModel):
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
+    music_playlists: bool | None = None     # prefer a song added to a playlist around when the footage was shot
     story_arc: bool | None = None           # shape the cut: open wide, alternate kinds of shot, end on people leaving
     story_words: str | None = None          # none | title | stamps | both
     music_amount: str | None = None         # breaks | full | little | vary
@@ -397,6 +398,51 @@ def start_index(body: IndexIn):
     return start_drive_job(src, body.stories, body.kinds, body.since, body.until)
 
 
+@app.get("/api/playlists")
+def playlists_list():
+    """The playlists read from a Spotify data export, with which songs are in the music library."""
+    from . import playlists
+    playlists.match()
+    return playlists.summary()
+
+
+@app.post("/api/playlists/import")
+def playlists_import(body: PathIn):
+    """Read the Playlist files of a Spotify data export (a folder or the .zip). Nothing is sent to Spotify."""
+    from . import playlists
+    try:
+        return playlists.import_export(body.path)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/playlists")
+def playlists_clear():
+    from . import playlists
+    return {"removed": playlists.clear()}
+
+
+class AroundIn(BaseModel):
+    ids: list[int]
+    days: int = 14
+
+
+@app.post("/api/playlists/around")
+def playlists_around(body: AroundIn):
+    """Songs added to playlists around when these files were shot."""
+    from . import playlists
+    with db.session() as con:
+        at = []
+        for i in range(0, len(body.ids), 500):
+            part = body.ids[i:i + 500]
+            at += [r[0] for r in con.execute(f"SELECT recorded_at FROM clips WHERE recorded_at IS NOT NULL AND id IN ({','.join('?' * len(part))})", part)]
+    if not at:
+        return {"songs": []}
+    ts = [ingest.to_dt(v).timestamp() for v in at]
+    playlists.match()
+    return {"songs": playlists.around(min(ts), max(ts), max(1, min(90, body.days)))[:40]}
+
+
 @app.post("/api/music/import")
 def start_music(body: PathIn):
     src = Path(body.path)
@@ -472,10 +518,11 @@ def clear_jobs():
 @app.get("/api/find")
 def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
                kind: str | None = None, limit: int = 1500, around: str | None = None, box: str | None = None,
-               months: str | None = None, place: str | None = None, within: str | None = None):
+               months: str | None = None, place: str | None = None, within: str | None = None, park: str | None = None,
+               weekdays: str | None = None):
     try:
         return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort, around=around,
-                           box=box, months=months, place=place, within=within)
+                           box=box, months=months, place=place, within=within, park=(park or "")[:120] or None, weekdays=weekdays)
     except ValueError as e:
         raise HTTPException(400, f"Could not read that request: {e}")
 
@@ -492,7 +539,21 @@ def find_map(months: str | None = None, within: str | None = None):
 @app.get("/api/find/overview")
 def find_overview():
     return {"months": find.timeline(), "devices": find.devices(), "device_kinds": media.DEVICE_KINDS,
-            "content_search": vision.status()}
+            "content_search": vision.status(), "parks": places.tally(), "days": find.days()}
+
+
+class LocateIn(BaseModel):
+    within: int | None = None
+
+
+@app.post("/api/places/locate")
+def places_locate(body: LocateIn):
+    """Look up, for the whole library, which national park or site each file was shot in."""
+    try:
+        within = find.read_borrow(body.within)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("sort", "National parks: placing every file", lambda p: places.locate_all(within, p))
 
 
 @app.post("/api/find/index")
@@ -524,6 +585,9 @@ class FindStoryIn(BaseModel):
     shape: str | None = None            # split (a wide video and a vertical one) | mix | wide | tall; None = mix
     amount: str | None = None           # how much music: breaks | full | little | none; None = as set in Settings
     words: str | None = None            # words on the picture: none | title | stamps | both; None = as set in Settings
+    group: str | None = None            # "place": one video for each place and time the selection was shot at
+    since: str | None = None            # YYYY-MM-DD: leave out anything in the selection shot before this day
+    until: str | None = None            # YYYY-MM-DD: ...or after this day
 
 
 @app.post("/api/find/story")
@@ -543,6 +607,36 @@ def find_story(body: FindStoryIn):
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
 
+    if body.group not in (None, "place"):
+        raise HTTPException(400, "group must be place")
+    if body.group == "place":   # one video for each place and time
+        parts = [g for g in find.groups_by_place(body.ids) if len(g["ids"]) >= 2]
+        if not parts:
+            raise HTTPException(400, "No two of these were shot together, so there is no group to make a video of")
+        first = None
+        for g in parts[:40]:
+            try:
+                got = find_story(body.model_copy(update={"group": None, "ids": g["ids"], "title": g["title"]}))
+                first = first or got
+            except HTTPException:
+                continue    # a group with nothing usable is skipped; the others are still made
+        if first is None:
+            raise HTTPException(400, "None of the groups has enough usable footage")
+        return first
+    if body.since or body.until:    # the first and last day the footage may come from
+        try:
+            day_a, day_b = story.read_days(body.since, body.until)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        with db.session() as con:
+            rows_ = []
+            for i in range(0, len(body.ids), 500):
+                part = body.ids[i:i + 500]
+                rows_ += db.rows(con.execute(f"SELECT id, recorded_at FROM clips WHERE id IN ({','.join('?' * len(part))})", part))
+        keep = {r["id"] for r in rows_ if story.in_days(r, day_a, day_b)}
+        if not keep:
+            raise HTTPException(400, "Nothing in your selection was shot on those days")
+        body = body.model_copy(update={"ids": [i for i in body.ids if i in keep], "since": None, "until": None})
     if body.words not in (None, *story.WORDS):
         raise HTTPException(400, f"words must be one of {', '.join(story.WORDS)}")
     if body.amount not in (None, *story.MUSIC_AMOUNTS):
@@ -1217,8 +1311,13 @@ def story_full_plan(story_id: int):
 
 
 @app.get("/api/stories/{story_id}/nearby")
-def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
-    """Footage and photos shot around the time of a story, from any shoot, for adding to it in the editor."""
+def story_nearby(story_id: int, hours: float = 12, limit: int = 600, since: str | None = None, until: str | None = None):
+    """Footage and photos shot around the time of a story, from any shoot, for adding to it in the editor.
+    With since/until (YYYY-MM-DD), everything shot on those days instead, however far from the story."""
+    try:
+        day_a, day_b = story.read_days(since, until)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     with db.session() as con:
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not st:
@@ -1230,6 +1329,8 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({','.join('?' * len(ids))})",
                            ids).fetchone()
         h = max(0.0, min(24.0 * 60, float(hours)))
+        if day_a or day_b:
+            span, h = ((day_a.isoformat() if day_a else "1900-01-01"), (day_b.isoformat() if day_b else "2999-01-01")), 48.0
         clips = db.rows(con.execute(
             "SELECT c.id, c.src_name, c.kind, c.camera, c.duration, c.score, c.verdict, c.user_verdict, c.status, c.best_start, "
             "c.best_end, c.recorded_at, c.path, c.thumb, s.name AS shoot FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id "
@@ -1237,6 +1338,8 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
             "ORDER BY datetime(c.recorded_at), c.id", (span[0], f"-{h} hours", span[1], f"+{h} hours")))
     out = []
     for c in clips:
+        if (day_a or day_b) and not story.in_days(c, day_a, day_b):
+            continue
         if not Path(c.pop("path")).exists() or not (c["kind"] == "video" or c["src_name"].lower().endswith(tuple(story.PHOTO_OK))):
             continue
         c.update(final=_eff(c), usable=True, used=c["id"] in used, thumb=bool(c["thumb"]), sort=media.device_kind(c["camera"]))
@@ -1363,6 +1466,9 @@ class LengthIn(BaseModel):
     seconds: float
     hours: float = 6
     wider: bool = True      # look further away in time when there is not enough close by
+    side: str = "around"    # around | before | after: where, relative to the video, more footage may come from
+    since: str | None = None    # or exact days, YYYY-MM-DD: take footage only from this day...
+    until: str | None = None    # ...to this day
 
 
 @app.get("/api/stories/{story_id}/length")
@@ -1378,7 +1484,7 @@ def story_length_room(story_id: int):
 def story_length(story_id: int, body: LengthIn):
     """A new version of a story, longer (more footage from around that time) or shorter (the weakest shots go)."""
     try:
-        plan = story.resize(story_id, body.seconds, body.hours, body.wider)
+        plan = story.resize(story_id, body.seconds, body.hours, body.wider, body.side, body.since, body.until)
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
@@ -1961,6 +2067,43 @@ class ExportSetIn(BaseModel):
     people: bool = False
     since: str | None = None
     until: str | None = None
+
+
+@app.get("/api/photos/albums")
+def photo_albums(within: str | None = None):
+    """Photos gathered into albums by when and where they were taken, each with its best photos picked."""
+    try:
+        return {"albums": photo.albums(within)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class AlbumVideoIn(BaseModel):
+    ids: list[int]
+    title: str | None = None
+    music: str = "none"             # none (silent, or just the shutter sound) | auto (pick a song) | a song's id
+    shutter: bool = True            # a shutter sound as each photo comes in
+    hold: float | None = None       # seconds each photo stays; None = automatic
+    aspect: str | None = None
+
+
+@app.post("/api/photos/albums/video")
+def photo_album_video(body: AlbumVideoIn):
+    """A video of an album's photos: with a song of your choice, or silent with a shutter sound on each photo."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one photo")
+    if body.music not in ("none", "auto") and not body.music.isdigit():
+        raise HTTPException(400, "music must be none, auto or a song's id")
+    if body.aspect not in (None, *story.SIZES):
+        raise HTTPException(400, f"aspect must be one of {', '.join(story.SIZES)}")
+    try:
+        plan = story.plan_story(None, None, body.music != "none", int(body.music) if body.music.isdigit() else None,
+                                {"aspect": body.aspect} if body.aspect else None, clip_ids=body.ids,
+                                title=(body.title or "Album").strip()[:120], photo_seconds=body.hold, shutter=body.shutter,
+                                use="photos", amount="none" if body.music == "none" else "full")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (album)", lambda p: story.render_story(plan, p))
 
 
 @app.post("/api/photos/export-set")

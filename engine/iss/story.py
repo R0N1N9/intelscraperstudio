@@ -157,7 +157,9 @@ def best_part(track: dict, total: float, used: list[float] | None = None) -> flo
 
 
 def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None, marked: bool = False,
-               tempo: float | None = None, avoid: set[int] | None = None) -> dict | None:
+               tempo: float | None = None, avoid: set[int] | None = None, when: tuple[float, float] | None = None) -> dict | None:
+    """The song for a video. `when` is when the footage was shot (first and last, as timestamps): a song you added
+    to a playlist around then, and have in the music library, is taken first."""
     with db.session() as con:
         if track_id:
             return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE id=?",
@@ -171,6 +173,18 @@ def pick_track(duration: float, track_id: int | None = None, vibe: str | None = 
     if not ts:
         return None
     ts = [t for t in ts if t["id"] not in (avoid or set())] or ts
+    if when and not vibe and not marked:
+        try:
+            from . import playlists
+            near = [r for r in playlists.around(*when) if r["track_id"]]
+        except Exception:  # noqa: BLE001 - an extra; a song is still picked without it
+            near = []
+        uses_ = song_uses()
+        have = {t["id"]: t for t in ts}
+        near = [r for r in near if r["track_id"] in have]
+        if near:    # the nearest in time, and among equals the one your videos have used least
+            r = min(near, key=lambda r: (len(uses_.get(r["track_id"], [])), r["days_away"]))
+            return {**have[r["track_id"]], "playlist": {"name": r["playlist"], "added_on": r["added_on"]}}
     long_enough = [t for t in ts if t["duration"] >= duration]
     if tempo is None:
         return min(long_enough, key=lambda t: t["duration"]) if long_enough else max(ts, key=lambda t: t["duration"])
@@ -1656,8 +1670,12 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if cfg["story_music"] if music is None else music:
         shots = flat()
         moving = [float((c.get("metrics") or {}).get("movement_px") or 0) for c in usable if c["kind"] == "video"]
+        shot_at = [ingest.to_dt(c["recorded_at"]).timestamp() for c in usable if c.get("recorded_at")]
         track = pick_track(total, track_id, d.get("vibe"), marked=sync == "marks",
-                           tempo=None if track_id else tempo_for(total / max(1, len(shots)), sum(moving) / len(moving) if moving else 0.0))
+                           tempo=None if track_id else tempo_for(total / max(1, len(shots)), sum(moving) / len(moving) if moving else 0.0),
+                           when=(min(shot_at), max(shot_at)) if shot_at and not track_id and cfg.get("music_playlists", True) else None)
+        if track and track.get("playlist"):
+            notes.append(f"Music: “{track['title']}”, which you added to the playlist “{track['playlist']['name']}” on {track['playlist']['added_on']}, around when this was filmed")
         if track and not track_id and sync != "marks":
             track["from"] = best_part(track, total, song_uses().get(track["id"]))
             if track["from"] > 1:
@@ -2283,7 +2301,33 @@ def length_room(story_id: int) -> dict:
     return out
 
 
-def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True) -> dict:
+SIDES = {"around": "before and after the video", "before": "before its first clip", "after": "after its last clip"}
+
+
+def read_days(since: str | None, until: str | None):
+    """Two days, "YYYY-MM-DD", as dates (either may be missing). Raises ValueError when they cannot be read."""
+    from datetime import date
+    try:
+        a = date.fromisoformat(since) if since else None
+        b = date.fromisoformat(until) if until else None
+    except ValueError:
+        raise ValueError("Dates are written YYYY-MM-DD")
+    if a and b and b < a:
+        raise ValueError("The last day is before the first")
+    return a, b
+
+
+def in_days(c: dict, a, b) -> bool:
+    """Whether a clip was shot on or after day `a` and on or before day `b`, by the clock where it was shot."""
+    from . import find
+    if not c.get("recorded_at"):
+        return False
+    d = find._local_day(c["recorded_at"])
+    return (a is None or d >= a) and (b is None or d <= b)
+
+
+def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True, side: str = "around",
+           since: str | None = None, until: str | None = None) -> dict:
     """A plan for a new version of a story at another length.
 
     Longer: the best unused footage shot within `hours` of the story is added where it belongs in time; then other
@@ -2291,6 +2335,10 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True) 
     days, a week, a month); and if that is still not enough, the shots already there run longer. Shorter: the weakest shots go (never the first or the last),
     then the rest are trimmed. Song, format and look stay as the story had them."""
     seconds = max(5.0, min(1800.0, float(seconds)))
+    if side not in SIDES:
+        raise ValueError(f"side must be one of {', '.join(SIDES)}")
+    day_a, day_b = read_days(since, until)
+    dated = bool(day_a or day_b)    # exact days chosen: footage comes from those days, however far from the video
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
@@ -2305,9 +2353,13 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True) 
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
         h = max(0.0, min(24.0 * 31, float(hours)))
         reach = max(h, 720.0 if wider else 0.0)
-        near = db.rows(con.execute(
-            f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
-            (*ids, span[0], f"-{reach + 24} hours", span[1], f"+{reach + 24} hours"))) if span[0] else []
+        if dated:
+            near = [c for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND recorded_at IS NOT NULL", ids))
+                    if in_days(c, day_a, day_b)]
+        else:
+            near = db.rows(con.execute(
+                f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
+                (*ids, span[0], f"-{reach + 24} hours", span[1], f"+{reach + 24} hours"))) if span[0] else []
     segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": float(s["length"]), "speed": s.get("speed", 1)} for s in was]
     have = sum(s["length"] for s in segs)
     if abs(seconds - have) < 1.0:
@@ -2320,6 +2372,16 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True) 
         only_photos = all(c["kind"] == "photo" for c in own.values())
         away = lambda c: max(0.0, min(times) - stamp(c["recorded_at"]), stamp(c["recorded_at"]) - max(times)) / 3600  # noqa: E731
         fits = [c for c in near if times and c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos]
+        if side == "before":
+            fits = [c for c in fits if stamp(c["recorded_at"]) < min(times)]
+        elif side == "after":
+            fits = [c for c in fits if stamp(c["recorded_at"]) > max(times)]
+        if dated:
+            away = lambda c: 0.0  # noqa: E731 - the days were chosen by hand: all of it counts as close
+            notes.append("Footage taken from " + (f"{day_a:%b} {day_a.day}, {day_a.year}" if day_a else "the start") + " to "
+                         + (f"{day_b:%b} {day_b.day}, {day_b.year}" if day_b else "now"))
+        elif side != "around":
+            notes.append(f"Footage taken only from {SIDES[side]}")
         when = lambda cid: stamp(at[cid]) if at.get(cid) else 0.0  # noqa: E731
 
         def add(pool: list[dict]) -> int:

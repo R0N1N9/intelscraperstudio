@@ -401,6 +401,45 @@ it before you paste it if that matters.
   it plays and a bar showing where it cuts on the song. **Redo the cuts** opens the editor with the song ready
   to tap new cuts; **Open in the editor** opens it for everything else.
 
+### Playlists from Spotify, without a login
+
+- Spotify's own **Download your data** export (Account → Privacy; the "Account data" package arrives by email
+  in a few days) holds every playlist with the day each song was added. In the Music library, open *Playlists
+  from Spotify* and choose the folder it unpacks to, or type the path of the .zip. Nothing is sent to Spotify.
+- Songs are matched to your music library by title and artist. When a video is made and you leave the song to
+  the app, a matched song added within 14 days of the footage is taken first, and the video's notes say which
+  playlist it came from. Find & build lists those songs under the Music choice: click one to use it.
+- Songs you do not have show *Open in Spotify*. The app does not download music: Spotify does not allow it.
+- The Spotify Web API was not used: it needs a registered app and an account login, which this app avoids.
+
+### National parks, across the whole library
+
+- Find & build has a *By national park* row. **Find the national parks in my library** goes through every
+  video and photo; a file without GPS is placed as on the map, by a GPS-tagged file shot within the time you
+  chose there. Click a park to see everything shot in it. United States parks and NPS sites only.
+
+### Photo albums by place and time
+
+- In Photos, **Albums by place and time** gathers photos taken within eight hours of each other and within
+  60 km. Each album is named for its park or nearest town and its dates, and has its picks: no rejected
+  photos, the best one of each set of near-duplicates, forty at most.
+- Open an album, click photos to leave them out, choose a song, *Pick a song for me* or *No music*, with or
+  without the shutter sound, and **Make a video of this album**.
+
+### Choosing the days footage comes from
+
+- Find & build has a calendar, *By exact day*: days with footage show how many files there are. Click a day,
+  then a second day to take everything from the first to it, or type the two dates.
+- On that calendar the arrow at the start of a row takes the whole week, and the weekday letters keep only
+  those days of the week. **Show everything in the library** lists all of it with no filter.
+- The build panel says how much video the selection holds and how much of it is best moments. **One video per
+  place** splits the selection into groups shot no more than a day and a half apart and within 60 km, and makes a video of each.
+- Find & build: *First footage from* and *Last footage until* leave out anything in the selection outside
+  those days.
+- Extend: more footage can come from around the video, only before its first clip, only after its last, or
+  from two dates you choose.
+- Video editor: the *More footage from around then* panel also takes two dates.
+
 ## Screenshots
 
 | | |

@@ -244,7 +244,8 @@ export function install(ctx) {
           <div class="row-in"><select class="input" id="edAdd" aria-label="Clip to add">${usable.map((c) => `<option value="${c.id}">${esc(c.src_name)} · ${c.kind === 'video' ? fmtDur(c.duration) : 'photo'}${c.final === 'reject' ? ' · rejected' : ''}</option>`).join('')}</select><button class="btn" id="edAddBtn" ${usable.length ? '' : 'disabled'}>Add after clip ${e.segs.length ? e.sel + 1 : ''}</button><button class="btn ${e.more ? 'primary' : ''}" id="edMore" aria-expanded="${!!e.more}">${e.more ? 'Hide more footage' : 'Select more footage…'}</button></div>
           ${e.more ? `<div class="panel pad stack" id="edMoreBox">
             <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span><b style="font-weight:600">More footage from around then</b><br><span class="dim" style="font-size:12.5px">Drag a picture into the list above, or click it to add it after clip ${e.segs.length ? e.sel + 1 : 1}. From any shoot.</span></span>
-              <select class="input sm" id="edHours" style="width:auto" aria-label="How far around">${[[2, 'Within 2 hours'], [12, 'Within 12 hours'], [72, 'Within 3 days'], [336, 'Within 2 weeks']].map(([h, l]) => `<option value="${h}" ${e.more.hours === h ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+              <select class="input sm" id="edHours" style="width:auto" aria-label="How far around">${[[2, 'Within 2 hours'], [12, 'Within 12 hours'], [72, 'Within 3 days'], [336, 'Within 2 weeks']].map(([h, l]) => `<option value="${h}" ${e.more.hours === h ? 'selected' : ''}>${l}</option>`).join('')}</select>
+              <span style="display:flex;gap:6px;align-items:center;font-size:12.5px" class="dim">or from <input class="input sm" type="date" id="edSince" value="${e.more.since || ''}" aria-label="First day" style="width:auto"> to <input class="input sm" type="date" id="edUntil" value="${e.more.until || ''}" aria-label="Last day" style="width:auto"></span></div>
             <div class="scenes">${[['', 'All'], ['video', 'Video'], ['photo', 'Photos'], ['camera', 'Camera'], ['phone', 'Phone'], ['drone', 'Drone'], ['action', 'Action camera']].map(([k, l]) => { const n = moreList(e, k).length; return k && !n ? '' : `<button class="chip ${(e.more.show || '') === k ? 'on' : ''}" data-mshow="${k}">${l} <b>${n}</b></button>`; }).join('')}
               <label class="fd-check" style="margin-left:auto"><input type="checkbox" id="edHideUsed" ${e.more.hideUsed ? 'checked' : ''}> Hide what is already in the story</label></div>
             ${e.more.loading ? '<p class="dim">Looking…</p>' : `<div class="clips ed-more">${moreList(e, e.more.show || '').map((c) => `<button class="clip fd ${c.final === 'reject' ? 'rejected' : ''}" data-more="${c.id}" draggable="true" title="${esc(c.src_name)} · ${esc(c.shoot || '')}">
@@ -344,12 +345,13 @@ export function install(ctx) {
     };
     const loadMore = async () => {
       e.more.loading = true; drawEditor();
-      try { const r = await api(`/stories/${e.id}/nearby?hours=${e.more.hours}`); e.more.clips = r.clips; } catch (err) { toast(err.message); e.more.clips = []; }
+      try { const r = await api(`/stories/${e.id}/nearby?hours=${e.more.hours}${e.more.since ? '&since=' + e.more.since : ''}${e.more.until ? '&until=' + e.more.until : ''}`); e.more.clips = r.clips; } catch (err) { toast(err.message); e.more.clips = []; }
       if (e.more) { e.more.loading = false; drawEditor(); }
     };
     $('#edMore').onclick = () => { if (e.more) { e.more = null; drawEditor(); } else { e.more = { hours: 12, clips: [], show: '', hideUsed: true }; loadMore(); } };
     if ($('#edMoreBox')) {
       $('#edHours').onchange = (ev) => { e.more.hours = +ev.target.value; loadMore(); };
+      for (const [id, key] of [['edSince', 'since'], ['edUntil', 'until']]) if ($('#' + id)) $('#' + id).onchange = (ev) => { e.more[key] = ev.target.value; loadMore(); };
       $('#edHideUsed').onchange = (ev) => { e.more.hideUsed = ev.target.checked; drawEditor(); };
       $$('[data-mshow]', v).forEach((b) => (b.onclick = () => { e.more.show = b.dataset.mshow; drawEditor(); }));
       $$('[data-more]', v).forEach((b) => {
