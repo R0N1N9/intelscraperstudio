@@ -211,6 +211,34 @@ def test_timeline_for_resolve(made, tmp_path):
     assert unquote(urlparse(m.findtext("file/pathurl")).path).endswith("song.wav")
     with pytest.raises(ValueError):
         timeline.export(9999)
+    # a shot at half speed covers half as much of its clip, carries the speed, and plays without its own sound;
+    # a song given a stretch sits only there
+    with db.session() as con:
+        with_song = db.row(con.execute("SELECT * FROM stories WHERE id=?", (with_song["id"],)).fetchone())
+    plan = with_song["plan"]
+    seg = next(s for sc in plan["scenes"] for s in sc["segments"] if s["kind"] == "video")
+    seg["speed"] = 0.5
+    total = sum(s["length"] for sc in plan["scenes"] for s in sc["segments"])
+    plan["tracks"] = [{**plan["tracks"][0], "start": 1.0, "end": total - 1.0}] if plan.get("tracks") else [{**plan["track"], "start": 1.0, "end": total - 1.0}]
+    seq = ET.fromstring(timeline.xmeml({**with_song, "plan": plan}).split("<!DOCTYPE xmeml>")[1]).find("sequence")
+    slow = [i for i in seq.findall("media/video/track/clipitem") if i.find("filter") is not None]
+    assert len(slow) == 1 and slow[0].findtext("filter/effect/parameter[parameterid='speed']/value") == "50"
+    assert int(slow[0].findtext("out")) - int(slow[0].findtext("in")) == round(round(seg["length"] * 30) * 0.5)
+    assert len(seq.findall("media/audio/track")[0].findall("clipitem")) == len(seq.findall("media/video/track/clipitem")) - 1
+    m = seq.findall("media/audio/track")[1].find("clipitem")
+    assert int(m.findtext("start")) == 30 and int(m.findtext("end")) == round((total - 1.0) * 30)
+    # every story in one project file: a timeline each, files described once, ids never repeated
+    res = timeline.export_all()
+    proj = ET.fromstring(Path(res["path"]).read_text().split("<!DOCTYPE xmeml>")[1]).find("project")
+    seqs = proj.findall("children/bin/children/sequence")
+    assert res["timelines"] == len(seqs) >= 2 and Path(res["path"]).parent.name == "For editing" and not res["missing"]
+    ids = [i.get("id") for i in proj.iter("clipitem")]
+    assert len(ids) == len(set(ids))
+    paths = [f.findtext("pathurl") for f in proj.iter("file") if f.find("pathurl") is not None]
+    assert len(paths) == len(set(paths))
+    assert timeline.export_all([with_song["id"]])["timelines"] == 1
+    with pytest.raises(ValueError):
+        timeline.export_all([424242])
 
 
 def test_your_own_voice(made, tmp_path, monkeypatch):

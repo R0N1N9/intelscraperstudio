@@ -447,11 +447,13 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
             pool = sorted(matched, key=lambda c: (-why[c["id"]][0], c["recorded_at"] or ""))
 
     from . import story
+    sorts = story.shot_types(pool[:max(1, limit)])
     items = [{"id": c["id"], "kind": c["kind"], "shoot_id": c["shoot_id"], "shoot": c.get("shoot"), "name": c["src_name"],
               "camera": c["camera"] or "Unknown camera", "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
               "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
+              "type": sorts.get(c["id"], {}).get("type"), "moving": sorts.get(c["id"], {}).get("moving"),
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
@@ -460,6 +462,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
             "photos": sum(1 for i in items if i["kind"] == "photo"), "usable": sum(1 for i in items if i["usable"]),
             "shoots": len({i["shoot_id"] for i in items}), "by_device": dict(by_cam.most_common()),
             "items": items[:max(1, limit)], "notes": notes, "content_search": vision.ready(), "unindexed": unindexed,
+            "shot_types": story.SHOT_TYPES, "shot_motion": story.SHOT_MOTION,
             "title": " · ".join(x for x in ((place or "Chosen area") if box else None, (when or {}).get("label"),
                                             _months_label(months) if months else None, subject.capitalize() if subject else None,
                                             cams[0] if len(cams) == 1 else None) if x) or "Selection"}

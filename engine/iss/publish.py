@@ -297,6 +297,56 @@ def build_pack(story_id: int) -> dict:
     return pack
 
 
+UPLOAD_DIR = "Ready to upload"
+
+
+def upload_kit(story_id: int) -> dict:
+    """Everything an upload page asks for, in one folder, named so it can be dragged straight in.
+
+    The video is named after its title (YouTube takes the title from the file name), with the thumbnail, the
+    description and hashtags as text ready to paste, and the subtitles as an .srt file when the story has a script.
+    The video is linked rather than copied where the disk allows it, so it takes no extra room. Nothing is uploaded."""
+    import os
+    import re
+    import shutil
+
+    from . import config
+    with db.session() as con:
+        story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not story:
+        raise ValueError("No such story")
+    video = Path(story["path"])
+    if not video.exists():
+        raise ValueError("The video file was moved or deleted")
+    pack = story.get("pack") or build_pack(story_id)
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", pack.get("title") or story["title"] or "Video")
+    name = " ".join(name.split()).strip(". ")[:100] or "Video"
+    folder = Path(config.load()["stories_root"]) / UPLOAD_DIR / f"{name} ({story_id})"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():          # made again from scratch, so an old title or caption does not linger
+        if old.is_file():
+            old.unlink()
+    out = folder / f"{name}{video.suffix.lower()}"
+    try:
+        os.link(video, out)
+        linked = True
+    except OSError:
+        shutil.copy2(video, out)
+        linked = False
+    files = {"video": str(out)}
+    thumb = pack.get("thumbnail")
+    if thumb and Path(thumb).exists():
+        files["thumbnail"] = str(shutil.copy2(thumb, folder / f"{name} thumbnail{Path(thumb).suffix.lower()}"))
+    text = f"{pack.get('caption', '').strip()}\n\n{' '.join(pack.get('hashtags') or [])}".strip() + "\n"
+    (folder / "Description.txt").write_text(text, encoding="utf-8")
+    files["description"] = str(folder / "Description.txt")
+    srt = video.with_suffix(".srt")
+    if srt.exists() and srt.read_text(encoding="utf-8", errors="replace").strip():
+        files["subtitles"] = str(shutil.copy2(srt, folder / f"{name}.srt"))
+    return {"folder": str(folder), "files": files, "title": name, "linked": linked, "subtitles": "subtitles" in files,
+            "fits": pack.get("fits") or []}
+
+
 def fits(aspect: str, seconds: float) -> list[str]:
     """Where this video can go as it is."""
     if aspect == "9:16":

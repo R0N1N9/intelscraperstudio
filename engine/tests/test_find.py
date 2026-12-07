@@ -117,6 +117,19 @@ def test_story_from_a_selection(library):
         assert j["status"] == "done", j
         st = client.get("/api/stories").json()[0]
         assert st["title"] == "December beaches" and st["clips"] == 2 and st["exists"]
+        # everything an upload page asks for, in one folder
+        client.patch(f"/api/stories/{st['id']}/pack", json={"title": "Beaches: December / 2024?", "caption": "Two days by the sea.", "hashtags": ["#beach", "sea"]})
+        Path(st["path"]).with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nThe sea.\n", encoding="utf-8")
+        k = client.post(f"/api/stories/{st['id']}/upload-kit").json()
+        got = sorted(p.name for p in Path(k["folder"]).iterdir())
+        assert k["title"] == "Beaches December 2024" and k["subtitles"] and Path(k["folder"]).parent.name == "Ready to upload"
+        assert "Beaches December 2024.mp4" in got and "Beaches December 2024.srt" in got and "Description.txt" in got and len(got) == 4
+        assert Path(k["files"]["description"]).read_text(encoding="utf-8") == "Two days by the sea.\n\n#beach #sea\n"
+        assert Path(k["files"]["video"]).stat().st_size == Path(st["path"]).stat().st_size
+        Path(st["path"]).with_suffix(".srt").unlink()
+        k = client.post(f"/api/stories/{st['id']}/upload-kit").json()            # made again: the old subtitles do not linger
+        assert not k["subtitles"] and len(list(Path(k["folder"]).iterdir())) == 3
+        assert client.post("/api/stories/98765/upload-kit").status_code == 404
         # a story made from several shoots can still be re-cut in the editor
         full = client.get(f"/api/stories/{st['id']}/plan").json()
         assert {c["id"] for c in full["clips"]} >= set(ids[:2]) and len(full["plan"]["scenes"]) == 2
@@ -536,3 +549,45 @@ def test_find_by_place_on_the_map_and_time_of_year(home):
     assert c.get("/api/find/map", params={"within": 10}).json()["estimated"] == 0
     assert c.get("/api/find/map", params={"within": "soon"}).status_code == 400
     assert c.get("/api/find", params={"box": box, "within": 10}).json()["total"] == 3
+
+
+def test_what_the_shots_are_of(library, monkeypatch):
+    from iss import vision
+    by = {n: c["id"] for n, c in library.items()}
+    ids = list(by.values())
+    assert story.clean_types(None) is None and story.clean_types({"people": 100}) is None
+    assert story.clean_types({"people": "40", "still": 0}) == {"people": 40.0, "still": 0.0}
+    for bad in ({"cats": 50}, {"people": 140}, {"people": "lots"}):
+        with pytest.raises(ValueError):
+            story.clean_types(bad)
+    with db.session() as con:
+        clips = db.rows(con.execute("SELECT * FROM clips ORDER BY id"))
+    assert {v["type"] for v in story.shot_types(clips).values()} == {"other"}       # no content search: nothing is guessed
+    # with content search: each picture goes to the sort whose phrases it is closest to
+    axis = {t: i for i, t in enumerate(story.SHOT_PHRASES)}
+    unit = lambda i: np.eye(8, dtype=np.float32)[i]  # noqa: E731
+    want = {"beach_01.JPG": "landscape", "beach_02.JPG": "landscape", "city_01.JPG": "people", "sea_tilt.JPG": "macro"}
+    monkeypatch.setattr(vision, "ready", lambda: True)
+    monkeypatch.setattr(vision, "embed_text", lambda text: unit(next(axis[t] for t, ps in story.SHOT_PHRASES.items() if text[len("a photo of "):] in ps)))
+    monkeypatch.setattr(story, "_stored_vectors", lambda ids: {by[n]: unit(axis[t]) for n, t in want.items() if by[n] in ids})
+    story._phrase_vecs.clear()
+    sorts = story.shot_types(clips)
+    assert {n: sorts[by[n]]["type"] for n in by} == want and not any(v["moving"] for v in sorts.values())
+    r = find.search("")
+    assert {i["name"]: i["type"] for i in r["items"]} == want and r["shot_types"]["people"] == "People"
+    notes = []
+    left = story.apply_types(clips, {"landscape": 50, "macro": 0}, notes)
+    assert len(left) == 2 and by["sea_tilt.JPG"] not in {c["id"] for c in left} and by["city_01.JPG"] in {c["id"] for c in left}
+    assert notes == ["Shots kept by what they show: landscapes and wide views 1 of 2, close-ups 0 of 1"]
+    assert story.apply_types(clips, {"landscape": 10}, [])[0]["id"] in (by["beach_01.JPG"], by["beach_02.JPG"])   # never fewer than one
+    with pytest.raises(ValueError, match="Turn one of them up"):
+        story.apply_types(clips, {"landscape": 0, "people": 0, "macro": 0})
+    plan = story.plan_story(None, music=False, clip_ids=ids, title="Sorted", types={"landscape": 0})
+    used = {s["clip_id"] for sc in plan["scenes"] for s in sc["segments"]}
+    assert used == {by["city_01.JPG"], by["sea_tilt.JPG"]} and any("landscapes" in n for n in plan["notes"])
+    cut = story.plan_on_cuts(ids, total=12, types={"people": 0})
+    assert by["city_01.JPG"] not in {s["clip_id"] for sc in cut["scenes"] for s in sc["segments"]}
+    with TestClient(server.app) as client:
+        assert client.post("/api/find/story", json={"ids": ids, "types": {"cats": 1}}).status_code == 400
+        assert client.post("/api/find/cuts", json={"ids": ids, "types": {"people": 500}}).status_code == 400
+    story._phrase_vecs.clear()

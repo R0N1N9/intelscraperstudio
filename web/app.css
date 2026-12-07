@@ -576,3 +576,13 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .st-rib .st-br{position:absolute;top:1px;bottom:1px;z-index:2;box-sizing:border-box;min-width:8px;border:2px solid var(--accent);border-radius:3px;background:rgba(232,176,74,.16);cursor:grab}
 .st-rib .st-cut{pointer-events:none}
 .st-lane{background:color-mix(in srgb,var(--accent) 24%,var(--bg))}
+.ty{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.ty-h{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;font-size:13px}
+.ty-h .btn{margin-left:auto}
+.ty-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:6px 22px}
+.ty-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(90px,1fr) 108px;gap:10px;align-items:center;font-size:13px}
+.ty-row input{accent-color:var(--accent);width:100%}
+.ty-n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ty-v{font-size:12px;color:var(--mute);text-align:right}
+.pack-go{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pack-kit{font-size:12px;line-height:1.5;overflow-wrap:anywhere}

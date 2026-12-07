@@ -50,18 +50,38 @@ def _file_xml(seen: set[str], fid: str, name: str, path: str, fps, seconds, vide
             f"{_rate_xml(fps)}<duration>{max(1, round((seconds or 0) * base))}</duration><media>{media}</media></file>")
 
 
+HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5">'
+
+
+def _speed_xml(speed: float) -> str:
+    """A constant speed change, the way Final Cut Pro 7 XML writes it (Resolve and Premiere read it)."""
+    return ("<filter><effect><name>Time Remap</name><effectid>timeremap</effectid><effectcategory>motion</effectcategory>"
+            "<effecttype>motion</effecttype><mediatype>video</mediatype>"
+            "<parameter><parameterid>variablespeed</parameterid><name>variablespeed</name><valuemin>0</valuemin><valuemax>1</valuemax><value>0</value></parameter>"
+            f"<parameter><parameterid>speed</parameterid><name>speed</name><valuemin>-100000</valuemin><valuemax>100000</valuemax><value>{round(speed * 100, 2):g}</value></parameter>"
+            "<parameter><parameterid>reverse</parameterid><name>reverse</name><value>FALSE</value></parameter>"
+            "<parameter><parameterid>frameblending</parameterid><name>frameblending</name><value>FALSE</value></parameter></effect></filter>")
+
+
 def _sequence(sid: str, name: str, total: int, w: int, h: int, video_tracks: list[str], audio_tracks: list[str]) -> str:
-    return (f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5"><sequence id="{sid}">'
+    return (f'<sequence id="{sid}">'
             f"<name>{escape(name)}</name><duration>{total}</duration>{_rate_xml(FPS)}"
             f"<timecode>{_rate_xml(FPS)}<string>01:00:00:00</string><frame>{3600 * FPS}</frame><displayformat>NDF</displayformat></timecode>"
             f"<media><video><format><samplecharacteristics><width>{w}</width><height>{h}</height>{_rate_xml(FPS)}"
             f"<pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>"
             f"{''.join(f'<track>{t}</track>' for t in video_tracks)}</video>"
-            f"<audio>{''.join(f'<track>{t}</track>' for t in audio_tracks)}</audio></media></sequence></xmeml>\n")
+            f"<audio>{''.join(f'<track>{t}</track>' for t in audio_tracks)}</audio></media></sequence>")
 
 
 def xmeml(story: dict) -> str:
+    """One story as a timeline file."""
+    return f"{HEAD}{sequence(story, set())}</xmeml>\n"
+
+
+def sequence(story: dict, seen: set[str]) -> str:
+    """One story as a sequence. `seen` holds the files already described in this document."""
     plan = story["plan"] or {}
+    k = f"s{story['id']}-"   # ids are unique across a document that holds many stories
     segs = [s for sc in plan.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
     if not segs:
         raise ValueError("This story has no clips")
@@ -71,8 +91,6 @@ def xmeml(story: dict) -> str:
             f"SELECT id, src_name, path, kind, fps, duration, width, height FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids))}
     aspect = (plan.get("render") or {}).get("aspect", "16:9")
     w, h = {"9:16": (1080, 1920), "1:1": (1080, 1080)}.get(aspect, (1920, 1080))
-    seen: set[str] = set()
-
     video_items, audio_items = [], []
     at = 0
     for n, s in enumerate(segs, 1):
@@ -82,31 +100,79 @@ def xmeml(story: dict) -> str:
         length = _frames(s["length"])
         still = c["kind"] != "video"
         src_in = 0 if still else _frames(s.get("start") or 0)
+        sp = 1.0 if still else float(s.get("speed") or 1.0)
+        span = max(1, round(length * sp))       # how much of the source the shot covers
         seconds = s["length"] if still else (c["duration"] or s["length"])
         fid = f"file-{c['id']}"
         common = (f"<name>{escape(c['src_name'])}</name><duration>{max(length, _frames(seconds))}</duration>{_rate_xml(FPS)}"
-                  f"<start>{at}</start><end>{at + length}</end><in>{src_in}</in><out>{src_in + length}</out>")
+                  f"<start>{at}</start><end>{at + length}</end><in>{src_in}</in><out>{src_in + span}</out>")
+        retimed = abs(sp - 1.0) > 0.001
         size = (c["width"], c["height"]) if c["width"] and c["height"] else (w, h)
-        link = "" if still else (f"<link><linkclipref>v{n}</linkclipref><mediatype>video</mediatype><trackindex>1</trackindex>"
-                                 f"<clipindex>{n}</clipindex></link><link><linkclipref>a{n}</linkclipref>"
+        link = "" if still or retimed else (f"<link><linkclipref>{k}v{n}</linkclipref><mediatype>video</mediatype><trackindex>1</trackindex>"
+                                 f"<clipindex>{n}</clipindex></link><link><linkclipref>{k}a{n}</linkclipref>"
                                  f"<mediatype>audio</mediatype><trackindex>1</trackindex><clipindex>{n}</clipindex></link>")
-        video_items.append(f'<clipitem id="v{n}">{common}{"<stillframe>TRUE</stillframe>" if still else ""}'
+        video_items.append(f'<clipitem id="{k}v{n}">{common}{"<stillframe>TRUE</stillframe>" if still else ""}'
                            f"{_file_xml(seen, fid, c['src_name'], c['path'], None if still else c['fps'], seconds, size, not still)}"
-                           f"{link}</clipitem>")
-        if not still:
-            audio_items.append(f'<clipitem id="a{n}">{common}{_file_xml(seen, fid, c["src_name"], c["path"], c["fps"], seconds, size, True)}'
+                           f"{_speed_xml(sp) if retimed else ''}{link}</clipitem>")
+        if not still and not retimed:   # a shot whose speed changes plays without its own sound, as in the app's render
+            audio_items.append(f'<clipitem id="{k}a{n}">{common}{_file_xml(seen, fid, c["src_name"], c["path"], c["fps"], seconds, size, True)}'
                                f"<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>{link}</clipitem>")
         at += length
     total = at
     tracks = ["".join(audio_items)]
-    track = plan.get("track")
-    if track and track.get("path"):
-        off = _frames(track.get("offset") or 0)
-        tracks.append(f'<clipitem id="music"><name>{escape(track.get("title") or "Music")}</name><duration>{off + total}</duration>'
-                   f"{_rate_xml(FPS)}<start>0</start><end>{total}</end><in>{off}</in><out>{off + total}</out>"
-                   f"{_file_xml(seen, 'file-music', Path(track['path']).name, track['path'], FPS, (off + total) / FPS, None, True)}"
-                   f"<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>")
+    songs = [x for x in (plan.get("tracks") or ([plan["track"]] if plan.get("track") else [])) if x and x.get("path")]
+    music_items = []
+    for n, x in enumerate(songs, 1):     # each song where it plays: the whole video, its part of it, or the stretch you gave it
+        a = max(0, min(total, _frames(x.get("start") or 0)))
+        b = total if x.get("end") is None else max(a, min(total, _frames(x["end"])))
+        if b <= a:
+            continue
+        off = _frames(x.get("offset") or 0)
+        fid = "file-song-" + (str(x["id"]) if x.get("id") else str(abs(hash(x["path"]))))
+        music_items.append(f'<clipitem id="{k}m{n}"><name>{escape(x.get("title") or "Music")}</name><duration>{off + b - a}</duration>'
+                           f"{_rate_xml(FPS)}<start>{a}</start><end>{b}</end><in>{off}</in><out>{off + b - a}</out>"
+                           f"{_file_xml(seen, fid, Path(x['path']).name, x['path'], FPS, (off + b - a) / FPS, None, True)}"
+                           f"<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>")
+    if music_items:
+        tracks.append("".join(music_items))
     return _sequence(f"story-{story['id']}", story["title"], total, w, h, ["".join(video_items)], tracks)
+
+
+def export_all(story_ids: list[int] | None = None) -> dict:
+    """Every story (or the ones named) as one project file: a timeline for each, sharing the original files.
+
+    Saved in the Stories folder under "For editing". A story whose plan cannot be read is passed over and named."""
+    from . import config
+    with db.session() as con:
+        stories = db.rows(con.execute("SELECT * FROM stories ORDER BY id"))
+    if story_ids:
+        want = {int(i) for i in story_ids}
+        stories = [s for s in stories if s["id"] in want]
+    if not stories:
+        raise ValueError("There are no stories to export yet")
+    seen: set[str] = set()
+    parts, skipped, clip_ids = [], [], set()
+    for st in stories:
+        try:
+            parts.append(sequence(st, seen))
+        except (ValueError, KeyError, TypeError):
+            skipped.append(st["title"])
+            continue
+        clip_ids |= {s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"] if "skipped" not in s}
+    if not parts:
+        raise ValueError("None of the stories could be turned into a timeline")
+    name = "intelscraperstudio stories"
+    out = Path(config.load()["stories_root"]) / "For editing" / "All stories.xml"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(f"{HEAD}<project><name>{escape(name)}</name><children><bin><name>Stories</name><children>"
+                   f"{''.join(parts)}</children></bin></children></project></xmeml>\n", encoding="utf-8")
+    ids = sorted(clip_ids)
+    missing: list[str] = []
+    for i in range(0, len(ids), 500):
+        with db.session() as con:
+            missing += [Path(r[0]).name for r in con.execute(
+                f"SELECT path FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500]) if not Path(r[0]).exists()]
+    return {"path": str(out), "timelines": len(parts), "files": len(ids), "missing": missing, "skipped": skipped}
 
 
 def export(story_id: int) -> dict:
@@ -124,8 +190,10 @@ def export(story_id: int) -> dict:
     with db.session() as con:
         paths = [r[0] for r in con.execute(f"SELECT path FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)]
     missing = [Path(p).name for p in paths if not Path(p).exists()]
+    plan = st["plan"] or {}
     return {"path": str(out), "clips": len(segs), "files": len(paths), "missing": missing,
-            "music": bool(((st["plan"] or {}).get("track") or {}).get("path"))}
+            "music": any(x and x.get("path") for x in (plan.get("tracks") or [plan.get("track")])),
+            "retimed": sum(1 for s in segs if abs(float(s.get("speed") or 1) - 1) > 0.001)}
 
 
 # ---------------------------------------------------------------- rough cut from A-roll and B-roll

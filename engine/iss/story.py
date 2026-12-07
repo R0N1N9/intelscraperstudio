@@ -532,6 +532,98 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
     return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
+SHOT_TYPES = {"opening": "Opening and aerial views", "landscape": "Landscapes and wide views", "people": "People",
+              "action": "Things happening", "detail": "Objects and details", "macro": "Close-ups", "other": "Not sorted yet"}
+SHOT_MOTION = {"moving": "The camera moves", "still": "The camera holds still"}
+SHOT_PHRASES = {
+    "opening": ("an aerial view from a drone", "a view from high above"),
+    "landscape": ("a wide landscape", "scenery seen from far away", "a skyline or a wide street view"),
+    "people": ("a person", "a group of people", "a portrait of someone's face"),
+    "action": ("people playing a sport", "something happening at an event", "a vehicle moving fast", "an animal running"),
+    "detail": ("an object on its own", "food on a table", "a sign, a tool or a small thing"),
+    "macro": ("an extreme close-up macro photograph", "a macro photo of a flower or an insect"),
+}
+MOVING_PX = 1.0   # the picture drifts at least this far between samples: the camera is moving
+_phrase_vecs: dict[str, object] = {}
+
+
+def shot_types(clips: list[dict]) -> dict[int, dict]:
+    """What each clip or photo is a shot of, and whether the camera moves: {id: {"type", "moving"}}.
+
+    The type comes from the picture vectors content search keeps, compared with a few phrases for each type; nothing
+    new is computed for the pictures. Without content search only a drone or high view is known (an opening shot)
+    and the rest stay "other". Movement is the camera movement measured when the clip was analyzed."""
+    vecs: dict = {}
+    if vision.ready():
+        try:
+            vecs = _stored_vectors([c["id"] for c in clips])
+            if vecs and not _phrase_vecs:
+                for t, ps in SHOT_PHRASES.items():
+                    for p in ps:
+                        _phrase_vecs[p] = vision.embed_text(f"a photo of {p}")
+        except Exception:  # noqa: BLE001 - sorting shots is an extra; a story is still made without it
+            vecs = {}
+    out = {}
+    for c in clips:
+        t, v = "other", vecs.get(c["id"])
+        if v is not None and _phrase_vecs:
+            t = max(SHOT_PHRASES, key=lambda k: max(float(v @ _phrase_vecs[p]) for p in SHOT_PHRASES[k]))
+        if c["kind"] == "video" and _aerial(c):
+            t = "opening"
+        moving = c["kind"] == "video" and float((c.get("metrics") or {}).get("movement_px") or 0) >= MOVING_PX
+        out[c["id"]] = {"type": t, "moving": bool(moving)}
+    return out
+
+
+def clean_types(types: dict | None) -> dict | None:
+    """How often each sort of shot shows up, 0 to 100 each (100 = every one of them, 0 = none). None when nothing is
+    turned down."""
+    if not types:
+        return None
+    out = {}
+    for k, v in types.items():
+        if k not in SHOT_TYPES and k not in SHOT_MOTION:
+            raise ValueError(f"types can hold {', '.join((*SHOT_TYPES, *SHOT_MOTION))}")
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            raise ValueError("each sort of shot takes a number from 0 to 100")
+        if not 0 <= v <= 100:
+            raise ValueError("each sort of shot takes a number from 0 to 100")
+        if v < 100:
+            out[k] = v
+    return out or None
+
+
+def apply_types(usable: list[dict], types: dict | None, notes: list[str] | None = None, kinds: dict | None = None) -> list[dict]:
+    """Keep each sort of shot as often as its setting says: at 100 all of them, at 50 the better half, at 0 none.
+    A sort that is turned down but not off always keeps at least its best one."""
+    types = clean_types(types)
+    if not types:
+        return usable
+    kinds = kinds or shot_types(usable)
+    drop: set[int] = set()
+    said = []
+    for names, key in ((SHOT_TYPES, lambda c: kinds[c["id"]]["type"]),
+                       (SHOT_MOTION, lambda c: None if c["kind"] != "video" else "moving" if kinds[c["id"]]["moving"] else "still")):
+        for k in names:
+            if k not in types:
+                continue
+            have = sorted((c for c in usable if c["id"] not in drop and key(c) == k), key=lambda c: -(c.get("score") or 0))
+            if not have:
+                continue
+            n = 0 if types[k] <= 0 else max(1, round(len(have) * types[k] / 100))
+            drop |= {c["id"] for c in have[n:]}
+            if n < len(have):
+                said.append(f"{names[k].lower()} {n} of {len(have)}")
+    left = [c for c in usable if c["id"] not in drop]
+    if not left:
+        raise ValueError("Nothing is left with those settings for what the shots are of. Turn one of them up.")
+    if said and notes is not None:
+        notes.append("Shots kept by what they show: " + ", ".join(said))
+    return left
+
+
 SPEED_MIN, SPEED_MAX = 0.25, 4.0
 SLOW_FPS = 50      # filmed at this many frames a second or more, a shot slows down smoothly
 FAST_SECONDS = 20  # a steady shot this long can be sped up
@@ -762,7 +854,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
                sfx: bool | None = None, use: str | None = None, mix: dict | None = None,
-               speed: bool | None = None) -> dict:
+               speed: bool | None = None, types: dict | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     `use` chooses what it is made of: "video" (film only), "photos" (photos only) or "both" (film with photos
@@ -852,6 +944,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} story.")
     if mix is not None or not clip_ids:  # a hand-picked selection is used as picked, unless a mix was asked for
         usable = apply_mix(usable, mix if mix is not None else cfg.get("story_mix"), notes)
+    usable = apply_types(usable, types, notes)
     if not clip_ids:
         usable = _thin_photos(usable)
     arranged = d.get("order") in ("best_first", "reverse")
@@ -1437,7 +1530,7 @@ def clean_lanes(lanes: list[dict] | None, total: float) -> list[dict]:
 
 def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: list[dict] | None = None,
                  total: float | None = None, title: str | None = None, aspect: str | None = None,
-                 speed: bool = False) -> dict:
+                 speed: bool = False, types: dict | None = None) -> dict:
     """A video cut where you said: your cuts on the timeline, your songs where you put them, and footage chosen to fit.
 
     cuts   [{"t": seconds into the video, "kind": camera | phone | drone | action | None}]: a new shot starts at each;
@@ -1454,6 +1547,9 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
     pool = [c for c in got if _usable(c)]
     if not pool:
         raise ValueError("None of the chosen footage can be used: it was rejected, has not been analyzed, or its drive is not connected.")
+    kept_notes: list[str] = []
+    sorts = shot_types(pool)
+    pool = apply_types(pool, types, kept_notes, sorts)
     cuts = cuts or []
     for x in cuts:
         if x.get("kind") not in (None, "", *MIX_KINDS):
@@ -1499,7 +1595,8 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
         quiet = not under((a + b) / 2)
 
         def cost(c: dict) -> tuple:
-            return (c is prev, used.get(c["id"], 0), bool(prev and _aerial(c) and _aerial(prev)),
+            alike = bool(prev and sorts[c["id"]]["type"] != "other" and sorts[c["id"]] == sorts[prev["id"]])
+            return (c is prev, used.get(c["id"], 0), bool(prev and _aerial(c) and _aerial(prev)), alike,
                     quiet and c["kind"] == "video" and not talks(c), abs(pool.index(c) - aim), -(c.get("score") or 0))
         c = min(cands, key=cost)
         seg = {"clip_id": c["id"], "length": round(length, 3), "start": 0.0}
@@ -1532,7 +1629,7 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
         notes.append(f"{slowed} {'shot' if slowed == 1 else 'shots'} slowed down")
     for k in sorted(missing):
         notes.append(f"No {KIND_WORD[k]} footage in the selection, so other footage was used where you asked for it")
-    plan["notes"] = notes + [n for n in plan["notes"] if n != "Edited by hand"]
+    plan["notes"] = notes + kept_notes + [n for n in plan["notes"] if n != "Edited by hand"]
     plan["mode"] = "cuts"
     return plan
 

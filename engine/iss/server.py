@@ -511,6 +511,7 @@ class FindStoryIn(BaseModel):
     music_out: str | None = None
     sfx: bool | None = None             # atmosphere and transition sounds where they fit
     mix: dict | None = None             # which devices the film comes from: {mode, weights}; None = use the selection as picked
+    types: dict | None = None           # how often each sort of shot shows up, 0-100: {landscape: 50, still: 0, ...}
 
 
 @app.post("/api/find/story")
@@ -526,6 +527,7 @@ def find_story(body: FindStoryIn):
         raise HTTPException(400, f"sync must be one of {', '.join(story.SYNCS)}")
     try:
         mix = story.clean_mix(body.mix) if body.mix is not None else None
+        types = story.clean_types(body.types)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
 
@@ -533,7 +535,7 @@ def find_story(body: FindStoryIn):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
                                 songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
-                                speed=body.speed)
+                                speed=body.speed, types=types)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -752,6 +754,38 @@ def story_video(story_id: int):
 def reveal_story(story_id: int):
     _reveal(_story_file(story_id))
     return {"ok": True}
+
+
+class TimelinesIn(BaseModel):
+    ids: list[int] | None = None
+
+
+@app.post("/api/stories/timelines")
+def stories_timelines(body: TimelinesIn | None = None):
+    """Every story as one project file for DaVinci Resolve: a timeline each, with your original clips."""
+    try:
+        res = timeline.export_all(body.ids if body else None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        _reveal(Path(res["path"]))
+    except Exception:
+        pass  # showing the folder is a convenience
+    return res
+
+
+@app.post("/api/stories/{story_id}/upload-kit")
+def story_upload_kit(story_id: int):
+    """Put the video, thumbnail, description and subtitles in one folder, ready to drag into an upload page."""
+    try:
+        res = publish.upload_kit(story_id)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    try:
+        _reveal(Path(res["files"]["video"]))
+    except Exception:
+        pass  # showing the folder is a convenience
+    return res
 
 
 @app.post("/api/stories/{story_id}/timeline")
@@ -1115,6 +1149,7 @@ class OnCutsIn(BaseModel):
     lanes: list[dict] = []               # [{start, end, track_id, offset}]: where each song plays
     aspect: str | None = None
     speed: bool = False
+    types: dict | None = None
 
 
 @app.post("/api/find/cuts")
@@ -1122,7 +1157,7 @@ def find_cuts(body: OnCutsIn):
     """One video from picked footage, cut where you marked, with your songs where you put them."""
     try:
         plan = story.plan_on_cuts(body.ids, [c.model_dump() for c in body.cuts], body.lanes, body.total,
-                                  " ".join(body.title.split())[:120] or None, body.aspect, body.speed)
+                                  " ".join(body.title.split())[:120] or None, body.aspect, body.speed, body.types)
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))

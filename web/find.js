@@ -178,6 +178,32 @@ export function install(ctx) {
     e.preventDefault(); stAddCut();
   });
 
+  // What the shots are of: a slider for each sort in the selection, saying how often it shows up.
+  const typesSent = () => { const t = Object.fromEntries(Object.entries(f.types || {}).filter(([, v]) => v < 100)); return Object.keys(t).length ? t : null; };
+  const typeWord = (v) => v >= 100 ? 'All of them' : v <= 0 ? 'None' : v >= 70 ? 'Most' : v >= 40 ? 'About half' : 'A few';
+  function drawTypes() {
+    const el = $('#fdTypes'), r = f.res;
+    if (!el || !r) return;
+    f.types = f.types || {};
+    const chosen = r.items.filter((i) => f.picked.has(i.id));
+    const n = {}, m = { moving: 0, still: 0 };
+    for (const i of chosen) { if (i.type) n[i.type] = (n[i.type] || 0) + 1; if (i.kind === 'video') m[i.moving ? 'moving' : 'still']++; }
+    const row = (k, name, count) => { const v = f.types[k] ?? 100; const keepN = v <= 0 ? 0 : Math.max(1, Math.round(count * v / 100));
+      return `<label class="ty-row"><span class="ty-n">${esc(name)} <span class="dim">${count}</span></span><input type="range" min="0" max="100" step="10" value="${v}" data-type="${k}" data-count="${count}" aria-label="${esc(name)}: how often they show up"><span class="ty-v mono" data-tv="${k}">${typeWord(v)}${v < 100 ? ` · ${keepN}` : ''}</span></label>`; };
+    const subj = Object.keys(r.shot_types || {}).filter((k) => n[k]);
+    const sorted = subj.some((k) => k !== 'other' && k !== 'opening');
+    const mot = Object.keys(r.shot_motion || {}).filter((k) => m[k]);
+    if (!chosen.length || (!subj.length && !mot.length)) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="ty"><div class="ty-h"><b>What the shots are of</b> <span class="dim">How often each sort shows up in the video. Turned down, the best ones of that sort are kept.</span>${typesSent() ? '<button class="btn ghost sm" id="tyReset" type="button">All back to full</button>' : ''}</div>
+      <div class="ty-grid">${subj.map((k) => row(k, r.shot_types[k], n[k])).join('')}${mot.map((k) => row(k, r.shot_motion[k], m[k])).join('')}</div>
+      ${sorted ? '' : `<span class="dim" style="font-size:12px">${r.content_search ? 'These files have not been looked at by content search yet, so only aerial views and camera movement are known. Use <i>Look at them now</i> above to sort them into landscapes, people, objects and close-ups.' : 'Content search is off, so only aerial views and camera movement are known. Turn it on in Settings to sort shots into landscapes, people, objects and close-ups.'}</span>`}</div>`;
+    $$('[data-type]', el).forEach((s) => {
+      s.oninput = () => { const v = +s.value, c = +s.dataset.count; f.types[s.dataset.type] = v; $(`[data-tv="${s.dataset.type}"]`, el).textContent = typeWord(v) + (v < 100 ? ` · ${v <= 0 ? 0 : Math.max(1, Math.round(c * v / 100))}` : ''); };
+      s.onchange = () => drawTypes();
+    });
+    if ($('#tyReset')) $('#tyReset').onclick = () => { f.types = {}; drawTypes(); };
+  }
+
   let asked = 0;
   async function run() {
     f.busy = true;
@@ -243,6 +269,7 @@ export function install(ctx) {
           <div class="field" style="grid-column:1/-1"><label for="fdMix">Which devices the film comes from</label>${ctx.mixHtml('fdMix', f.mix || null, 'Exactly what I selected')}</div>
           <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
+        <div id="fdTypes"></div>
         <label class="fd-check"><input type="checkbox" id="fdSpeed" ${f.speed ?? state.status?.config?.story_speed ? 'checked' : ''}> Slow motion and speed-ups where a shot suits them <span class="dim">(slow motion for footage filmed at 50 frames a second or more; long steady moves at double speed)</span></label>
         ${stHtml()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -260,7 +287,7 @@ export function install(ctx) {
     // pressing and dragging across pictures puts them all in (or takes them all out, if the first one was in).
     const tiles = $$('[data-pick]', el), order = tiles.map((b) => +b.dataset.pick);
     const redraw = () => { keep(); const y = $('#main').scrollTop; drawResults(); $('#main').scrollTop = y; };
-    const mark = (b, on) => { const id = +b.dataset.pick; on ? f.picked.add(id) : f.picked.delete(id); b.classList.toggle('sel', on); };
+    const mark = (b, on) => { const id = +b.dataset.pick; on ? f.picked.add(id) : f.picked.delete(id); b.classList.toggle('sel', on); drawTypes(); };
     let paint = null;
     const endPaint = () => { removeEventListener('pointerup', endPaint); const p = paint; paint = null; if (p?.moved) { f.skipClick = true; setTimeout(() => (f.skipClick = false), 0); f.last = p.lastId; redraw(); } };
     tiles.forEach((b) => {
@@ -282,6 +309,7 @@ export function install(ctx) {
     $('#fdVideos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'video').map((i) => i.id));
     $('#fdPhotos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'photo').map((i) => i.id));
     if ($('#fdIndex')) $('#fdIndex').onclick = async (ev) => { ev.target.disabled = true; try { await api('/find/index', { method: 'POST' }); toast('Looking at your library. Search again when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
+    drawTypes();
     stWire();
     $('#fdSpeed').onchange = (e) => { f.speed = e.target.checked; };
     $('#fdMake').onclick = async (ev) => {
@@ -289,12 +317,12 @@ export function install(ctx) {
       try {
         if (st.on) {   // cut where you marked, with the songs where you put them
           stStop();
-          await api('/find/cuts', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, total: st.total, cuts: st.cuts, lanes: st.lanes, speed: !!$('#fdSpeed').checked } });
+          await api('/find/cuts', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, total: st.total, cuts: st.cuts, lanes: st.lanes, speed: !!$('#fdSpeed').checked, types: typesSent() } });
           toast('Cutting the video on your timeline. It appears on the Stories screen when it is done.'); pollJobs(true); ev.target.disabled = false; return;
         }
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent() } });
         toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;

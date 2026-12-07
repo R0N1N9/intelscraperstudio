@@ -1070,9 +1070,13 @@ const PRESETS = [
   ['YouTube video', 'widescreen, 3 minutes'], ['Reel / Short', 'vertical reel, 30 seconds, fast cuts'],
   ['Highlights', 'best shots first, 45 seconds'], ['Drone only', 'drone only'], ['Calm', 'slow, chill music'], ['On the beat', 'cut on the beat'], ['Follow the energy', 'follow the energy of the music'], ['Every bar', 'cut every bar'], ['No music', 'no music'],
 ];
-const POST_LINKS = { 'YouTube video': ['Open YouTube upload', 'https://www.youtube.com/upload'], 'YouTube Short': ['Open YouTube upload', 'https://www.youtube.com/upload'], 'Instagram Reel': ['Open Instagram', 'https://www.instagram.com/'], 'Instagram feed video': ['Open Instagram', 'https://www.instagram.com/'] };
+const POST_LINKS = { 'YouTube video': ['YouTube upload page ↗', 'https://www.youtube.com/upload'], 'YouTube Short': ['YouTube upload page ↗', 'https://www.youtube.com/upload'], 'Instagram Reel': ['Instagram ↗', 'https://www.instagram.com/'], 'Instagram feed video': ['Instagram ↗', 'https://www.instagram.com/'] };
 let readTimer = 0;
 
+const resolveSay = (r) => `${r.missing.length ? `Saved, but ${plural(r.missing.length, 'source file')} can’t be found right now: plug the drive in before opening it. ` : ''}In DaVinci Resolve: File → Import → Timeline, and choose the .xml file. It opens with your original clips${r.music ? ' and the music on its own track' : ''}. Premiere Pro opens the same file.`;
+async function exportResolve(id) {
+  try { const r = await api(`/stories/${id}/timeline`, { method: 'POST' }); toast(resolveSay(r)); } catch (e) { toast(e.message); }
+}
 function packPanel(s) {
   const p = s.pack;
   if (!p) return '';
@@ -1088,8 +1092,14 @@ function packPanel(s) {
       </div>
     </div>
     <div class="th-make" data-thbox hidden></div>
-    <div class="row-sw"><span class="dim" style="font-size:11.5px">Written by ${esc(p.writer === 'template' ? 'a simple template' : p.writer)} · saved beside the video as .jpg and .txt</span>
-      <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn sm" data-save>Save</button><button class="btn sm" data-copy>Copy caption</button>${links.map((l) => `<a class="btn sm primary" href="${l[1]}" target="_blank" rel="noopener" data-post>${l[0]}</a>`).join('')}</span></div>
+    <div class="dim" style="font-size:11.5px">Written by ${esc(p.writer === 'template' ? 'a simple template' : p.writer)}</div>
+    <div class="pack-go">
+      <button class="btn sm primary" data-kit title="Puts the video (named after its title), the thumbnail, the description with hashtags, and the subtitles file if the story has a script, in one folder and opens it. Drag the video from there onto the upload page. Nothing is uploaded by the app.">Export for upload</button>
+      <button class="btn sm" data-save title="Keeps your title, caption and hashtags">Save wording</button>
+      <button class="btn sm" data-copy>Copy caption</button>
+      ${links.map((l) => `<a class="btn sm" href="${l[1]}" target="_blank" rel="noopener" data-post title="Opens the page in your browser. You upload the file yourself.">${l[0]}</a>`).join('')}
+    </div>
+    <div class="pack-kit dim" data-kitsay hidden></div>
   </div>`;
 }
 
@@ -1253,7 +1263,7 @@ render.stories = () => {
         ${s.exists ? packPanel(s) : ''}
         <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
-        <div class="st-btns"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
+        <div class="st-btns"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
         ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
       </div>
     </div>`).join('');
@@ -1275,7 +1285,7 @@ render.stories = () => {
     <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
     <div class="head"><div class="t"><span class="eyebrow">${state.skind ? `${made.length} of ` : ''}${plural(every.length, 'story', 'stories')}</span><h1>Stories</h1></div>
-      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end"><button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
+      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'story', 'stories')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
@@ -1318,7 +1328,15 @@ render.stories = () => {
   if ($('#sSort', v)) $('#sSort', v).onchange = (e) => { state.ssort = e.target.value; render.stories(); };
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
-  $$('[data-resolve]', v).forEach((b) => (b.onclick = async () => { try { const r = await api(`/stories/${b.dataset.resolve}/timeline`, { method: 'POST' }); toast(r.missing.length ? `Timeline saved, but ${plural(r.missing.length, 'source file')} can’t be found right now. Plug the drive in before opening it in Resolve.` : 'Timeline saved beside the video. In Resolve: File → Import → Timeline, and choose the .xml file.'); } catch (e) { toast(e.message); } }));
+  $$('[data-resolve]', v).forEach((b) => (b.onclick = () => exportResolve(b.dataset.resolve)));
+  if ($('#allResolve')) $('#allResolve').onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('/stories/timelines', { method: 'POST', body: { ids: made.map((s) => s.id) } });
+      toast(`${plural(r.timelines, 'timeline')} saved in one project file, and its folder is open. ${r.missing.length ? `${plural(r.missing.length, 'source file')} can’t be found right now: plug the drive in first. ` : ''}In DaVinci Resolve: File → Import → Timeline, and choose “All stories.xml”.${r.skipped.length ? ` Passed over: ${r.skipped.join(', ')}.` : ''}`);
+    } catch (e) { toast(e.message); }
+    ev.target.disabled = false;
+  };
   $$('[data-recut]', v).forEach((b) => (b.onclick = () => recutPanel(v, +b.dataset.recut)));
   if ($('#photoReels')) $('#photoReels').onclick = async (ev) => {
     const shutter = confirm('Add a camera shutter sound as each photo comes in?\n\nOK = with the shutter sound\nCancel = without it');
@@ -1335,7 +1353,15 @@ render.stories = () => {
     $('[data-thumb]', el).onclick = () => thumbMaker(el, id, val('title'));
     $('[data-save]', el).onclick = () => save().then(() => toast('Saved. The .txt file beside the video was updated.')).catch((e) => toast(e.message));
     $('[data-copy]', el).onclick = async () => toast((await copy()) ? 'Caption and hashtags copied' : 'Could not copy. Select the text and copy it by hand.');
-    $$('[data-post]', el).forEach((a) => (a.onclick = async () => { const ok = await copy().catch(() => false); api(`/stories/${id}/reveal`, { method: 'POST' }).catch(() => {}); toast(ok ? 'Caption copied and the video folder is open. Drop the file into the upload page.' : 'The video folder is open. Drop the file into the upload page.'); }));
+    const kit = async () => {
+      await save();
+      const k = await api(`/stories/${id}/upload-kit`, { method: 'POST' });
+      const say = $('[data-kitsay]', el); say.hidden = false;
+      say.innerHTML = `Exported to <span class="mono">${esc(k.folder)}</span>, and the folder is open. In it: the video named “${esc(k.title)}” (YouTube takes the title from the file name), ${k.files.thumbnail ? 'the thumbnail, ' : ''}Description.txt to paste${k.subtitles ? ', and the subtitles as an .srt file (on YouTube: Subtitles → Add → Upload file → With timing)' : `. There are no subtitles yet: write them on the <a href="#script/${id}">Script</a> screen and export again`}.`;
+      return k;
+    };
+    $('[data-kit]', el).onclick = async (ev) => { ev.target.disabled = true; try { await kit(); toast('Exported. Drag the video from the open folder onto the upload page.'); } catch (e) { toast(e.message); } ev.target.disabled = false; };
+    $$('[data-post]', el).forEach((a) => (a.onclick = async () => { const ok = await copy().catch(() => false); kit().catch(() => {}); toast(ok ? 'Caption copied and the export folder is open. Drag the video onto the upload page.' : 'The export folder is open. Drag the video onto the upload page.'); }));
   });
 };
 
