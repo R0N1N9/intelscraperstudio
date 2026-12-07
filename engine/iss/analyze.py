@@ -159,12 +159,28 @@ def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) 
     c = np.concatenate([[0], np.cumsum(q)])
     sums = c[ls:] - c[:-ls]
     i0 = int(np.argmax(sums)) if len(sums) else 0
-    best_start = round(i0 / fps, 2)
-    best_end = round(min(duration, best_start + ls / fps), 2)
-    mid = min(n - 1, i0 + ls // 2)
+    a, b = i0, min(n, i0 + ls)
+    # Run-and-gun shooting: the camera moves, settles for a couple of seconds, and the take ends.
+    # In a clip that is shaky overall, the best moment is that settled stretch, not a longer window around it.
+    l2 = max(2, int(round(2 * fps)))
+    if n > l2 + 1 and steady < 60 and duration >= 3:
+        s2 = c[l2:] - c[:-l2]
+        lo_ = int(np.argmax(s2))
+        hi_ = lo_ + l2
+        calm, cap = jit_local < CALM_PX, int(round(8 * fps))
+        while lo_ > 0 and calm[lo_ - 1] and hi_ - lo_ < cap:
+            lo_ -= 1
+        while hi_ < n and calm[hi_] and hi_ - lo_ < cap:
+            hi_ += 1
+        if _steady_of(jit[lo_:hi_]) > _steady_of(jit[a:b]) + 5:
+            a, b = lo_, hi_
+    best_start = round(a / fps, 2)
+    best_end = round(min(duration, b / fps), 2)
+    mid = min(n - 1, (a + b) // 2)
+    best_steady = _steady_of(jit[a:b]) if b - a > 1 and n > 2 else steady
 
     return {
-        "focus": round(focus), "steady": round(steady), "light": round(light),
+        "focus": round(focus), "steady": round(steady), "best_steady": round(max(best_steady, steady)), "light": round(light),
         "jitter_px": round(rms_jit, 2), "movement_px": round(move, 2),
         "brightness": round(m, 3), "clipped_highlights": round(clip_hi, 4), "crushed_shadows": round(clip_lo, 4),
         "blocked": blocked, "best_start": best_start, "best_end": best_end, "best_frame": mid,
@@ -180,10 +196,40 @@ def _resample(x: np.ndarray, n: int) -> np.ndarray:
     return np.array([x[a:b].mean() for a, b in zip(idx[:-1], idx[1:])])
 
 
-def judge(m: dict, duration: float) -> tuple[int, str, list[str]]:
-    score = 0.42 * m["focus"] + 0.38 * m["steady"] + 0.20 * m["light"]
+JUDGED = 2  # raise when the scoring rules change, so catalogs scored under older rules are scored again
+CALM_PX = 1.1  # jitter below this (in analysis pixels) reads as a held, settled shot
+
+
+def _steady_of(jit: np.ndarray) -> float:
+    if len(jit) < 2:
+        return 0.0
+    return float(100 * np.clip(1 - (float(np.sqrt(np.mean(jit ** 2))) - 0.5) / 3.0, 0, 1))
+
+
+def steady_in_best(m: dict, duration: float) -> float:
+    """How steady the best moment is. Clips analyzed before this was measured get a careful estimate from
+    the stored quality curve: quality there can only be high if the picture was steady, so it gives a floor."""
+    if m.get("best_steady") is not None:
+        return float(m["best_steady"])
+    q = m.get("quality_curve") or []
+    if not q or not duration or m.get("best_end") is None:
+        return float(m["steady"])
+    lo = int(len(q) * float(m.get("best_start") or 0) / duration)
+    hi = max(lo + 1, int(np.ceil(len(q) * float(m["best_end"]) / duration)))
+    part = q[lo:hi] or q
+    floor = 100 * float(np.clip(1 - (3.5 * (1 - float(np.mean(part))) - 0.5) / 3.0, 0, 1))
+    return max(float(m["steady"]), floor)
+
+
+def judge(m: dict, duration: float, shake_rule: str | None = None) -> tuple[int, str, list[str]]:
+    # "best": a clip is as steady as its best moment, since that is the part an edit uses.
+    # "whole": the old rule, shake anywhere in the clip counts against it.
+    rule = shake_rule or config.load().get("shake_rule", "best")
+    steady_all = m["steady"]
+    steady = max(steady_all, steady_in_best(m, duration)) if rule == "best" else steady_all
+    score = 0.42 * m["focus"] + 0.38 * steady + 0.20 * m["light"]
     # Great exposure can't rescue a clip that's unusably shaky or out of focus.
-    score = min(score, 30 + 0.8 * min(m["focus"], m["steady"]))
+    score = min(score, 30 + 0.8 * min(m["focus"], steady))
     bad: list[str] = []
     if m["blocked"]:
         score = min(score, 8)
@@ -196,10 +242,11 @@ def judge(m: dict, duration: float) -> tuple[int, str, list[str]]:
         bad.append(f"Short clip ({duration:.1f} s)")
     if m["blocked"]:
         return int(round(max(0.0, score))), "reject", bad[:3]
-    if m["steady"] < 35:
-        bad.append("Very shaky. Too much to stabilize cleanly")
-    elif m["steady"] < 60:
-        bad.append("Some handheld shake (stabilizing should fix it)")
+    part = " even in its best moment" if rule == "best" else ""
+    if steady < 35:
+        bad.append(f"Very shaky{part}. Too much to stabilize cleanly")
+    elif steady < 60:
+        bad.append(f"Some handheld shake{part} (stabilizing should fix it)")
     if m["focus"] < 35:
         bad.append("Soft or missed focus")
     elif m["focus"] < 55:
@@ -211,10 +258,12 @@ def judge(m: dict, duration: float) -> tuple[int, str, list[str]]:
     score = int(round(float(np.clip(score, 0, 100))))
 
     good: list[str] = []
-    if m["steady"] >= 85 and m["movement_px"] > 1.0:
+    if steady_all >= 85 and m["movement_px"] > 1.0:
         good.append("Smooth, steady camera move")
-    elif m["steady"] >= 85:
+    elif steady_all >= 85:
         good.append("Rock steady")
+    elif steady >= 60 and steady_all < 60:
+        good.append("Shaky overall, but steady in its best moment")
     if m["focus"] >= 80:
         good.append("Sharp focus")
     if m["light"] >= 85:
@@ -362,6 +411,38 @@ def group_similar(shoot_id: int, max_bits: int = 8, max_gap_s: float = 900, kind
                             (best["id"], verdict, db.dumps(new_reasons), c["id"]))
                 marked += 1
         return marked
+
+
+def rejudge(progress: Progress = _noop) -> dict:
+    """Score every analyzed video again from its stored measurements, under the current rules.
+    Nothing is decoded, so it takes seconds. Your own Keep and Reject calls are not touched."""
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, duration, score, verdict, reasons, metrics FROM clips "
+                                   "WHERE kind='video' AND status='analyzed' AND metrics IS NOT NULL"))
+    changed = {"keep": 0, "review": 0, "reject": 0}
+    moved = 0
+    with db.session() as con:
+        for i, r in enumerate(rows):
+            m = r["metrics"] or {}
+            if "steady" not in m or "focus" not in m:
+                continue
+            score, verdict, reasons = judge(m, float(r["duration"] or 0))
+            notes = m.get("composition_notes")
+            flat = [x for x in (notes if isinstance(notes, list) else list((notes or {}).values()) if isinstance(notes, dict) else [])
+                    if isinstance(x, str)]
+            note = next((x for x in (r["reasons"] or []) if x in flat), None)
+            if note and not m.get("blocked"):
+                kept = [x for x in reasons if x != "Nothing stands out either way"]
+                reasons = (kept[:2] + [note]) if len(kept) >= 3 else kept + [note]
+            if (score, verdict, reasons) != (r["score"], r["verdict"], r["reasons"]):
+                con.execute("UPDATE clips SET score=?, verdict=?, reasons=? WHERE id=?", (score, verdict, db.dumps(reasons), r["id"]))
+                if verdict != r["verdict"]:
+                    moved += 1
+                    changed[verdict] += 1
+            if i % 500 == 0:
+                progress(i, len(rows), f"Scoring clips again ({i} of {len(rows)})")
+    progress(len(rows), len(rows), "Clips scored again")
+    return {"clips": len(rows), "moved": moved, "now": changed}
 
 
 def analyze_many(ids: list[int], progress: Progress = _noop) -> list[dict]:

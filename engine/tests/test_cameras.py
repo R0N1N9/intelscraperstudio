@@ -118,3 +118,41 @@ def test_damaged_jpeg_is_flagged(home, tmp_path):
     assert bad["metrics"]["damaged"] is True and bad["reasons"][0] == photo.DAMAGED
     for ok in ("IMG_0001.JPG", "IMG_0003.JPG"):
         assert not got[ok]["metrics"].get("damaged") and photo.DAMAGED not in got[ok]["reasons"]
+
+
+def test_shaky_clip_with_a_steady_moment(home, tmp_path):
+    """Run-and-gun: the camera shakes on the way in, settles for a few seconds, and the take ends."""
+    from conftest import make_clip
+    from iss import analyze, config
+    card = tmp_path / "card"
+    still = str(tmp_path / "scene.png")
+    ff(["-f", "lavfi", "-i", "testsrc2=s=960x540", "-frames:v", "1", still])
+    shake = "crop=640:360:160+60*(random(1)-0.5)*lt(t\\,5):90+44*(random(2)-0.5)*lt(t\\,5)"
+    make_clip(card / "C0001.MP4", still, shake, d=8)
+    res = ingest.index_source(card)
+    analyze.analyze_many(res["clip_ids"])
+    with db.session() as con:
+        c = db.row(con.execute("SELECT * FROM clips").fetchone())
+    m = c["metrics"]
+    assert m["steady"] < 60 <= m["best_steady"], m
+    assert c["best_start"] >= 4.5 and c["best_end"] <= 8.01 and c["best_end"] - c["best_start"] >= 1.5, (c["best_start"], c["best_end"])
+    assert c["verdict"] != "reject" and "Shaky overall, but steady in its best moment" in c["reasons"]
+    strict = analyze.judge(m, c["duration"], "whole")
+    assert strict[0] < c["score"] and any("shak" in r.lower() for r in strict[2])
+
+    # a catalog scored under the old rule, without the newer measurement
+    old = {k: v for k, v in m.items() if k != "best_steady"}
+    with db.session() as con:
+        con.execute("UPDATE clips SET metrics=?, score=?, verdict=?, reasons=?, user_verdict='reject'",
+                    (db.dumps(old), strict[0], strict[1], db.dumps(strict[2])))
+    out = analyze.rejudge()
+    with db.session() as con:
+        again = db.row(con.execute("SELECT * FROM clips").fetchone())
+    assert out["clips"] == 1 and again["score"] > strict[0] and again["user_verdict"] == "reject"  # your call stays
+    c2 = TestClient(server.app)
+    assert c2.put("/api/config", json={"shake_rule": "sideways"}).status_code == 400
+    assert c2.put("/api/config", json={"shake_rule": "whole"}).status_code == 200
+    with db.session() as con:
+        assert con.execute("SELECT score FROM clips").fetchone()[0] == strict[0]
+    vids = c2.get("/api/clips/videos").json()
+    assert len(vids) == 1 and vids[0]["shoot_name"] and vids[0]["final"] == "reject"

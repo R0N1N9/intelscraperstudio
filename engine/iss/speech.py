@@ -72,7 +72,21 @@ def download(progress: Progress = lambda *a: None) -> dict:
 @functools.lru_cache(maxsize=1)
 def _model():
     from faster_whisper import WhisperModel
+    if config.load().get("use_gpu", True):
+        # The graphics card is several times faster, when its maths libraries are installed. Try it on a
+        # second of silence first: without those libraries it fails here, and the processor is used instead.
+        try:
+            m = WhisperModel(str(model_dir()), device="cuda", compute_type="float16")
+            list(m.transcribe(np.zeros(RATE, np.float32), language="en")[0])
+            global device
+            device = "graphics card"
+            return m
+        except Exception:
+            pass
     return WhisperModel(str(model_dir()), device="cpu", compute_type="int8")
+
+
+device = "processor"  # what listening runs on, once the model has loaded
 
 
 def audio(path: str | Path) -> np.ndarray:

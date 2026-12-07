@@ -51,6 +51,12 @@ def _watch_drives(stop: threading.Event) -> None:
 @asynccontextmanager
 async def _lifespan(_app):
     db.init()
+    if int(config.load().get("judged") or 0) < analyze.JUDGED:
+        try:  # the scoring rules changed: score the clips already in the catalog again (seconds, nothing is decoded)
+            analyze.rejudge()
+            config.save({"judged": analyze.JUDGED})
+        except Exception:
+            pass
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
     yield
@@ -71,10 +77,22 @@ def _gpu() -> dict | None:
     if not exe:
         return None
     try:
-        out = media.run([exe, "--query-gpu=name,utilization.gpu,memory.used,memory.total",
-                         "--format=csv,noheader,nounits"], timeout=5).strip().splitlines()[0]
-        name, util, used, total = [x.strip() for x in out.split(",")]
-        return {"name": name, "util": int(util), "mem_used": int(used), "mem_total": int(total)}
+        base = "name,utilization.gpu,memory.used,memory.total"
+        try:  # decoding and encoding video run on their own engines, which the main figure leaves out
+            out = media.run([exe, f"--query-gpu={base},utilization.encoder,utilization.decoder",
+                             "--format=csv,noheader,nounits"], timeout=5).strip().splitlines()[0]
+        except Exception:  # an older driver that does not report those
+            out = media.run([exe, f"--query-gpu={base}", "--format=csv,noheader,nounits"], timeout=5).strip().splitlines()[0]
+        parts = [x.strip() for x in out.split(",")]
+
+        def num(i: int) -> int:
+            try:
+                return int(float(parts[i]))
+            except (IndexError, ValueError):
+                return 0
+        video = max(num(4), num(5))
+        return {"name": parts[0], "util": max(num(1), video), "compute": num(1), "video": video,
+                "mem_used": num(2), "mem_total": num(3)}
     except Exception:
         return None
 
@@ -104,6 +122,7 @@ class Settings(BaseModel):
     verify_copies: bool | None = None
     make_proxies: bool | None = None
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
+    shake_rule: str | None = None       # best | whole
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
     photos_root: str | None = None
@@ -140,6 +159,8 @@ def put_config(s: Settings):
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    if s.shake_rule not in (None, "best", "whole"):
+        raise HTTPException(400, "shake_rule must be best or whole")
     if s.analyze_workers is not None and not 0 <= s.analyze_workers <= 16:
         raise HTTPException(400, "analyze_workers must be between 0 and 16")
     if s.music_songs not in (None, "one", "several"):
@@ -150,7 +171,11 @@ def put_config(s: Settings):
         raise HTTPException(400, "story_mode must be recommended or mine")
     if s.music_sync is not None and s.music_sync not in story.SYNCS:
         raise HTTPException(400, f"music_sync must be one of {', '.join(story.SYNCS)}")
-    return config.save({k: v for k, v in s.model_dump().items() if v is not None})
+    before = config.load().get("shake_rule", "best")
+    saved = config.save({k: v for k, v in s.model_dump().items() if v is not None})
+    if saved.get("shake_rule", "best") != before:
+        analyze.rejudge()  # seconds: scores come from stored measurements
+    return saved
 
 
 # ---------------------------------------------------------------- folders
@@ -486,6 +511,18 @@ def rename_shoot(sid: int, body: ShootIn):
     with db.session() as con:
         con.execute("UPDATE shoots SET name=? WHERE id=?", (body.name.strip()[:120] or "Untitled shoot", sid))
     return {"ok": True}
+
+
+@app.get("/api/clips/videos")
+def all_videos():
+    """Every video clip in the library, newest shoot first, for reviewing all shoots at once."""
+    with db.session() as con:
+        cs = db.rows(con.execute("SELECT c.*, s.name AS shoot_name FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id "
+                                 "WHERE c.kind='video' ORDER BY s.started_at DESC, c.recorded_at"))
+    for c in cs:
+        c["final"] = _eff(c)
+        c.pop("hash", None)
+    return cs
 
 
 @app.get("/api/shoots/{sid}/clips")

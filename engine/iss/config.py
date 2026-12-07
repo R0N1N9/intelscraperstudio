@@ -28,6 +28,13 @@ def _defaults() -> dict:
         "make_proxies": True,
         # How many files are analyzed at the same time. 0 = the app chooses from this computer's processor.
         "analyze_workers": 0,
+        # Let speech listening and content search use the graphics card when they can (they fall back by themselves).
+        "use_gpu": True,
+        # How shake counts against a video clip: "best" = only in its best moment (the part an edit uses),
+        # "whole" = anywhere in the clip.
+        "shake_rule": "best",
+        # Which scoring rules the catalog was last scored under (the app re-scores once when this is behind).
+        "judged": 0,
         # Music folders that have been imported.
         "music_folders": [],
         # Clips recorded more than this many hours apart start a new shoot.

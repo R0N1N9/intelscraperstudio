@@ -80,8 +80,14 @@ def _models():
     d = model_dir()
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
-    vis = ort.InferenceSession(str(d / "vision.onnx"), opts, providers=["CPUExecutionProvider"])
-    txt = ort.InferenceSession(str(d / "text.onnx"), opts, providers=["CPUExecutionProvider"])
+    cpu = ["CPUExecutionProvider"]
+    fast = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider") if p in ort.get_available_providers()] \
+        if config.load().get("use_gpu", True) else []
+    try:  # the graphics card, when this copy of the runtime can use one
+        vis = ort.InferenceSession(str(d / "vision.onnx"), opts, providers=fast + cpu)
+    except Exception:
+        vis = ort.InferenceSession(str(d / "vision.onnx"), opts, providers=cpu)
+    txt = ort.InferenceSession(str(d / "text.onnx"), opts, providers=cpu)  # one short phrase at a time: no gain
     tok = Tokenizer.from_file(str(d / "tokenizer.json"))
     tok.no_padding()
     tok.enable_truncation(max_length=77)

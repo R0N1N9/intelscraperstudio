@@ -42,7 +42,7 @@ const VIEWS = ['studio', 'find', 'review', 'photos', 'cleanup', 'stories', 'edit
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
-  if (view === 'review' && arg) state.shootId = +arg;
+  if (view === 'review' && arg) { state.shootId = arg === 'all' ? 'all' : +arg; state.shown = PAGE; }
   if (view === 'photos' && arg) state.photoShoot = arg === 'all' ? 'all' : +arg;
   if (view === 'music') state.vibe = VIBES[arg] ? arg : 'all';   // the plain Music link lists everything
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
@@ -342,9 +342,10 @@ function summary(j) {
 
 // ------------------------------------------------------------ review
 async function loadClips() {
-  if (!state.shootId && state.shoots.length) state.shootId = state.shoots[0].id;
+  const withClips = state.shoots.filter((s) => s.clips > 0);
+  if (state.shootId !== 'all' && !withClips.some((s) => s.id === state.shootId)) state.shootId = withClips[0]?.id || null;
   if (!state.shootId) { state.clips = []; return; }
-  state.clips = (await api(`/shoots/${state.shootId}/clips`)).filter((c) => c.kind === 'video');
+  state.clips = state.shootId === 'all' ? await api('/clips/videos') : (await api(`/shoots/${state.shootId}/clips`)).filter((c) => c.kind === 'video');
 }
 const visible = () => state.clips.filter((c) => state.filter === 'all' || c.final === state.filter);
 
@@ -355,16 +356,23 @@ render.review = async () => {
     return;
   }
   await loadClips();
-  const shoot = state.shoots.find((s) => s.id === state.shootId) || state.shoots[0];
+  const every = state.shootId === 'all';
+  const withClips = state.shoots.filter((s) => s.clips > 0);
+  if (!withClips.length) {
+    v.innerHTML = `<div class="head"><div class="t"><h1>Review clips</h1></div></div><div class="empty"><b>No video clips yet</b><span>Your shoots so far hold photos only. They are on the Photos screen.</span><a class="btn primary" href="#photos">Go to Photos</a></div>`;
+    return;
+  }
+  const shoot = every ? { id: 'all', name: 'All shoots', started_at: null, lat: null, cameras: [...new Set(withClips.flatMap((s) => s.cameras))].slice(0, 4) }
+    : state.shoots.find((s) => s.id === state.shootId) || withClips[0];
   const n = (f) => state.clips.filter((c) => c.final === f).length;
   const list = visible();
   state.sel = Math.min(state.sel, Math.max(0, list.length - 1));
   v.innerHTML = `
     <div class="head">
-      <div class="t"><span class="eyebrow">${fmtDate(shoot.started_at)} · ${esc(shoot.cameras.join(' + '))}${shoot.lat != null ? ' · ' + coord(shoot.lat, shoot.lon) : ''}</span>
-        <h1 id="shootName" title="Click to rename" style="cursor:text">${esc(shoot.name)}</h1></div>
+      <div class="t"><span class="eyebrow">${every ? plural(withClips.length, 'shoot') : fmtDate(shoot.started_at)} · ${esc(shoot.cameras.join(' + '))}${shoot.lat != null ? ' · ' + coord(shoot.lat, shoot.lon) : ''}</span>
+        <h1 id="shootName" ${every ? '' : 'title="Click to rename" style="cursor:text"'}>${esc(shoot.name)}</h1></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <select class="input" id="shootSel" aria-label="Shoot" style="width:auto">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
+        <select class="input" id="shootSel" aria-label="Shoot" style="width:auto;max-width:340px"><option value="all" ${every ? 'selected' : ''}>All shoots (${plural(withClips.reduce((a, s) => a + s.clips, 0), 'clip')})</option>${withClips.map((s) => `<option value="${s.id}" ${s.id === shoot.id ? 'selected' : ''}>${esc(s.name)} (${s.clips})</option>`).join('')}</select>
         <div class="seg" id="filters">
           <button data-f="all" class="${state.filter === 'all' ? 'on' : ''}">All <span class="mono dim">${state.clips.length}</span></button>
           <button data-f="keep" class="${state.filter === 'keep' ? 'on' : ''}">Keepers <span class="mono dim">${n('keep')}</span></button>
@@ -378,7 +386,7 @@ render.review = async () => {
     <div class="split"><div class="clips" id="clipGrid"></div><aside class="panel pad detail" id="clipDetail"></aside></div>`;
   $('#shootSel').onchange = (e) => { location.hash = 'review/' + e.target.value; state.sel = 0; };
   $$('#filters button').forEach((b) => (b.onclick = () => { state.filter = b.dataset.f; state.sel = 0; render.review(); }));
-  $('#shootName').onclick = () => renameShoot(shoot);
+  if (!every) $('#shootName').onclick = () => renameShoot(shoot);
   drawClips();
 };
 
@@ -392,8 +400,11 @@ function renameShoot(shoot) {
   input.onblur = save;
 }
 
+const PAGE = 240;  // clips drawn at a time, so a big library stays quick
 function drawClips() {
-  const list = visible();
+  const all = visible();
+  state.shown = Math.max(state.shown || PAGE, Math.ceil((state.sel + 1) / PAGE) * PAGE);
+  const list = all.slice(0, state.shown);
   $('#clipGrid').innerHTML = list.map((c, i) => {
     const mark = c.final === 'keep' ? '✓' : c.final === 'reject' ? '✕' : '?';
     return `<button class="clip ${i === state.sel ? 'sel' : ''} ${c.final === 'reject' ? 'rejected' : ''}" data-i="${i}">
@@ -401,9 +412,10 @@ function drawClips() {
       <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Could not analyze' : 'Analyzing…'}</div>`}
         <span class="badge b-bl">${fmtDur(c.duration)}</span><span class="badge b-tl">${esc((c.camera || '').replace('Sony ', '').replace('DJI ', ''))}</span></div>
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
-      <div class="why">${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
-  }).join('') || '<p class="muted">No clips in this group.</p>';
+      <div class="why">${state.shootId === 'all' && c.shoot_name ? `<span class="dim">${esc(c.shoot_name)} · </span>` : ''}${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
+  }).join('') + (all.length > list.length ? `<button class="btn" id="moreClips" style="grid-column:1/-1">Show ${Math.min(PAGE, all.length - list.length)} more (${all.length - list.length} not shown)</button>` : '') || '<p class="muted">No clips in this group.</p>';
   $$('#clipGrid .clip').forEach((b) => (b.onclick = () => { state.sel = +b.dataset.i; drawClips(); }));
+  if ($('#moreClips')) $('#moreClips').onclick = () => { state.shown += PAGE; drawClips(); };
   drawDetail();
 }
 
@@ -1260,6 +1272,7 @@ render.settings = () => {
       ${sw('swVerify', c.verify_copies, 'Verify every copy', 'Re-reads each copied file and compares it with the card. Slower, but you can trust the backup.')}
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available. Turning this off makes analysis much faster; clips then play from the original files while reviewing.')}
       <div class="field"><label for="anWorkers">Files analyzed at the same time</label><select class="input" id="anWorkers" style="max-width:260px">${[[0, 'Automatic (from this computer’s processor)'], [1, '1 (slowest, lightest on the PC)'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8']].map(([k, n]) => `<option value="${k}" ${(c.analyze_workers || 0) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label for="shakeRule">Judge shake in video clips by</label><select class="input" id="shakeRule" style="max-width:420px"><option value="best" ${(c.shake_rule || 'best') === 'best' ? 'selected' : ''}>The best moment only (run-and-gun: move, settle, stop)</option><option value="whole" ${c.shake_rule === 'whole' ? 'selected' : ''}>The whole clip</option></select><span class="dim" style="font-size:12px">With “best moment”, a clip that shakes on the way in is kept if it settles for a couple of seconds, and that settled part is what stories use. Changing this re-scores every clip in a few seconds; your own Keep and Reject calls stay.</span></div>
       <div class="row-sw"><span><b style="font-weight:500">Camera names</b><br><span class="dim" style="font-size:12px">Looks again at which DJI device made each file (drone, action camera…), for drives that are connected. Names you corrected yourself are kept.</span></span><button class="btn sm" id="camRecheck">Check cameras again</button></div>
       <div data-jobs="cameras" hidden></div>
       <div class="field"><label for="gap">Start a new shoot after a break of (hours)</label><input class="input" id="gap" type="number" min="1" max="72" step="1" value="${c.shoot_gap_hours ?? 6}" style="max-width:120px"></div>
@@ -1293,7 +1306,7 @@ render.settings = () => {
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };
@@ -1352,6 +1365,7 @@ async function refreshStatus() {
     $('#devOs').textContent = s.platform.startsWith('win') ? 'Windows' : s.platform === 'darwin' ? 'macOS' : 'Linux';
     $('#gpuName').textContent = s.gpu ? s.gpu.name.replace('NVIDIA GeForce ', '') : 'No NVIDIA GPU found';
     $('#gpuPct').textContent = s.gpu ? s.gpu.util + '%' : '';
+    if (s.gpu) $('#gpuPct').parentElement.title = `Graphics card in use: ${s.gpu.compute ?? s.gpu.util}% for computing, ${s.gpu.video ?? 0}% for decoding and encoding video. Measuring sharpness and shake runs on the processor.`;
     $('#gpuBar').style.width = (s.gpu ? s.gpu.util : 0) + '%';
     $('#devDot').classList.toggle('off', !s.ffmpeg);
     $('#diskTxt').textContent = s.disk ? `${fmtBytes(s.disk.used)} / ${fmtBytes(s.disk.total)}` : '–';
