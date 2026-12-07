@@ -6,6 +6,7 @@ in choruses and drops, and pick songs that match the chosen vibe.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -214,14 +215,60 @@ def analyze_track(path: str) -> dict:
     }
 
 
-def _title(path: Path) -> str:
+def read_tags(path: Path) -> dict:
+    """Title, artist, album, genre and year from the song file's own tags. Empty when it has none."""
     try:
-        tags = {k.lower(): v for k, v in (media.ffprobe(path).get("format", {}).get("tags") or {}).items()}
+        p = media.ffprobe(path)
+        raw = {**{k.lower(): v for s in p.get("streams", []) for k, v in (s.get("tags") or {}).items()},  # ogg, opus
+               **{k.lower(): v for k, v in (p.get("format", {}).get("tags") or {}).items()}}
     except Exception:
-        tags = {}
+        raw = {}
+    out = {k: str(raw[k]).strip()[:200] for k in ("title", "artist", "album", "genre") if str(raw.get(k) or "").strip()}
+    year = re.search(r"(?:19|20)\d\d", str(raw.get("date") or raw.get("year") or ""))
+    if year:
+        out["year"] = year.group(0)
+    return out
+
+
+def _title(path: Path, tags: dict | None = None) -> str:
+    tags = read_tags(path) if tags is None else tags
     t = tags.get("title")
     a = tags.get("artist")
     return f"{t} · {a}" if t and a else t or path.stem
+
+
+def fill_tags(limit: int = 40) -> int:
+    """Read the tags of songs imported before tags were kept. A few at a time, so a list never waits long."""
+    with db.session() as con:
+        todo = [(r["id"], r["path"]) for r in con.execute("SELECT id, path FROM tracks WHERE tags IS NULL LIMIT ?", (limit,))]
+    for tid, path in todo:
+        tags = read_tags(Path(path)) if Path(path).exists() else {}
+        with db.session() as con:
+            con.execute("UPDATE tracks SET tags=? WHERE id=?", (db.dumps(tags), tid))
+    return len(todo)
+
+
+def set_tempo(track_id: int, how: str) -> float:
+    """Halve or double a song's tempo, or put it back to the measured value ("reset")."""
+    if how not in ("half", "double", "reset"):
+        raise ValueError("tempo must be half, double or reset")
+    with db.session() as con:
+        r = db.row(con.execute("SELECT bpm, beats, bpm_auto, beats_auto FROM tracks WHERE id=?", (track_id,)).fetchone())
+        if not r or not r["bpm"]:
+            raise ValueError("No such song, or it has not been analyzed")
+        if how == "reset":
+            if r["bpm_auto"] is None:
+                return r["bpm"]  # never changed
+            con.execute("UPDATE tracks SET bpm=bpm_auto, beats=beats_auto, bpm_auto=NULL, beats_auto=NULL WHERE id=?", (track_id,))
+            return r["bpm_auto"]
+        bpm, beats = change_octave(r["bpm"], r["beats"] or [], how)
+        if r["bpm_auto"] is None:  # the first change: remember what was measured
+            con.execute("UPDATE tracks SET bpm_auto=bpm, beats_auto=beats WHERE id=?", (track_id,))
+        elif abs(bpm - r["bpm_auto"]) < 0.2:  # halved and doubled back
+            con.execute("UPDATE tracks SET bpm=bpm_auto, beats=beats_auto, bpm_auto=NULL, beats_auto=NULL WHERE id=?", (track_id,))
+            return bpm
+        con.execute("UPDATE tracks SET bpm=?, beats=? WHERE id=?", (bpm, db.dumps(beats), track_id))
+        return bpm
 
 
 def scan_folder(folder: str | Path) -> list[Path]:
@@ -249,8 +296,9 @@ def import_folder(folder: str | Path, progress: Progress = _noop) -> dict:
                 con.execute("UPDATE tracks SET mtime=?, status='new' WHERE id=?", (mtime, r["id"]))
                 todo.append((r["id"], f))
             else:
-                cur = con.execute("INSERT INTO tracks(path, folder, title, mtime) VALUES (?,?,?,?)",
-                                  (str(f), str(folder), _title(f), mtime))
+                tags = read_tags(f)
+                cur = con.execute("INSERT INTO tracks(path, folder, title, mtime, tags) VALUES (?,?,?,?,?)",
+                                  (str(f), str(folder), _title(f, tags), mtime, db.dumps(tags)))
                 todo.append((cur.lastrowid, f))
     cfg = config.load()
     if str(folder) not in cfg["music_folders"]:
@@ -262,8 +310,8 @@ def import_folder(folder: str | Path, progress: Progress = _noop) -> dict:
             a = analyze_track(str(f))
             with db.session() as con:
                 con.execute("""UPDATE tracks SET duration=?, bpm=?, beats=?, energy=?, sections=?, vibe_auto=?,
-                               vibe=COALESCE(vibe, ?), vibe_scores=?, features=?, status='analyzed', error=NULL
-                               WHERE id=?""",
+                               vibe=COALESCE(vibe, ?), vibe_scores=?, features=?, status='analyzed', error=NULL,
+                               bpm_auto=NULL, beats_auto=NULL WHERE id=?""",
                             (a["duration"], a["bpm"], db.dumps(a["beats"]), db.dumps(a["energy"]),
                              db.dumps(a["sections"]), a["vibe"], a["vibe"], db.dumps(a["vibe_scores"]),
                              db.dumps(a["features"]), tid))

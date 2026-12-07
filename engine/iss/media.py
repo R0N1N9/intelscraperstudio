@@ -386,11 +386,29 @@ def inspect(path: Path) -> dict:
             if ex.get(k) is not None and (k != "camera" or not info.get("camera") or info["camera"] in ("DJI", "Sony camera")):
                 info[k] = ex[k]
         info["meta"].update(ex.get("meta", {}))
-    info.setdefault("camera", tags.get("com.apple.quicktime.model") or tags.get("model") or "Unknown camera")
+    if not info.get("camera"):
+        info["camera"] = device_name(tags.get("com.apple.quicktime.make") or tags.get("com.android.manufacturer") or tags.get("make"),
+                                     tags.get("com.apple.quicktime.model") or tags.get("com.android.model") or tags.get("model"), name)
     info.setdefault("color_profile", "Standard")
     if not info.get("recorded_at"):
         info["recorded_at"] = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).astimezone().isoformat(timespec="seconds")
     return info
+
+
+_NAME_HINTS = (("PXL_", "Google Pixel"), ("GOPR", "GoPro"), ("GH0", "GoPro"), ("GX0", "GoPro"), ("DJI_", "DJI Mavic 3"))
+
+
+def device_name(make: str | None, model: str | None, file_name: str = "") -> str:
+    """One readable name for the camera, drone or phone: "Google Pixel 10", "Apple iPhone 16 Pro"."""
+    make, model = " ".join(str(make or "").split()), " ".join(str(model or "").split())
+    if model:
+        if make and make.split()[0].lower() not in model.lower():
+            return f"{make.split()[0].capitalize() if make.isupper() else make} {model}"
+        return model
+    for prefix, guess in _NAME_HINTS:
+        if file_name.upper().startswith(prefix):
+            return guess
+    return make or "Unknown camera"
 
 
 def is_log(profile: str | None) -> bool:

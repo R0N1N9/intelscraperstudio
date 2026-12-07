@@ -19,6 +19,7 @@ import os
 import shutil
 import sys
 import uuid
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable
@@ -222,9 +223,13 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
     return out
 
 
-def plan_story(shoot_id: int, target: float | None = None, music: bool | None = None,
-               track_id: int | None = None, request: dict | None = None, mode: str | None = None) -> dict:
-    """Decide what goes into a shoot's story and in which order. Reads the catalog only.
+def plan_story(shoot_id: int | None, target: float | None = None, music: bool | None = None,
+               track_id: int | None = None, request: dict | None = None, mode: str | None = None,
+               clip_ids: list[int] | None = None, title: str | None = None) -> dict:
+    """Decide what goes into a story and in which order. Reads the catalog only.
+
+    The story is cut from one shoot, or from `clip_ids`: any set of clips and photos from anywhere in the
+    library (a month, a subject, a camera), named `title`.
 
     `request` is the result of prompt.interpret(): settings read from a typed request.
     `mode` is "recommended" (the tool's own cut) or "mine" (your learned style); a typed
@@ -255,25 +260,37 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
     if music is None and "music" in d:
         music = d["music"]
     with db.session() as con:
-        shoot = db.row(con.execute("SELECT * FROM shoots WHERE id=?", (shoot_id,)).fetchone())
-        clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? ORDER BY recorded_at, id", (shoot_id,)))
+        if clip_ids:
+            ids = sorted({int(i) for i in clip_ids})
+            clips = [c for i in range(0, len(ids), 500) for c in db.rows(con.execute(
+                f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500]))]
+            clips.sort(key=lambda c: (c["recorded_at"] or "", c["id"]))
+            if not clips:
+                raise ValueError("None of those clips are in the library any more")
+            shoot_id = Counter(c["shoot_id"] for c in clips).most_common(1)[0][0]
+            shoot = {"name": (title or "").strip()[:120] or "Selection", "started_at": clips[0]["recorded_at"]}
+        else:
+            shoot = db.row(con.execute("SELECT * FROM shoots WHERE id=?", (shoot_id,)).fetchone())
+            clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? ORDER BY recorded_at, id", (shoot_id,)))
     if not shoot:
         raise ValueError("No such shoot")
+    here = "your selection" if clip_ids else "this shoot"
     usable = [c for c in clips if _usable(c)]
     if not usable:
         waiting = sum(1 for c in clips if c["status"] in ("imported", "analyzing"))
         missing = sum(1 for c in clips if not Path(c["path"]).exists())
         if missing == len(clips):
-            raise ValueError("The drive with this shoot's footage is not connected.")
-        raise ValueError("Clips in this shoot are still being analyzed." if waiting else
-                         "Every clip in this shoot was rejected. Keep a few in Review clips first.")
+            raise ValueError(f"The drive with the footage in {here} is not connected.")
+        raise ValueError(f"Clips in {here} are still being analyzed." if waiting else
+                         f"Every clip in {here} was rejected. Keep a few in Review clips first.")
     if d:
         usable = _apply_request(usable, d, notes)
         if not usable:
-            raise ValueError("Nothing in this shoot matches that request" +
+            raise ValueError(f"Nothing in {here} matches that request" +
                              (f" ({', '.join(request.get('understood', []))})." if request.get("understood") else "."))
 
-    usable = _thin_photos(usable)
+    if not clip_ids:  # a hand-picked selection is used as picked
+        usable = _thin_photos(usable)
     arranged = d.get("order") in ("best_first", "reverse")
     scenes = []
     for group in split_scenes(usable, cfg["scene_gap_minutes"]):
@@ -303,9 +320,7 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
         if opener["kind"] == "video" and opener is not last[-1]:
             opener["length"] = max(lo, min(mine["opener"], opener["win"][1] - opener["win"][0]))
     if mine and "look" not in d:  # move each clip's colour toward your finished look
-        with db.session() as con:
-            thumbs = {r["id"]: r["thumb"] if r["kind"] == "video" else r["path"]
-                      for r in con.execute("SELECT id, kind, thumb, path FROM clips WHERE shoot_id=?", (shoot_id,))}
+        thumbs = {c["id"]: c["thumb"] if c["kind"] == "video" else c["path"] for c in clips}
         for sc in scenes:
             for s in sc["segments"]:
                 s["grade"] = style.grade_for(thumbs.get(s["clip_id"]), mine)
@@ -441,8 +456,10 @@ def _output_path(plan: dict, sources: set[str]) -> Path:
 def render_story(plan: dict, progress: Progress = _noop) -> dict:
     """Cut the plan into one MP4 in the Stories folder. Returns the saved story row."""
     with db.session() as con:
-        sources = {r[0] for r in con.execute(
-            "SELECT DISTINCT source_root FROM clips WHERE shoot_id=? AND source_root IS NOT NULL", (plan["shoot_id"],))}
+        used = sorted({s["clip_id"] for sc in plan["scenes"] for s in sc["segments"]})
+        sources = {r[0] for i in range(0, len(used), 500) for r in con.execute(
+            f"SELECT DISTINCT source_root FROM clips WHERE source_root IS NOT NULL AND id IN ({','.join('?' * len(used[i:i + 500]))})",
+            used[i:i + 500])}
     out = _output_path(plan, sources)
     work = config.cache_dir("render") / uuid.uuid4().hex[:10]
     work.mkdir(parents=True)
@@ -571,7 +588,7 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
     ids = {int(s["clip_id"]) for s in segs_in}
     with db.session() as con:
         clips = {c["id"]: c for c in db.rows(con.execute(
-            f"SELECT * FROM clips WHERE shoot_id=? AND id IN ({','.join('?' * len(ids))})", (src["shoot_id"], *ids)))}
+            f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))})", tuple(ids)))}
     label_of, grade_of = {}, {}
     for sc in old.get("scenes", []):
         for s in sc["segments"]:

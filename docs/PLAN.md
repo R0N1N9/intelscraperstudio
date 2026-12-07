@@ -152,3 +152,13 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   the first time. It resumes where it stopped. Turn off preview files in Settings to save time and disk.
 - **Plug-in automation** only runs while the app is open, and on Windows an internal second disk also appears as a drive.
 - **Timestamps:** DJI clips store local clock time without a timezone, so the PC's timezone is used to place them on the timeline.
+- **Find & build:** subject matching by look needs content search and only covers items it has already looked at
+  (the screen offers to look at the rest). Match thresholds were measured on about 70 real photos; expect an
+  occasional look-alike. Without content search a subject matches names, places and spoken words only.
+- **Devices** come from what the file records. Video from cameras that write no model (many action cameras,
+  re-encoded files) shows as Unknown camera; a file name such as `PXL_` or `GOPR` is used as a hint.
+- **Photo touch-up** is tone, colour, level, grain and sharpening for the whole frame. It does not retouch
+  (remove objects, skin, sensor dust), correct lens distortion or perspective, or embed keywords in the file
+  (caption and hashtags are written beside it). The stock checklist cannot see faces, logos or releases.
+  Horizon levelling only applies where a true horizon was found. Night scenes and low-key pictures are not brightened.
+- **Stopping a job** takes effect at its next progress step, so one long step (a single big file) finishes first.

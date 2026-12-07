@@ -1,5 +1,6 @@
 // intelscraperstudio UI: talks to the local engine at /api.
 import { install as installPosting } from './posting.js';
+import { install as installFind } from './find.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,7 +37,7 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'review', 'photos', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'find', 'review', 'photos', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
@@ -258,19 +259,33 @@ const dismissed = new Set();
 function timeLeft(j) {
   if (j.status !== 'running' || !j.total) { pace.delete(j.id); return ''; }
   const f = j.done / j.total, now = Date.now(), p = pace.get(j.id);
-  if (!p || f < p.f) { pace.set(j.id, { f, t: now }); return ''; }   // a new stage starts counting again
-  if (f - p.f < 0.04 || now - p.t < 5000) return '';
+  if (!p || f < p.f) { pace.set(j.id, { f, t: now }); return 'estimating the time left'; }   // a new stage starts counting again
+  if (f - p.f < 0.015 || now - p.t < 3000) return p.said || 'estimating the time left';
   const s = ((now - p.t) / 1000) * (1 - f) / (f - p.f);
-  return s < 50 ? 'under a minute left' : s < 5400 ? `about ${Math.max(1, Math.round(s / 60))} min left` : `about ${(s / 3600).toFixed(1)} h left`;
+  p.said = s < 50 ? 'under a minute left' : s < 5400 ? `about ${Math.max(1, Math.round(s / 60))} min left` : `about ${(s / 3600).toFixed(1)} h left`;
+  return p.said;
 }
+const elapsed = (j) => { if (j.status !== 'running' || !j.run_started) return ''; const s = Date.now() / 1000 - j.run_started; return s < 10 ? '' : `${fmtDur(s)} so far`; };
 function jobRow(j, slim = false) {
   const pct = j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : j.status === 'done' ? 100 : 0;
   const busy = j.status === 'running' && !j.total;   // working, but there is nothing to count yet
   const left = timeLeft(j);
-  const right = j.status === 'running' ? (busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : 'done';
-  return `<div class="job ${j.status}" role="status">${slim ? '' : `<div class="row"><b style="font-weight:500">${esc(j.title)}</b><span class="mono dim" style="font-size:11.5px">${right}</span></div>`}
-    <span class="dim" style="font-size:12px">${esc(j.status === 'done' ? summary(j) : j.status === 'queued' ? 'Waiting for the task before it to finish' : j.message)}${slim && j.status === 'running' && !busy ? ` · ${pct}%` : ''}${left ? ` · ${left}` : ''}</span>
+  const over = !['running', 'queued'].includes(j.status);
+  const right = j.status === 'running' ? (j.stopping ? 'stopping' : busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : j.status === 'cancelled' ? 'cancelled' : 'done';
+  const act = over ? (slim ? '' : `<button class="jx" data-jdel="${j.id}" title="Remove from this list. Nothing it made is deleted." aria-label="Remove ${esc(j.title)} from the list">×</button>`)
+    : j.stopping ? '' : `<button class="jx word" data-jcancel="${j.id}" title="${j.status === 'queued' ? 'Take it out of the queue' : 'Stops at the next step. What is already finished is kept.'}">${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>`;
+  const text = j.status === 'done' ? summary(j) : j.status === 'queued' ? (j.stopping ? 'Cancelling' : 'Waiting for the task before it to finish') : j.stopping ? 'Stopping after the current step' : j.message;
+  return `<div class="job ${j.status}" role="status">${slim ? '' : `<div class="row"><b style="font-weight:500">${esc(j.title)}</b><span class="jr"><span class="mono dim" style="font-size:11.5px">${right}</span>${act}</span></div>`}
+    <span class="dim" style="font-size:12px">${esc(text)}${slim && j.status === 'running' && !busy ? ` · ${pct}%` : ''}${left && !j.stopping ? ` · ${left}` : ''}${elapsed(j) && !j.stopping ? ` · ${elapsed(j)}` : ''}${slim ? ' ' + act : ''}</span>
     <div class="meter ${busy ? 'busy' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${busy ? '' : `aria-valuenow="${pct}"`} aria-label="${esc(j.title)}"><i style="width:${j.status === 'done' ? 100 : busy ? 35 : pct}%"></i></div></div>`;
+}
+async function jobAct(path, method, said) {
+  try { await api(path, { method }); if (said) toast(said); } catch (e) { toast(e.message); }
+  pollJobs(true);
+}
+function wireJobs(root) {
+  $$('[data-jcancel]', root).forEach((b) => (b.onclick = (ev) => { ev.preventDefault(); b.disabled = true; jobAct(`/jobs/${b.dataset.jcancel}/cancel`, 'POST'); }));
+  $$('[data-jdel]', root).forEach((b) => (b.onclick = () => jobAct(`/jobs/${b.dataset.jdel}`, 'DELETE')));
 }
 function drawJobs() {
   const active = state.jobs.filter((j) => j.status === 'running' || j.status === 'queued');
@@ -282,16 +297,22 @@ function drawJobs() {
   tray.hidden = !shown.length;
   tray.innerHTML = shown.map((j) => jobRow(j) + (j.status === 'error' ? `<button class="btn ghost sm" data-dismiss="${j.id}" style="align-self:flex-end">Close</button>` : '')).join('');
   $$('[data-dismiss]', tray).forEach((b) => (b.onclick = () => { dismissed.add(b.dataset.dismiss); drawJobs(); }));
+  wireJobs(tray);
   // beside the button that started it
   $$('[data-jobs]').forEach((el) => {
     const kinds = el.dataset.jobs.split(' ');
     const j = active.find((x) => kinds.includes(x.kind));
     el.innerHTML = j ? jobRow(j, true) : '';
     el.hidden = !j;
+    wireJobs(el);
   });
   const el = $('#jobList');
   if (!el) return;
-  el.innerHTML = state.jobs.slice(0, 6).map((j) => jobRow(j)).join('') || '<p class="dim" style="font-size:13px">Nothing running. Plug in a card or pick a folder to start.</p>';
+  const old = state.jobs.filter((j) => !['running', 'queued'].includes(j.status)).length;
+  el.innerHTML = (state.jobs.slice(0, 12).map((j) => jobRow(j)).join('') || '<p class="dim" style="font-size:13px">Nothing running. Plug in a card or pick a folder to start.</p>')
+    + (old ? `<div class="row-sw" style="padding-top:8px"><span class="dim" style="font-size:12px">Removing a job from this list deletes nothing it made.</span><button class="btn ghost sm" id="jobClear">Clear ${plural(old, 'finished job')}</button></div>` : '');
+  wireJobs(el);
+  if ($('#jobClear')) $('#jobClear').onclick = () => jobAct('/jobs', 'DELETE', 'Finished jobs cleared');
 }
 function summary(j) {
   const r = j.result || {};
@@ -306,6 +327,8 @@ function summary(j) {
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'site') return `Site built with ${plural(r.posts, 'post')}${r.removed ? `, ${r.removed} old files removed` : ''}. Open Preview to see it`;
+  if (j.kind === 'touchup') return `${plural(r.touched, 'photo')} touched up · ${r.ready} pass the stock checklist${r.left_alone ? ` · ${r.left_alone} with your own edits left alone` : ''}`;
+  if (j.kind === 'lookover') return `Content search has looked at ${plural(r.indexed, 'more item')}`;
   if (j.kind === 'import') return `${r.imported} new files imported and analyzed${r.skipped ? `, ${r.skipped} already in the library` : ''}`;
   return j.message;
 }
@@ -443,7 +466,7 @@ addEventListener('keydown', (e) => {
 });
 
 // ------------------------------------------------------------ photos
-const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original' };
+const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original', straighten: 0, denoise: 0 };
 const CROPS = [['original', 'Original'], ['4:5', '4:5 Instagram portrait'], ['1:1', '1:1 square'], ['3:2', '3:2'], ['16:9', '16:9 wide'], ['9:16', '9:16 story']];
 const pVisible = () => state.photos.filter((c) => (state.pfilter === 'all' || c.final === state.pfilter) && (!state.pset || c.set_id === state.pset));
 let previewTimer = 0;
@@ -484,6 +507,7 @@ render.photos = async () => {
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <select class="input" id="pShoot" aria-label="Shoot" style="width:auto"><option value="all" ${all ? 'selected' : ''}>All photos</option>${shoots.map((s) => `<option value="${s.id}" ${!all && s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
+        <button class="btn" id="pTouchAll" ${n('keep') ? '' : 'disabled'} title="Automatic touch-up for every kept photo you have not edited yourself. Originals are not changed.">Touch up ${plural(n('keep'), 'keeper')}</button>
         ${all ? '' : `<button class="btn" id="pExportAll" ${n('keep') ? '' : 'disabled'}>Export ${plural(n('keep'), 'keeper')}</button>`}
       </div>
     </div>
@@ -508,6 +532,7 @@ render.photos = async () => {
   if ($('#pSetOff')) $('#pSetOff').onclick = () => { state.pset = null; state.psel = 0; render.photos(); };
   if ($('#pVision')) $('#pVision').onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); state.sortAfterVision = true; toast('Downloading the image model. Your photos are sorted as soon as it is ready.'); pollJobs(true); } catch (err) { toast(err.message); } };
   if ($('#pSort')) $('#pSort').onclick = async (e) => { e.target.disabled = true; await api('/photos/sort', { method: 'POST' }).catch((err) => toast(err.message)); toast('Sorting your photos'); pollJobs(true); };
+  if ($('#pTouchAll')) $('#pTouchAll').onclick = async (e) => { e.target.disabled = true; try { await api('/photos/touchup', { method: 'POST', body: all ? {} : { shoot: shoot.id } }); state.reloadPhotosAfterTouch = true; toast('Touching up your keepers. Photos you edited yourself are left alone.'); pollJobs(true); } catch (err) { toast(err.message); } };
   if ($('#pExportAll')) $('#pExportAll').onclick = async () => { try { await api(`/shoots/${shoot.id}/photos/export`, { method: 'POST', body: { size: 'full' } }); toast('Exporting your keepers with their edits'); pollJobs(true); } catch (e) { toast(e.message); } };
   drawPhotos();
 };
@@ -533,10 +558,12 @@ function drawPhotoDetail() {
   if (c.status !== 'analyzed') { el.innerHTML = `<b class="mono">${esc(c.src_name)}</b><p class="muted" style="font-size:13px">${esc(c.error || 'Still being analyzed.')}</p>`; return; }
   const e = { ...EDIT0, ...(c.edit || {}) };
   const m = c.metrics || {};
-  const slider = (k, label) => `<div class="bar-row"><span class="muted">${label}</span><input type="range" min="-1" max="1" step="0.05" value="${e[k]}" data-k="${k}" aria-label="${label}"><span class="mono dim" data-o="${k}">${(+e[k]).toFixed(2)}</span></div>`;
+  const slider = (k, label, min = -1, max = 1, step = 0.05) => `<div class="bar-row"><span class="muted">${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${e[k]}" data-k="${k}" aria-label="${label}"><span class="mono dim" data-o="${k}">${(+e[k]).toFixed(2)}</span></div>`;
   const x = c.exported;
   el.innerHTML = `
     <div class="photo-view"><img id="pImg" alt="${esc(c.src_name)}" src="/api/photos/${c.id}/preview?t=${Date.now()}"><button class="btn sm" id="pCompare" title="Hold to see the original">Hold for original</button></div>
+    <div style="display:flex;gap:8px"><button class="btn primary" style="flex:1;justify-content:center" id="pTouch" title="Works out white balance, tone, a level horizon, grain reduction and sharpening for this photo">${ICON.spark} Auto touch-up</button><button class="btn" style="flex:1;justify-content:center" id="pSide">Before and after</button></div>
+    <div id="pDid"></div>
     <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px">${esc(c.camera)} · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}</p>` : ''}
     <div class="photo-facts">
@@ -548,19 +575,30 @@ function drawPhotoDetail() {
     <div class="sep"></div>
     <div class="row-sw"><span class="eyebrow">Edit</span><button class="btn ghost sm" id="pReset">Reset</button></div>
     <div class="row-sw"><span><b style="font-weight:500">Auto enhance</b><br><span class="dim" style="font-size:12px">Gentle white balance, tonal range and clarity</span></span><button class="switch" role="switch" id="pAuto" aria-checked="${e.auto}" aria-label="Auto enhance"></button></div>
-    <div class="bars">${slider('exposure', 'Exposure')}${slider('contrast', 'Contrast')}${slider('saturation', 'Colour')}${slider('warmth', 'Warmth')}</div>
+    <div class="bars">${slider('exposure', 'Exposure')}${slider('contrast', 'Contrast')}${slider('saturation', 'Colour')}${slider('warmth', 'Warmth')}${slider('straighten', 'Straighten °', -10, 10, 0.1)}${slider('denoise', 'Reduce grain', 0, 1, 0.05)}</div>
     <div class="row-sw"><b style="font-weight:500">Black and white</b><button class="switch" role="switch" id="pBw" aria-checked="${e.bw}" aria-label="Black and white"></button></div>
     <div class="field"><label for="pCrop">Crop (from the centre)</label><select class="input" id="pCrop">${CROPS.map(([k, l]) => `<option value="${k}" ${e.crop === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div class="sep"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-export="full">Export full size</button><button class="btn" data-export="instagram">Export for Instagram</button></div>
-    <div id="pOut">${x ? exportedBlock(x) : ''}</div>`;
+    <div id="pOut">${x ? exportedBlock(x) : ''}</div>
+    <div class="sep"></div>
+    <div class="row-sw"><span class="eyebrow">Stock library checklist</span><span class="dim" id="pStockSum" style="font-size:12px"></span></div>
+    <div id="pStock" class="stock"><span class="dim" style="font-size:12.5px">Checking…</span></div>`;
+  const stock = async (given) => {
+    const s = given || await api(`/photos/${c.id}/stock`).catch(() => null);
+    if (!s || !$('#pStock') || pVisible()[state.psel]?.id !== c.id) return;
+    $('#pStockSum').textContent = s.ready ? 'Technical checks pass' : 'Needs attention';
+    $('#pStock').innerHTML = s.checks.map((k) => `<div class="ck ${k.ok === true ? 'ok' : k.ok === false ? 'no' : 'you'}"><span class="mk" aria-hidden="true">${k.ok === true ? '✓' : k.ok === false ? '!' : '?'}</span><span><b>${esc(k.name)}</b> <span class="muted">${esc(k.note)}</span></span></div>`).join('')
+      + '<span class="dim" style="font-size:12px">A guide to what reviewers check. Each library makes its own decision, and releases and trademarks are yours to judge.</span>';
+  };
+  stock();
   const read = () => ({ auto: $('#pAuto').getAttribute('aria-checked') === 'true', bw: $('#pBw').getAttribute('aria-checked') === 'true', crop: $('#pCrop').value, ...Object.fromEntries($$('#photoDetail [data-k]').map((i) => [i.dataset.k, +i.value])) });
   const show = (ed) => { $('#pImg').src = `/api/photos/${c.id}/preview?` + new URLSearchParams(ed); };
   const changed = () => {
     const ed = read();
     $$('#photoDetail [data-k]').forEach((i) => ($(`[data-o="${i.dataset.k}"]`).textContent = (+i.value).toFixed(2)));
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(async () => { show(ed); c.edit = await api(`/photos/${c.id}/edit`, { method: 'PUT', body: ed }).catch(() => c.edit); }, 140);
+    previewTimer = setTimeout(async () => { show(ed); c.edit = await api(`/photos/${c.id}/edit`, { method: 'PUT', body: ed }).catch(() => c.edit); stock(); }, 140);
   };
   $$('#photoDetail [data-k]').forEach((i) => (i.oninput = changed));
   $$('#pAuto, #pBw').forEach((b) => (b.onclick = () => { b.setAttribute('aria-checked', b.getAttribute('aria-checked') !== 'true'); changed(); }));
@@ -568,6 +606,27 @@ function drawPhotoDetail() {
   $('#pReset').onclick = async () => { c.edit = await api(`/photos/${c.id}/edit`, { method: 'PUT', body: EDIT0 }); drawPhotoDetail(); };
   const cmp = $('#pCompare');
   cmp.onpointerdown = () => show({ ...EDIT0, auto: false, crop: read().crop });
+  $('#pTouch').onclick = async (ev) => {
+    ev.currentTarget.disabled = true;
+    try { const r = await api(`/photos/${c.id}/touchup`, { method: 'POST' }); c.edit = r.edit; state.touched = { id: c.id, changes: r.changes, open: null }; drawPhotoDetail(); toast('Touched up. Your original is unchanged.'); }
+    catch (err) { toast(err.message); ev.currentTarget.disabled = false; }
+  };
+  if (state.touched?.id === c.id) {
+    // every change is a row: click it to read what it did, see its control light up, and hold the button to see the picture without it
+    const ch = state.touched.changes, open = state.touched.open;
+    $('#pDid').innerHTML = `<div class="row-sw"><span class="eyebrow">What the touch-up did</span><span class="dim" style="font-size:12px">Click one to see what it means</span></div>
+      <ol class="did">${ch.map((x, i) => `<li class="${open === i ? 'on' : ''}"><button class="dh" data-did="${i}" aria-expanded="${open === i}">${esc(x.title)}</button>${open === i ? `<p>${esc(x.about)}</p><button class="btn sm" data-without="${x.key}">Hold to see the photo without it</button>` : ''}</li>`).join('')}</ol>`;
+    $$('[data-did]').forEach((b) => (b.onclick = () => { state.touched.open = open === +b.dataset.did ? null : +b.dataset.did; drawPhotoDetail(); }));
+    const key = ch[open]?.key;
+    const ctl = key && (key === 'auto' || key === 'sharpen' ? $('#pAuto')?.closest('.row-sw') : $(`#photoDetail [data-k="${key}"]`)?.closest('.bar-row'));
+    if (ctl) ctl.classList.add('lit');
+    $$('[data-without]').forEach((b) => {
+      const off = { auto: { auto: false }, sharpen: { auto: false }, straighten: { straighten: 0 }, denoise: { denoise: 0 }, exposure: { exposure: 0 } }[b.dataset.without];
+      b.onpointerdown = () => show({ ...read(), ...off });
+      b.onpointerup = b.onpointerleave = () => show(read());
+    });
+  }
+  $('#pSide').onclick = () => sideBySide(c, read());
   cmp.onpointerup = cmp.onpointerleave = () => show(read());
   $('#pGenre').onchange = async (ev) => { try { await api(`/photos/${c.id}/genre`, { method: 'PUT', body: { genre: ev.target.value } }); c.user_genre = ev.target.value; c.genre_final = ev.target.value; drawPhotos(); toast('Genre changed'); } catch (err) { toast(err.message); } };
   if ($('#pGenreAuto')) $('#pGenreAuto').onclick = async () => { await api(`/photos/${c.id}/genre`, { method: 'PUT', body: { genre: null } }); c.user_genre = null; c.genre_final = c.genre || 'other'; drawPhotos(); };
@@ -581,6 +640,23 @@ function drawPhotoDetail() {
     b.disabled = false;
   }));
   wireExported(c);
+}
+// The original beside the edit, large. Esc or a click outside closes it.
+function sideBySide(c, ed) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  const q = (o) => `/api/photos/${c.id}/preview?` + new URLSearchParams(o);
+  bg.innerHTML = `<div class="panel modal side" role="dialog" aria-modal="true" aria-label="Before and after: ${esc(c.src_name)}">
+    <div class="row-sw"><b class="mono">${esc(c.src_name)}</b><button class="btn ghost sm" id="sbClose">Close</button></div>
+    <div class="sbs"><figure><img alt="Before" src="${q({ ...EDIT0, auto: false })}"><figcaption>Before · as shot</figcaption></figure><figure><img alt="After" src="${q(ed)}"><figcaption>After · with your edit</figcaption></figure></div>
+    <span class="dim" style="font-size:12px">Shown at screen size. The export is made from the full-size original, which is never changed.</span></div>`;
+  const close = () => { bg.remove(); removeEventListener('keydown', key); };
+  const key = (e) => { if (e.key === 'Escape') close(); };
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  document.body.append(bg);
+  $('#sbClose').onclick = close;
+  $('#sbClose').focus();
+  addEventListener('keydown', key);
 }
 function exportedBlock(x) {
   return `<div class="asked stack" style="gap:8px;margin-top:10px"><span class="dim">Saved ${x.width}×${x.height} to <span class="mono" style="overflow-wrap:anywhere">${esc(x.path)}</span></span>
@@ -772,8 +848,19 @@ render.music = () => {
       <button class="chip ${state.vibe === 'all' ? 'on' : ''}" data-v="all">All <b>${ok.length}</b></button>
       ${Object.entries(VIBES).map(([k, n]) => `<button class="chip ${state.vibe === k ? 'on' : ''}" data-v="${k}">${n} <b>${ok.filter((t) => inCat(t, k)).length}</b></button>`).join('')}
     </div>
+    <div class="mus-find">
+      <input class="input" id="musQ" type="search" value="${esc(state.musQ || '')}" placeholder="Search by song, artist or album" aria-label="Search songs">
+      <select class="input" id="musSort" aria-label="Sort by">${[['title', 'Sort: title'], ['artist', 'Sort: artist'], ['album', 'Sort: album'], ['short', 'Sort: shortest first'], ['long', 'Sort: longest first'], ['slow', 'Sort: slowest first'], ['fast', 'Sort: fastest first'], ['calm', 'Sort: calmest first'], ['loud', 'Sort: most energy first']].map(([k, l]) => `<option value="${k}" ${(state.musSort || 'title') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" id="musTempo" aria-label="Tempo">${[['', 'Any tempo'], ['0-90', 'Under 90 BPM'], ['90-120', '90 to 120 BPM'], ['120-150', '120 to 150 BPM'], ['150-999', 'Over 150 BPM']].map(([k, l]) => `<option value="${k}" ${(state.musTempo || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" id="musLen" aria-label="Length">${[['', 'Any length'], ['0-120', 'Under 2 minutes'], ['120-240', '2 to 4 minutes'], ['240-99999', 'Over 4 minutes']].map(([k, l]) => `<option value="${k}" ${(state.musLen || '') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <span class="dim" id="musCount" style="font-size:12.5px"></span>
+    </div>
     <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there.</span>
     <div class="panel"><div class="tracks" id="trackList"></div></div>`;
+  $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
+  $('#musSort').onchange = () => { state.musSort = $('#musSort').value; drawTracks(); };
+  $('#musTempo').onchange = () => { state.musTempo = $('#musTempo').value; drawTracks(); };
+  $('#musLen').onchange = () => { state.musLen = $('#musLen').value; drawTracks(); };
   $('#addMusic').onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
   $$('#vibeFilter button').forEach((b) => {
     b.onclick = () => { state.vibe = b.dataset.v; history.replaceState(null, '', '#music' + (state.vibe === 'all' ? '' : '/' + state.vibe)); render.music(); };
@@ -785,6 +872,18 @@ render.music = () => {
   drawTracks();
 };
 
+// The songs to list: the search box looks in the title, artist, album, genre and file name; then filters and order.
+function songsShown(list) {
+  const words = (state.musQ || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const text = (t) => [t.title, t.tags?.artist, t.tags?.album, t.tags?.genre, t.tags?.year, t.path.split(/[\\/]/).pop()].filter(Boolean).join(' ').toLowerCase();
+  const range = (v, r) => { if (!r) return true; const [a, b] = r.split('-').map(Number); return v != null && v >= a && v < b; };
+  const energy = (t) => { const e = t.energy || []; return e.length ? e.reduce((a, b) => a + b, 0) / e.length : 0; };
+  const name = (s) => (s || '\uffff').toLowerCase();
+  const by = { title: (a, b) => name(a.tags?.title || a.title).localeCompare(name(b.tags?.title || b.title)), artist: (a, b) => name(a.tags?.artist).localeCompare(name(b.tags?.artist)),
+    album: (a, b) => name(a.tags?.album).localeCompare(name(b.tags?.album)), short: (a, b) => (a.duration ?? 1e9) - (b.duration ?? 1e9), long: (a, b) => (b.duration ?? 0) - (a.duration ?? 0),
+    slow: (a, b) => (a.bpm ?? 1e9) - (b.bpm ?? 1e9), fast: (a, b) => (b.bpm ?? 0) - (a.bpm ?? 0), calm: (a, b) => energy(a) - energy(b), loud: (a, b) => energy(b) - energy(a) };
+  return list.filter((t) => words.every((w) => text(t).includes(w)) && range(t.bpm, state.musTempo) && range(t.duration, state.musLen)).sort(by[state.musSort || 'title']);
+}
 const inCat = (t, k) => (t.categories || [t.vibe]).includes(k);
 let dragTrack = null;
 // Move, copy or remove a song between categories. "Move" takes it out of the category being listed (or its main
@@ -817,16 +916,19 @@ function ribbon(t) {
 function drawTracks() {
   const el = $('#trackList');
   if (!el) return;
-  const ts = state.tracks.filter((t) => state.vibe === 'all' || inCat(t, state.vibe));
+  const inCategory = state.tracks.filter((t) => state.vibe === 'all' || inCat(t, state.vibe));
+  const ts = songsShown(inCategory);
+  if ($('#musCount')) $('#musCount').textContent = ts.length === inCategory.length ? '' : `${ts.length} of ${plural(inCategory.length, 'song')}`;
+  if (inCategory.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No song matches</b><span>Nothing here fits that search and those filters.</span><button class="btn sm" id="musReset">Show all songs</button></div>`; $('#musReset').onclick = () => { state.musQ = state.musTempo = state.musLen = ''; render.music(); }; return; }
   if (state.tracks.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No ${VIBES[state.vibe]} songs yet</b><span>Open another category and move or copy a song here, or drag a song's name onto this category.</span></div>`; return; }
   if (!state.tracks.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No music yet</b><span>Import the folder with songs you like to edit to. Every song gets its tempo, sections and vibe measured.</span></div>`; return; }
   el.innerHTML = `<div class="trk th"><span></span><span>Song</span><span>Categories</span><span>Tempo</span><span class="len">Length</span><span class="ribbon-h">Sections &amp; energy</span></div>` +
     ts.map((t) => `<div class="trk">
       <button class="pbtn ${playingTrack === t.id ? 'on' : ''}" data-play="${t.id}" aria-label="Play ${esc(t.title)}">${playingTrack === t.id ? '■' : '▶'}</button>
-      <span class="nm" ${t.status === 'analyzed' ? `draggable="true" data-drag="${t.id}"` : ''}><b title="${esc(t.title)}">${esc(t.title)}</b><small>${t.status === 'analyzed' ? esc((t.sections || []).map((s) => s.name).join(' → ')) : t.status === 'error' ? esc(t.error || 'Could not read this file') : 'Waiting to be analyzed'}</small></span>
+      <span class="nm" ${t.status === 'analyzed' ? `draggable="true" data-drag="${t.id}"` : ''}><b title="${esc(t.title)}">${esc(t.tags?.title || t.title)}</b>${t.tags?.artist || t.tags?.album ? `<small class="by">${esc([t.tags.artist, t.tags.album, t.tags.year].filter(Boolean).join(' · '))}</small>` : ''}<small>${t.status === 'analyzed' ? esc((t.sections || []).map((s) => s.name).join(' → ')) : t.status === 'error' ? esc(t.error || 'Could not read this file') : 'Waiting to be analyzed'}</small></span>
       ${t.status === 'analyzed' ? `<span class="cats">${(t.categories || [t.vibe]).map((k, i, all) => `<span class="chip ${i === 0 ? 'amber' : ''}" title="${i === 0 ? 'Main category' : 'Also filed here'}${t.vibe_auto === k ? ' · the app’s own guess' : ''}">${VIBES[k]}${all.length > 1 ? `<button data-uncat="${t.id}" data-k="${k}" aria-label="Remove ${esc(t.title)} from ${VIBES[k]}" title="Remove from ${VIBES[k]}">×</button>` : ''}</span>`).join('')}
         <select class="input" data-file="${t.id}" aria-label="Move or copy ${esc(t.title)}"><option value="">Move or copy…</option><optgroup label="Move to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="move:${k}">${n}</option>`).join('')}</optgroup><optgroup label="Copy to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="copy:${k}">${n}</option>`).join('')}</optgroup></select></span>` : '<span></span>'}
-      <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button></span>` : ''}</span>
+      <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? ribbon(t) : '<span></span>'}
     </div>`).join('');
@@ -852,7 +954,7 @@ function drawTracks() {
   });
   drawPlayhead();
   $$('[data-tempo]', el).forEach((b) => (b.onclick = async () => {
-    try { await api(`/music/${b.dataset.t}`, { method: 'PATCH', body: { tempo: b.dataset.tempo } }); await refreshTracks(); drawTracks(); toast('Tempo corrected. Beats re-gridded'); } catch (e) { toast(e.message); }
+    try { await api(`/music/${b.dataset.t}`, { method: 'PATCH', body: { tempo: b.dataset.tempo } }); await refreshTracks(); drawTracks(); toast(b.dataset.tempo === 'reset' ? 'Tempo back to the measured value' : 'Tempo corrected. Beats re-gridded'); } catch (e) { toast(e.message); }
   }));
 }
 
@@ -936,7 +1038,7 @@ async function pollJobs(soon = false) {
     const finished = [...lastRunning].filter((id) => !running.has(id));
     if (finished.length) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
-      finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : summary(j)); });
+      finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : j.status === 'cancelled' ? `Stopped: ${j.title}` : summary(j)); });
       if (state.sortAfterVision && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'vision' && x.status === 'done'))) { state.sortAfterVision = false; api('/photos/sort', { method: 'POST' }).then(() => pollJobs(true)).catch(() => {}); }
       if (state.listenAfterSpeech && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'speech' && x.status === 'done'))) { state.listenAfterSpeech = false; api('/speech/listen', { method: 'POST', body: {} }).then(() => pollJobs(true)).catch(() => {}); }
       if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor' || current() === 'script') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();
@@ -989,6 +1091,7 @@ function drawTopo() {
   m.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
 }
 
+installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON });
 
 // ------------------------------------------------------------ boot

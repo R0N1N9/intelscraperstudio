@@ -1,0 +1,202 @@
+"""Finding by date, subject and device; a story from any selection; job control; photo touch-up."""
+import os
+import time
+from datetime import date, datetime
+
+import cv2
+import numpy as np
+import pytest
+from conftest import ff
+from fastapi.testclient import TestClient
+from test_compose import sea
+
+from iss import compose, db, find, jobs, media, photo, server, story
+
+TODAY = date(2026, 12, 7)
+
+
+@pytest.mark.parametrize("text, start, end, label, rest", [
+    ("Dec 2024", "2024-12-01", "2025-01-01", "December 2024", ""),
+    ("show me everything from December 2024", "2024-12-01", "2025-01-01", "December 2024", "show me everything"),
+    ("mavic sunsets 2023", "2023-01-01", "2024-01-01", "2023", "mavic sunsets"),
+    ("photos from 2024-03-05", "2024-03-05", "2024-03-06", "March 5, 2024", "photos"),
+    ("5th of July 2025 fireworks", "2025-07-05", "2025-07-06", "July 5, 2025", "fireworks"),
+    ("Jan 2024 to Mar 2024 hiking", "2024-01-01", "2024-04-01", "January 2024 to March 2024", "hiking"),
+    ("between June 2023 and August 2023", "2023-06-01", "2023-09-01", "June 2023 to August 2023", ""),
+    ("surfing last summer", "2026-06-01", "2026-09-01", "Summer 2026", "surfing"),
+    ("winter 2024", "2024-12-01", "2025-03-01", "Winter 2024–25", ""),
+    ("last 3 months", "2026-09-08", "2026-12-08", "The last 3 months", ""),
+    ("last month", "2026-11-01", "2026-12-01", "November 2026", ""),
+    ("this year drone footage", "2026-01-01", "2027-01-01", "2026", "drone footage"),
+    ("october", "2026-10-01", "2026-11-01", "October 2026", ""),
+    ("12/2024", "2024-12-01", "2025-01-01", "December 2024", ""),
+])
+def test_times_are_read(text, start, end, label, rest):
+    w = find.parse_when(text, TODAY)
+    assert (w["start"], w["end"], w["label"], w["rest"]) == (start, end, label, rest)
+
+
+def test_no_time_named():
+    for text in ("waterfalls", "the long march", "may I see the dogs", "Feb 31 2024", ""):
+        w = find.parse_when(text, TODAY)
+        assert w is None or w["label"] == "2024"  # an impossible day falls back to its year
+
+
+def test_device_names():
+    assert media.device_name("Google", "Pixel 10") == "Google Pixel 10"
+    assert media.device_name("Apple", "iPhone 16 Pro") == "Apple iPhone 16 Pro"
+    assert media.device_name("SONY", "ILCE-7C") == "Sony ILCE-7C"
+    assert media.device_name("samsung", "Samsung Galaxy S25") == "Samsung Galaxy S25"
+    assert media.device_name(None, None, "PXL_20250101_120000.mp4") == "Google Pixel"
+    assert media.device_name(None, None, "clip.mp4") == "Unknown camera"
+
+
+@pytest.fixture()
+def library(home, tmp_path):
+    """Photos from three months, shot on three devices. One has a horizon that tilts 3 degrees."""
+    d = tmp_path / "SSD" / "photos"
+    d.mkdir(parents=True)
+    for name, vf, when in (("beach_01.JPG", "null", "2024-12-05T10:00:00"), ("beach_02.JPG", "hue=h=90", "2024-12-20T16:00:00"),
+                           ("city_01.JPG", "negate", "2025-06-10T12:00:00")):
+        ff(["-f", "lavfi", "-i", "testsrc2=s=1600x1200", "-vf", vf, "-frames:v", "1", "-q:v", "2", str(d / name)])
+        t = datetime.fromisoformat(when).timestamp()
+        os.utime(d / name, (t, t))
+    cv2.imwrite(str(d / "sea_tilt.JPG"), sea(3.0), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    t = datetime.fromisoformat("2025-06-11T09:00:00").timestamp()
+    os.utime(d / "sea_tilt.JPG", (t, t))
+    assert story.drive_pipeline(d.parent, stories=False)["indexed"] == 4
+    with db.session() as con:
+        con.execute("UPDATE clips SET camera='DJI Mavic 3' WHERE src_name LIKE 'beach%'")
+        con.execute("UPDATE clips SET camera='Google Pixel 10' WHERE src_name LIKE 'city%'")
+        con.execute("UPDATE clips SET camera='Sony A7C' WHERE src_name LIKE 'sea%'")
+        return {c["src_name"]: c for c in db.rows(con.execute("SELECT * FROM clips"))}
+
+
+def test_find_by_time_subject_and_device(library):
+    names = lambda r: sorted(i["name"] for i in r["items"])  # noqa: E731
+    r = find.search("Dec 2024", today=TODAY)
+    assert names(r) == ["beach_01.JPG", "beach_02.JPG"] and r["title"] == "December 2024" and r["photos"] == 2
+    assert names(find.search("everything from june 2025", today=TODAY)) == ["city_01.JPG", "sea_tilt.JPG"]
+    assert find.search("2019", today=TODAY)["total"] == 0
+    r = find.search("beaches", today=TODAY)  # no content search here: matched by name, plural or not
+    assert names(r) == ["beach_01.JPG", "beach_02.JPG"] and r["items"][0]["why"].startswith("Named") and r["notes"]
+    assert find.search("giraffes", today=TODAY)["total"] == 0
+    r = find.search("pixel", today=TODAY)
+    assert r["devices"] == ["Google Pixel 10"] and names(r) == ["city_01.JPG"] and r["subject"] is None
+    r = find.search("drone photos from 2024", today=TODAY)
+    assert r["devices"] == ["DJI Mavic 3"] and r["kind"] == "photo" and r["total"] == 2 and r["subject"] is None
+    assert find.search("videos from 2024", today=TODAY)["total"] == 0
+    r = find.search("", start="2025-06-01", end="2025-07-01", device="Sony A7C")  # the filters, with nothing typed
+    assert names(r) == ["sea_tilt.JPG"] and r["when"]["label"] == "June 2025" and r["title"] == "June 2025 · Sony A7C"
+    assert find.search("")["total"] == 4
+    assert [(m["month"], m["photos"]) for m in find.timeline()] == [("2025-06", 2), ("2024-12", 2)]
+    assert {d["name"]: d["photos"] for d in find.devices()} == {"DJI Mavic 3": 2, "Google Pixel 10": 1, "Sony A7C": 1}
+
+
+def test_story_from_a_selection(library):
+    ids = [library["beach_01.JPG"]["id"], library["beach_02.JPG"]["id"], library["city_01.JPG"]["id"]]
+    plan = story.plan_story(None, music=False, clip_ids=ids, title="Beach and city")
+    used = [s["clip_id"] for sc in plan["scenes"] for s in sc["segments"]]
+    assert plan["title"] == "Beach and city" and used == ids and plan["started_at"].startswith("2024-12-05")
+    assert len(plan["scenes"]) == 3  # months apart: three scenes
+    with pytest.raises(ValueError, match="library"):
+        story.plan_story(None, clip_ids=[98765])
+    with TestClient(server.app) as client:
+        assert client.get("/api/find", params={"q": "Dec 2024"}).json()["total"] == 2
+        over = client.get("/api/find/overview").json()
+        assert len(over["months"]) == 2 and len(over["devices"]) == 3
+        assert client.post("/api/find/story", json={"ids": []}).status_code == 400
+        assert client.post("/api/find/index").status_code == 400  # content search is not installed here
+        j = client.post("/api/find/story", json={"ids": ids[:2], "title": "December beaches", "music": False}).json()
+        for _ in range(240):
+            j = client.get(f"/api/jobs/{j['id']}").json()
+            if j["status"] in jobs.FINISHED:
+                break
+            time.sleep(0.25)
+        assert j["status"] == "done", j
+        st = client.get("/api/stories").json()[0]
+        assert st["title"] == "December beaches" and st["clips"] == 2 and st["exists"]
+        # a story made from several shoots can still be re-cut in the editor
+        full = client.get(f"/api/stories/{st['id']}/plan").json()
+        assert {c["id"] for c in full["clips"]} >= set(ids[:2]) and len(full["plan"]["scenes"]) == 2
+
+
+def test_jobs_can_be_cancelled_and_removed(home):
+    def slow(progress):
+        for i in range(400):
+            progress(i, 400, "Working")
+            time.sleep(0.02)
+        return {}
+    a = jobs.submit("demo", "First", slow, pool="music")
+    b = jobs.submit("demo", "Second", slow, pool="music")
+    time.sleep(0.2)
+    assert jobs.get(a["id"])["status"] == "running" and jobs.get(b["id"])["status"] == "queued"
+    with pytest.raises(ValueError):
+        jobs.remove(a["id"])  # still going
+    assert jobs.cancel(b["id"])["status"] == "cancelled"  # never starts
+    assert jobs.cancel(a["id"])["stopping"] is True
+    for _ in range(100):
+        if jobs.get(a["id"])["status"] == "cancelled":
+            break
+        time.sleep(0.05)
+    a, b = jobs.get(a["id"]), jobs.get(b["id"])
+    assert a["status"] == "cancelled" and a["finished"] and b["run_started"] is None
+    assert jobs.cancel("nope") is None and jobs.cancel(a["id"])["status"] == "cancelled"  # cancelling twice is harmless
+    with TestClient(server.app) as client:
+        assert client.post("/api/jobs/nope/cancel").status_code == 404
+        assert client.delete(f"/api/jobs/{a['id']}").json() == {"ok": True}
+        assert client.delete(f"/api/jobs/{a['id']}").status_code == 404
+        assert client.delete("/api/jobs").json()["removed"] >= 1
+        assert all(j["id"] not in (a["id"], b["id"]) for j in client.get("/api/jobs").json())
+    c = jobs.submit("demo", "Third", lambda p: {"ok": 1}, pool="music")  # the queue still works afterwards
+    for _ in range(100):
+        if jobs.get(c["id"])["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert jobs.get(c["id"])["status"] == "done"
+
+
+def test_grain_is_measured_where_the_picture_is_flat():
+    rng = np.random.default_rng(0)
+    clean = sea(0)
+    busy = clean.astype(np.float32)
+    busy[200:] += np.kron(rng.normal(0, 40, (35, 90, 1)), np.ones((8, 8, 1)))  # hard-edged detail below a plain sky
+    busy = np.clip(busy, 0, 255).astype(np.uint8)
+    noisy = np.clip(clean + rng.normal(0, 8, clean.shape), 0, 255).astype(np.uint8)
+    assert photo.noise_level(clean) < photo.GRAIN_OK and photo.noise_level(busy) < photo.GRAIN_OK  # detail is not grain
+    assert photo.noise_level(noisy) > photo.GRAIN_OK * 2
+    fixed = photo.apply_edit(noisy, {**photo.DEFAULT_EDIT, "auto": False, "denoise": 0.8})
+    assert photo.noise_level(fixed) < photo.GRAIN_OK
+
+
+def test_touch_up_levels_the_horizon_and_reports(library):
+    c = library["sea_tilt.JPG"]
+    assert abs(c["metrics"]["tilt"] - 3.0) < 0.5
+    r = photo.touch_up(c["id"])
+    e = r["edit"]
+    assert abs(e["straighten"] - 3.0) < 0.5 and e["auto"] and [x["key"] for x in r["changes"]] == ["auto", "straighten", "sharpen"] and "Horizon levelled" in r["changes"][1]["title"]
+    after = photo.apply_edit(photo.load(c["path"]), e)
+    assert after.shape[0] < 480 and after.shape[1] < 720  # trimmed to fit, no empty corners
+    assert abs(compose.measure(after).get("tilt", 0)) < 0.6
+    assert photo._clip(c["id"])["edit"] == e  # kept as the photo's edit; the file is untouched
+    checks = {k["name"]: k for k in r["stock"]["checks"]}
+    assert checks["Size"]["ok"] is False and "megapixels" in checks["Size"]["note"]  # a 720 x 480 test picture
+    assert checks["Horizon"]["ok"] is True and checks["People"]["ok"] is None and r["stock"]["ready"] is False
+    assert photo.stock_report(c, photo.DEFAULT_EDIT)["checks"][4]["ok"] is False  # without the edit, the horizon tilts
+    # a picture that is already fine gets the gentle fix and nothing else
+    plain = photo.touch_up(library["beach_01.JPG"]["id"], save=False)
+    assert plain["edit"]["straighten"] == 0 and plain["edit"]["exposure"] == 0 and [x["key"] for x in plain["changes"]] == ["auto", "sharpen"] and all(x["about"] for x in plain["changes"])
+    with TestClient(server.app) as client:
+        pid = library["city_01.JPG"]["id"]
+        mine = client.put(f"/api/photos/{pid}/edit", json={"exposure": 0.3, "straighten": 2.0, "denoise": 0.5}).json()
+        assert mine["straighten"] == 2.0 and mine["denoise"] == 0.5
+        assert client.get(f"/api/photos/{pid}/preview", params={"straighten": 4, "denoise": 0.3}).status_code == 200
+        assert client.post("/api/photos/999/touchup").status_code == 404
+        assert client.post(f"/api/photos/{c['id']}/touchup").json()["edit"]["straighten"] == e["straighten"]
+        assert [k["name"] for k in client.get(f"/api/photos/{c['id']}/stock").json()["checks"]][:4] == ["Size", "Focus", "Exposure", "Grain"]
+    done = photo.touch_up_keepers()
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, verdict, user_verdict, edit FROM clips"))
+    keep = [x for x in rows if (x["user_verdict"] or x["verdict"]) == "keep"]
+    assert done["touched"] + done["left_alone"] == len(keep) and not done["errors"]
+    assert next(x for x in rows if x["id"] == pid)["edit"]["exposure"] == 0.3  # your own edit is left alone

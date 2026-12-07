@@ -96,3 +96,40 @@ def test_song_in_several_categories(tmp_path, home):
     with db.session() as con:
         again = db.row(con.execute("SELECT * FROM tracks WHERE id=?", (one["id"],)).fetchone())
     assert music.categories(again) == ["nostalgic", "chill"]
+
+
+def test_tempo_reset_tags_and_search_fields(tmp_path, home):
+    """A halved or doubled tempo can be put back to the measured one; artist and album are read from the file."""
+    from conftest import ff
+    from fastapi.testclient import TestClient
+
+    from iss import db, server
+    d = tmp_path / "songs"
+    d.mkdir()
+    synth_song(d / "plain.wav", bpm=120, seconds=20)
+    ff(["-i", str(d / "plain.wav"), "-metadata", "title=Night Drive", "-metadata", "artist=The Testers",
+        "-metadata", "album=Road Songs", "-metadata", "date=2021-05-01", str(d / "tagged.flac")])
+    music.import_folder(d)
+    with db.session() as con:
+        t = db.row(con.execute("SELECT * FROM tracks WHERE path LIKE '%plain.wav'").fetchone())
+        con.execute("UPDATE tracks SET tags=NULL")  # as in a library imported before tags were kept
+    bpm, beats = t["bpm"], t["beats"]
+    assert music.set_tempo(t["id"], "reset") == bpm  # nothing to reset yet
+    assert music.set_tempo(t["id"], "double") == round(bpm * 2, 1)
+    assert music.set_tempo(t["id"], "double") == round(bpm * 4, 1)
+    with TestClient(server.app) as client:
+        rows = {r["path"].rsplit(".", 1)[1]: r for r in client.get("/api/music").json()}
+        assert rows["wav"]["bpm_auto"] == bpm and rows["wav"]["bpm"] == round(bpm * 4, 1) and rows["wav"]["tags"] == {}
+        assert rows["flac"]["tags"] == {"title": "Night Drive", "artist": "The Testers", "album": "Road Songs", "year": "2021"}
+        assert rows["flac"]["title"] == "Night Drive · The Testers" and rows["flac"]["bpm_auto"] is None
+        assert client.patch(f"/api/music/{t['id']}", json={"tempo": "reset"}).json()["ok"]
+        back = {r["id"]: r for r in client.get("/api/music").json()}[t["id"]]
+        assert back["bpm"] == bpm and back["bpm_auto"] is None
+        assert client.patch(f"/api/music/{t['id']}", json={"tempo": "sideways"}).status_code == 400
+        assert client.patch("/api/music/9999", json={"tempo": "reset"}).status_code == 404
+    with db.session() as con:
+        assert db.row(con.execute("SELECT beats FROM tracks WHERE id=?", (t["id"],)).fetchone())["beats"] == beats
+    music.set_tempo(t["id"], "half")
+    music.set_tempo(t["id"], "double")  # back where it started: nothing left to reset
+    with db.session() as con:
+        assert con.execute("SELECT bpm_auto FROM tracks WHERE id=?", (t["id"],)).fetchone()[0] is None

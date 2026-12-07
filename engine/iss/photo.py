@@ -25,7 +25,9 @@ PREVIEW = 1600
 CROPS = {"original": None, "4:5": 4 / 5, "1:1": 1.0, "16:9": 16 / 9, "9:16": 9 / 16, "3:2": 3 / 2}
 SIZES = {"full": None, "instagram": 1080, "web": 2048}
 DEFAULT_EDIT = {"auto": True, "exposure": 0.0, "contrast": 0.0, "saturation": 0.0, "warmth": 0.0,
-                "bw": False, "crop": "original"}
+                "bw": False, "crop": "original", "straighten": 0.0, "denoise": 0.0}
+GRAIN_OK = 1.6       # noise_level() above this is grain you can see at full size
+STOCK_MIN_MP = 4.0  # the smallest picture the large stock libraries take
 
 
 def raw_support() -> bool:
@@ -134,6 +136,11 @@ def clean_edit(e: dict | None) -> dict:
             out[k] = float(np.clip(float((e or {}).get(k, 0)), -1, 1))
         except (TypeError, ValueError):
             pass
+    for k, top in (("straighten", 10.0), ("denoise", 1.0)):
+        try:
+            out[k] = round(float(np.clip(float((e or {}).get(k, 0)), -top if k == "straighten" else 0, top)), 2)
+        except (TypeError, ValueError):
+            pass
     for k in ("auto", "bw"):
         if isinstance((e or {}).get(k), bool):
             out[k] = e[k]
@@ -148,12 +155,13 @@ def _auto(f: np.ndarray) -> np.ndarray:
     gain = np.clip(means.mean() / np.maximum(means, 1e-3), 0.85, 1.18)
     f = f * (1 + 0.35 * (gain - 1))  # a third of the way to neutral: keeps sunsets warm
     luma = f @ np.array([0.114, 0.587, 0.299], np.float32)
-    lo, hi = np.percentile(luma, [0.5, 99.5])
+    lo, hi = np.percentile(luma, [0.5, 99.9])
     lo, hi = min(lo, 0.08), max(hi, 0.86)  # never stretch a picture that already uses the range
-    f = np.clip((f - lo) / max(hi - lo, 0.25), 0, 1)
+    f = np.maximum((f - lo) / max(hi - lo, 0.25), 0)
+    f = np.where(f > 0.88, 0.88 + 0.12 * np.tanh((f - 0.88) / 0.12), f)  # roll bright areas off; never clip them flat
     lab = cv2.cvtColor((f * 255).astype(np.uint8), cv2.COLOR_BGR2LAB)
     eq = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(8, 8)).apply(lab[..., 0])
-    lab[..., 0] = cv2.addWeighted(lab[..., 0], 0.6, eq, 0.4, 0)
+    lab[..., 0] = cv2.addWeighted(lab[..., 0], 0.7, eq, 0.3, 0)
     f = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR).astype(np.float32) / 255
     return _saturate(f, 1.08)
 
@@ -177,9 +185,50 @@ def crop_to(img: np.ndarray, crop: str) -> np.ndarray:
     return img[y:y + nh]
 
 
+def straighten(img: np.ndarray, deg: float) -> np.ndarray:
+    """Turn the picture by `deg` (counter-clockwise) and trim it to the largest upright frame with no empty corners."""
+    if abs(deg) < 0.05:
+        return img
+    h, w = img.shape[:2]
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    turned = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    a = abs(np.radians(deg))
+    sin, cos = np.sin(a), np.cos(a)
+    long, short = max(w, h), min(w, h)
+    if short <= 2 * sin * cos * long or abs(sin - cos) < 1e-9:
+        x = 0.5 * short
+        nw, nh = (x / sin, x / cos) if w >= h else (x / cos, x / sin)
+    else:
+        c2 = cos * cos - sin * sin
+        nw, nh = (w * cos - h * sin) / c2, (h * cos - w * sin) / c2
+    nw, nh = max(2, int(nw) - 2), max(2, int(nh) - 2)
+    x, y = (w - nw) // 2, (h - nh) // 2
+    return turned[y:y + nh, x:x + nw]
+
+
+def noise_level(bgr: np.ndarray) -> float:
+    """Grain, in brightness steps (0-255), measured in the flattest parts of the picture: sky, walls, water.
+    Detail and texture are busy everywhere, grain shows where nothing else is going on."""
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = np.float32([[1, -2, 1], [-2, 4, -2], [1, -2, 1]])
+    r = cv2.filter2D(g, cv2.CV_32F, k) / 6
+    n = 16
+    h, w = (g.shape[0] // n) * n, (g.shape[1] // n) * n
+    if h < 4 * n or w < 4 * n:
+        return 0.0
+    blocks = lambda a: a[:h, :w].reshape(h // n, n, w // n, n).swapaxes(1, 2).reshape(-1, n * n)
+    mean, sd = blocks(g).mean(axis=1), blocks(r).std(axis=1)
+    ok = (mean > 20) & (mean < 235)  # pure black and blown white carry no grain to measure
+    return float(np.percentile(sd[ok], 10)) if ok.sum() >= 8 else 0.0
+
+
 def apply_edit(img: np.ndarray, edit: dict) -> np.ndarray:
     e = clean_edit(edit)
-    f = crop_to(img, e["crop"]).astype(np.float32) / 255
+    img = crop_to(straighten(img, e["straighten"]), e["crop"])
+    if e["denoise"] > 0:  # before any brightening, which would lift the grain with the picture
+        k = 2 + 7 * e["denoise"]
+        img = cv2.fastNlMeansDenoisingColored(img, None, k, k, 5, 11)
+    f = img.astype(np.float32) / 255
     if e["auto"]:
         f = _auto(f)
     if e["exposure"]:
@@ -194,8 +243,130 @@ def apply_edit(img: np.ndarray, edit: dict) -> np.ndarray:
         f = _saturate(f, 1 + e["saturation"] * 0.8)
     out = (f * 255 + 0.5).astype(np.uint8)
     if e["auto"]:  # light sharpening for screens
-        out = cv2.addWeighted(out, 1.25, cv2.GaussianBlur(out, (0, 0), 1.2), -0.25, 0)
+        out = cv2.addWeighted(out, 1.18, cv2.GaussianBlur(out, (0, 0), 1.2), -0.18, 0)
     return out
+
+
+# ---------------------------------------------------------------- automatic touch-up
+
+def _settled(c: dict) -> np.ndarray:
+    src = c.get("proxy")
+    if not src or not Path(src).exists():
+        raise ValueError("This photo has no preview yet")
+    return _preview_source(src, Path(src).stat().st_mtime)
+
+
+def suggest(c: dict) -> tuple[dict, list[dict]]:
+    """The edit a careful retoucher would start from, and what each part of it does. Reads the preview only."""
+    img = _settled(c)
+    m = c.get("metrics") or {}
+    e = clean_edit({**(c.get("edit") or {}), "auto": True, "exposure": 0, "contrast": 0, "saturation": 0, "warmth": 0,
+                    "bw": False, "straighten": 0, "denoise": 0})
+    did = [{"key": "auto", "title": "White balance, tonal range and local contrast",
+            "about": "Colour casts are pulled a third of the way to neutral (so a sunset stays warm), the darkest and brightest "
+                     "parts are stretched to use the full range without clipping the highlights, and mid-tone contrast "
+                     "gets a small lift. This is the Auto enhance switch."}]
+    tilt = m.get("tilt")
+    if isinstance(tilt, (int, float)) and compose.TILT_OK < abs(tilt) <= compose.TILT_MAX:
+        e["straighten"] = round(float(tilt), 1)
+        did.append({"key": "straighten", "title": f"Horizon levelled by {abs(tilt):.1f}°",
+                    "about": f"The horizon ran {abs(tilt):.1f}° low on the {'right' if tilt > 0 else 'left'}. The picture was turned to level "
+                             "it and trimmed to the largest frame with no empty corners, so it is slightly smaller. "
+                             "This is the Straighten slider."})
+    grain = noise_level(img)
+    iso = (c.get("meta") or {}).get("iso")
+    if grain > GRAIN_OK or (isinstance(iso, int) and iso >= 3200):
+        e["denoise"] = round(float(np.clip((grain - 0.8) / 6, 0.25, 1.0)), 2)
+        did.append({"key": "denoise", "title": f"Grain reduced{f' (shot at ISO {iso})' if isinstance(iso, int) and iso >= 800 else ''}",
+                    "about": "Speckle was measured in the flat parts of the picture (sky, walls, water) and smoothed, before any "
+                             "brightening so the grain is not lifted with it. Too much softens fine detail: this is the "
+                             "Reduce grain slider."})
+    f = _auto(crop_to(straighten(img, e["straighten"]), e["crop"]).astype(np.float32) / 255)
+    luma = f @ np.array([0.114, 0.587, 0.299], np.float32)
+    mid, bright = float(np.median(luma)), float(np.percentile(luma, 97))
+    # dark all over with room on top: underexposed. Night scenes and low-key pictures with bright parts are meant
+    # to be dark, and bright high-key pictures are meant to be bright, so those are left as they were shot.
+    if 0.12 <= mid < 0.30 and bright < 0.70:
+        gain = min(0.38 / mid, 0.90 / max(bright, 0.05))
+        e["exposure"] = round(float(np.clip(np.log2(gain) / 1.5, 0, 0.6)), 2)
+        if e["exposure"] >= 0.05:
+            did.append({"key": "exposure", "title": "Brightened",
+                        "about": "The picture was dark all over with room left in the highlights, so it was underexposed rather "
+                                 "than meant to be dark. It was lifted only as far as the brightest parts allow. This is the "
+                                 "Exposure slider."})
+    did.append({"key": "sharpen", "title": "Light sharpening",
+                "about": "Edges get a small amount of sharpening for the final size. It comes with Auto enhance; it cannot "
+                         "fix a picture that is out of focus."})
+    return e, did
+
+
+def stock_report(c: dict, edit: dict | None = None) -> dict:
+    """What a stock library's technical review looks at, checked on the edited picture. A checklist, not a promise:
+    each library has its own reviewers, and releases and trademarks are yours to judge."""
+    e = clean_edit(edit if edit is not None else c.get("edit"))
+    m = c.get("metrics") or {}
+    out = apply_edit(_settled(c), e)
+    h0, w0 = (c.get("height") or 0), (c.get("width") or 0)
+    if (m.get("meta") or c.get("meta") or {}).get("orientation") in (5, 6, 7, 8):
+        h0, w0 = w0, h0
+    k = max(w0, h0) / max(_settled(c).shape[:2]) if w0 and h0 else 1.0
+    w, h = round(out.shape[1] * k), round(out.shape[0] * k)
+    mp = w * h / 1e6
+    lum = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+    blown, crushed = float((lum >= 252).mean()), float((lum <= 3).mean())
+    grain = noise_level(out)
+    checks = [
+        {"name": "Size", "ok": mp >= STOCK_MIN_MP,
+         "note": f"{w} × {h} ({mp:.1f} megapixels). Most libraries ask for at least {STOCK_MIN_MP:g}."},
+        {"name": "Focus", "ok": m.get("focus", 0) >= 55,
+         "note": "Sharp where it counts" if m.get("focus", 0) >= 55 else "Soft at full size. Reviewers reject for this; sharpening will not rescue it."},
+        {"name": "Exposure", "ok": blown < 0.03 and crushed < 0.05,
+         "note": "Highlights and shadows hold detail" if blown < 0.03 and crushed < 0.05 else
+                 f"{'Highlights are blown out' if blown >= 0.03 else 'Shadows are solid black'} over part of the frame"},
+        {"name": "Grain", "ok": grain < GRAIN_OK + 0.4,
+         "note": "Clean" if grain < GRAIN_OK + 0.4 else "Visible grain. Add more grain reduction, or expect a noise rejection."},
+    ]
+    if isinstance(m.get("tilt"), (int, float)):
+        level = abs(m["tilt"] - e["straighten"]) <= compose.TILT_OK
+        checks.append({"name": "Horizon", "ok": level, "note": "Level" if level else f"Tilts {abs(m['tilt'] - e['straighten']):.1f}°"})
+    checks += [
+        {"name": "File", "ok": True, "note": "Exported as a full-size, high-quality sRGB JPEG with a caption and keywords beside it"},
+        {"name": "People", "ok": None, "note": "Anyone recognizable needs a signed model release, or the photo is editorial only. This app cannot check that."},
+        {"name": "Logos and property", "ok": None, "note": "Brand names, logos, artwork, licence plates and private buildings must be removed or released. Check by eye."},
+    ]
+    return {"checks": checks, "ready": all(x["ok"] is not False for x in checks), "width": w, "height": h}
+
+
+def touch_up(clip_id: int, save: bool = True) -> dict:
+    """Work out the automatic touch-up for one photo and (unless save is off) keep it as the photo's edit."""
+    c = _clip(clip_id)
+    if c.get("status") != "analyzed":
+        raise ValueError("This photo has not been analyzed yet")
+    e, did = suggest(c)
+    if save:
+        with db.session() as con:
+            con.execute("UPDATE clips SET edit=? WHERE id=?", (db.dumps(e), clip_id))
+    return {"id": clip_id, "edit": e, "changes": did, "stock": stock_report(c, e)}
+
+
+def touch_up_keepers(shoot_id: int | None = None, progress=lambda *a: None) -> dict:
+    """Touch up every kept photo you have not edited yourself. Your own edits are left alone."""
+    w, a = ("AND shoot_id=?", (shoot_id,)) if shoot_id else ("", ())
+    with db.session() as con:
+        rows = db.rows(con.execute(f"SELECT id, src_name, verdict, user_verdict, edit FROM clips WHERE kind='photo' "
+                                   f"AND status='analyzed' {w} ORDER BY recorded_at", a))
+    keep = [r for r in rows if (r["user_verdict"] or r["verdict"]) == "keep"]
+    todo = [r for r in keep if not r["edit"] or clean_edit(r["edit"]) == DEFAULT_EDIT]
+    done, ready, errors = 0, 0, []
+    for i, r in enumerate(todo):
+        progress(i, len(todo), f"Touching up {r['src_name']} ({i + 1} of {len(todo)})")
+        try:
+            ready += touch_up(r["id"])["stock"]["ready"]
+            done += 1
+        except Exception as e:
+            errors.append(f"{r['src_name']}: {str(e)[:100]}")
+    progress(len(todo), len(todo), f"Touched up {done} photos")
+    return {"touched": done, "ready": ready, "left_alone": len(keep) - len(todo), "errors": errors}
 
 
 def _clip(clip_id: int) -> dict:

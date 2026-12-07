@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, speech, story, style, timeline, vision
+from . import __version__, analyze, config, db, find, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, speech, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -299,6 +299,85 @@ def get_job(jid: str):
     if not j:
         raise HTTPException(404, "No such job")
     return j
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def cancel_job(jid: str):
+    """Take a waiting job out of the queue, or stop a running one at its next step."""
+    j = jobs.cancel(jid)
+    if not j:
+        raise HTTPException(404, "No such job")
+    return j
+
+
+@app.delete("/api/jobs/{jid}")
+def delete_job(jid: str):
+    try:
+        if not jobs.remove(jid):
+            raise HTTPException(404, "No such job")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True}
+
+
+@app.delete("/api/jobs")
+def clear_jobs():
+    """Forget every finished job. Nothing they made is deleted."""
+    return {"removed": jobs.clear()}
+
+
+# ---------------------------------------------------------------- find: by date, subject and device
+
+@app.get("/api/find")
+def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
+               kind: str | None = None, limit: int = 1500):
+    try:
+        return find.search(q, start, end, device, kind, max(1, min(limit, 20000)))
+    except ValueError as e:
+        raise HTTPException(400, f"Could not read that date: {e}")
+
+
+@app.get("/api/find/overview")
+def find_overview():
+    return {"months": find.timeline(), "devices": find.devices(), "content_search": vision.status()}
+
+
+@app.post("/api/find/index")
+def find_index():
+    if not vision.ready():
+        raise HTTPException(400, "Turn on content search first")
+    return jobs.submit("lookover", "Looking at your library for content search", find.index, pool="music")
+
+
+class FindStoryIn(BaseModel):
+    ids: list[int]
+    title: str = ""
+    prompt: str | None = None
+    seconds: float | None = None
+    music: bool | None = None
+    track_id: int | None = None
+    mode: str | None = None
+
+
+@app.post("/api/find/story")
+def find_story(body: FindStoryIn):
+    """Cut one story from any set of clips and photos: a month, a subject, a camera."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one clip or photo")
+    title = body.title.strip()[:120] or "Selection"
+
+    def plan(request=None):
+        return story.plan_story(None, body.seconds, body.music, body.track_id, request, body.mode, clip_ids=body.ids, title=title)
+    if body.prompt and body.prompt.strip():
+        def work(progress):
+            progress(0, 0, "Reading your request")
+            return story.render_story(plan(prompt.interpret(body.prompt)), progress)
+        return jobs.submit("story", f"Story · {title}", work)
+    try:
+        p = plan()  # fail fast
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("story", f"Story · {title}", lambda pr: story.render_story(p, pr))
 
 
 # ---------------------------------------------------------------- shoots & clips
@@ -600,6 +679,13 @@ def story_full_plan(story_id: int):
         clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, "
                                     "best_start, best_end, recorded_at, path FROM clips WHERE shoot_id=? ORDER BY recorded_at",
                                     (st["shoot_id"],)))
+        # a story cut from a selection across shoots: the clips it uses from elsewhere belong in the editor too
+        used = sorted({s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]} - {c["id"] for c in clips})
+        for i in range(0, len(used), 500):
+            clips += db.rows(con.execute(
+                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, best_start, best_end, "
+                f"recorded_at, path FROM clips WHERE id IN ({','.join('?' * len(used[i:i + 500]))})", used[i:i + 500]))
+        clips.sort(key=lambda c: c["recorded_at"] or "")
     for c in clips:
         c["final"] = _eff(c)
         c["usable"] = c["status"] == "analyzed" and Path(c.pop("path")).exists() and (
@@ -894,10 +980,11 @@ def site_preview(rel: str = ""):
 @app.get("/api/photos/{cid}/preview")
 def photo_preview(cid: int, auto: bool | None = None, exposure: float | None = None, contrast: float | None = None,
                   saturation: float | None = None, warmth: float | None = None, bw: bool | None = None,
-                  crop: str | None = None):
+                  crop: str | None = None, straighten: float | None = None, denoise: float | None = None):
     """The photo at screen size. With no settings given, the saved edit is shown."""
     given = {k: v for k, v in dict(auto=auto, exposure=exposure, contrast=contrast, saturation=saturation,
-                                   warmth=warmth, bw=bw, crop=crop).items() if v is not None}
+                                   warmth=warmth, bw=bw, crop=crop, straighten=straighten,
+                                   denoise=denoise).items() if v is not None}
     try:
         data = photo.preview_jpeg(cid, given or None)
     except ValueError as e:
@@ -913,6 +1000,8 @@ class EditIn(BaseModel):
     warmth: float = 0
     bw: bool = False
     crop: str = "original"
+    straighten: float = 0
+    denoise: float = 0
 
 
 @app.put("/api/photos/{cid}/edit")
@@ -921,6 +1010,34 @@ def photo_edit(cid: int, body: EditIn):
         return photo.save_edit(cid, body.model_dump())
     except ValueError as e:
         raise HTTPException(404, str(e))
+
+
+@app.post("/api/photos/{cid}/touchup")
+def photo_touch_up(cid: int):
+    """Work out and save the automatic touch-up. The original file is not changed."""
+    try:
+        return photo.touch_up(cid)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+
+
+@app.get("/api/photos/{cid}/stock")
+def photo_stock(cid: int):
+    """The stock-library checklist for the photo as it is edited now."""
+    try:
+        return photo.stock_report(photo._clip(cid))
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+class TouchIn(BaseModel):
+    shoot: int | None = None
+
+
+@app.post("/api/photos/touchup")
+def photos_touch_up(body: TouchIn | None = None):
+    sid = (body or TouchIn()).shoot
+    return jobs.submit("touchup", "Touching up kept photos", lambda p: photo.touch_up_keepers(sid, p))
 
 
 class ExportIn(BaseModel):
@@ -1034,26 +1151,28 @@ def photos_export(sid: int, body: ExportIn | None = None):
 
 @app.get("/api/music")
 def list_tracks():
+    music.fill_tags()
     with db.session() as con:
-        ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, energy, sections, vibe, also, vibe_auto, "
-                                 "vibe_scores, features, status, error FROM tracks ORDER BY title COLLATE NOCASE"))
+        ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, bpm_auto, energy, sections, vibe, also, vibe_auto, "
+                                 "vibe_scores, features, tags, status, error FROM tracks ORDER BY title COLLATE NOCASE"))
     for t in ts:
         t["categories"] = music.categories(t)
+        t["tags"] = t["tags"] or {}
     return ts
 
 
 class TrackIn(BaseModel):
     vibe: str | None = None
     categories: list[str] | None = None  # every category the song is filed under, main one first
-    tempo: str | None = None  # "half" | "double": fix a tempo read at the wrong octave
+    tempo: str | None = None  # "half" | "double": fix a tempo read at the wrong octave; "reset": as measured
 
 
 @app.patch("/api/music/{tid}")
 def update_track(tid: int, body: TrackIn):
     if body.vibe is not None and body.vibe not in music.VIBES:
         raise HTTPException(400, f"vibe must be one of {music.VIBES}")
-    if body.tempo not in (None, "half", "double"):
-        raise HTTPException(400, "tempo must be half or double")
+    if body.tempo not in (None, "half", "double", "reset"):
+        raise HTTPException(400, "tempo must be half, double or reset")
     if body.categories is not None:
         try:
             music.set_categories(tid, body.categories)
@@ -1064,12 +1183,11 @@ def update_track(tid: int, body: TrackIn):
             r = db.row(con.execute("SELECT also FROM tracks WHERE id=?", (tid,)).fetchone())
             con.execute("UPDATE tracks SET vibe=?, also=? WHERE id=?",
                         (body.vibe, db.dumps([v for v in ((r or {}).get("also") or []) if v != body.vibe]), tid))
-        if body.tempo:
-            r = db.row(con.execute("SELECT bpm, beats FROM tracks WHERE id=?", (tid,)).fetchone())
-            if not r or not r["bpm"]:
-                raise HTTPException(404, "Song not analyzed")
-            bpm, beats = music.change_octave(r["bpm"], r["beats"] or [], body.tempo)
-            con.execute("UPDATE tracks SET bpm=?, beats=? WHERE id=?", (bpm, db.dumps(beats), tid))
+    if body.tempo:
+        try:
+            music.set_tempo(tid, body.tempo)
+        except ValueError as e:
+            raise HTTPException(404, str(e))
     return {"ok": True}
 
 
