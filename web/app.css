@@ -673,3 +673,9 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .tb-days { display: flex; flex-wrap: wrap; gap: 6px; }
 .tb-days .chip.on { border-color: var(--accent); color: var(--accent); }
 .tb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; align-items: start; }
+
+/* Every dialog scrolls when it is taller than the window, so nothing in it is out of reach. */
+.modal{overflow-y:auto;overscroll-behavior:contain}
+.modal[data-take]{width:min(900px,100%);max-height:94vh;padding-bottom:0}
+.modal[data-take]>*{flex:none}
+.take-foot{position:sticky;bottom:0;background:var(--panel);padding:12px 0 14px;border-top:1px solid var(--line);margin-top:auto;z-index:2}

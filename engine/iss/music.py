@@ -224,6 +224,9 @@ def read_tags(path: Path) -> dict:
     except Exception:
         raw = {}
     out = {k: str(raw[k]).strip()[:200] for k in ("title", "artist", "album", "genre") if str(raw.get(k) or "").strip()}
+    words = next((str(v).strip() for k, v in raw.items() if k.startswith(("lyrics", "unsyncedlyrics")) and str(v).strip()), "")
+    if words:
+        out["lyrics"] = words[:8000]
     year = re.search(r"(?:19|20)\d\d", str(raw.get("date") or raw.get("year") or ""))
     if year:
         out["year"] = year.group(0)
@@ -390,5 +393,14 @@ def import_folder(folder: str | Path, progress: Progress = _noop) -> dict:
             errors += 1
             with db.session() as con:
                 con.execute("UPDATE tracks SET status='error', error=? WHERE id=?", (str(e)[:300], tid))
-    progress(len(todo), len(todo), f"Analyzed {done} songs")
-    return {"songs": len(files), "analyzed": done, "errors": errors, "unchanged": len(files) - len(todo)}
+    res = {"songs": len(files), "analyzed": done, "errors": errors, "unchanged": len(files) - len(todo)}
+    try:    # Soundify's information files there: which playlist each song is on, and when it was added
+        from . import playlists
+        progress(len(todo), len(todo), "Reading the playlist information saved with the songs")
+        info = playlists.refresh([folder])
+        if info["folders"]:
+            res["playlist_info"] = info
+    except Exception:  # noqa: BLE001 - the songs are in either way
+        pass
+    progress(len(todo), len(todo), f"Analyzed {done} songs" + (f" · playlist dates read for {res['playlist_info']['songs']} songs" if res.get("playlist_info") else ""))
+    return res

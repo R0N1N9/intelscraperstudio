@@ -1,7 +1,7 @@
 // Plan & build: say what you want, the app gathers footage and songs and writes a prompt for Claude; you paste
 // Claude's reply back and the app builds the video from it. Copy and paste only: the app sends nothing.
 export function install(ctx) {
-  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES } = ctx;
+  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES, dictation } = ctx;
   const p = (state.plan = { wish: '', footage: '', since: '', until: '', photos: true, music: 'auto', songs: [], seconds: 60, aspect: '16:9', out: null, reply: '', res: null, err: '', title: '' });
   const IDEAS = [
     ['A trip', 'A travel video of our trip in July 2025: open on wide drone shots of where we are, then people and details, end on everyone walking away. Upbeat, cuts on the beat.'],
@@ -21,6 +21,7 @@ export function install(ctx) {
       <div class="panel pad stack" style="gap:12px">
         <div class="field"><label for="plWish">1 · What do you want?</label>
           <textarea class="input" id="plWish" rows="4" placeholder="e.g. A one-minute video of the Yellowstone trip in July 2025. Open on the drone over the valley, then the geysers and us walking the boardwalk. Upbeat song, cuts on the beat, slow motion on the waterfall, end on the sunset.">${esc(p.wish)}</textarea>
+          <div><button class="btn sm" type="button" id="plMic" title="Say what you want instead of typing it. The app writes it down on this computer; the recording is not sent anywhere."></button></div>
           <div class="scenes">${IDEAS.map(([n, t], i) => `<button class="chip" type="button" data-idea="${i}">+ ${n}</button>`).join('')}</div></div>
         <div class="pl-grid">
           <div class="field"><label for="plFootage">Footage to offer Claude</label><input class="input" id="plFootage" value="${esc(p.footage)}" placeholder="Empty = go by the dates. Or: July 2025 drone · the beach · Sony">
@@ -60,6 +61,7 @@ export function install(ctx) {
       if ($('#plReply')) { p.reply = $('#plReply').value; p.title = $('#plTitle').value; }
     };
     $$('[data-idea]', v).forEach((b) => (b.onclick = () => { keep(); p.wish = IDEAS[+b.dataset.idea][1]; draw(); $('#plWish').focus(); }));
+    dictation($('#plMic'), $('#plWish'));
     $('#plMusic').onchange = () => { keep(); draw(); };
     $('#plWrite').onclick = async (ev) => {
       keep(); ev.target.disabled = true; p.err = '';

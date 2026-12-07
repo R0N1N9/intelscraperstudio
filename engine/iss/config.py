@@ -36,6 +36,11 @@ def _defaults() -> dict:
         "story_span_days": 0,       # an automatic video takes: 0 = one shoot; else every shoot within this many days
         "story_seconds": 0,         # how long an automatic video is; 0 = as long as the footage makes it
         "story_arc": True,          # scenes open wide, kinds of shot alternate, the video ends on people leaving
+        "title_color": "",          # the colour of titles set on the picture, as #RRGGBB; empty = white
+        "title_font": "",           # the font of words set on the picture: an imported family or one on this PC; empty = Arial
+        "title_on": "drop",         # drop: the title lands where the song opens up; start: on the opening shot
+        "story_outro": False,       # close automatic videos with the dates and the music credits
+        "story_bars": False,        # cinema bars (2.39:1) on automatic videos
         "story_words": "none",      # none | title | stamps | both: words set on the picture of automatic stories
         "music_amount": "breaks",   # breaks | full | little | vary: how much of a story the music covers
         "story_shapes": "both",      # both | wide | tall: which shapes automatic videos are made in

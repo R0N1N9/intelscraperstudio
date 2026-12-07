@@ -163,6 +163,55 @@ def read_export(path: str | Path) -> list[dict]:
     return rows
 
 
+def _same_path(p: str | Path) -> str:
+    """A file's path written one way, so the same file is found however its path was spelled."""
+    import os
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def soundify_folders(extra: list[str | Path] | None = None) -> list[Path]:
+    """Every folder known to the app that holds Soundify's own files: the one read before, the music folders, and
+    the folder above each (a playlist folder sits inside the Soundify folder)."""
+    from . import config
+    cfg = config.load()
+    seen, out = set(), []
+    for c in [*(extra or []), cfg.get("soundify_folder") or "", *(cfg.get("music_folders") or [])]:
+        if not c:
+            continue
+        for p in (Path(c), Path(c).parent):
+            try:
+                top = p / SOUNDIFY_LIBRARY
+                if top.is_file() or (p / SOUNDIFY_PLAYLIST).is_file() or any(p.glob(f"*/{SOUNDIFY_PLAYLIST}")):
+                    key = _same_path(p)
+                    if key not in seen:
+                        seen.add(key)
+                        out.append(p)
+            except OSError:
+                continue
+    # a playlist folder is covered by the Soundify folder above it
+    tops = [p for p in out if (p / SOUNDIFY_LIBRARY).is_file() or any(p.glob(f"*/{SOUNDIFY_PLAYLIST}"))]
+    return [p for p in out if p in tops or not any(_same_path(p.parent) == _same_path(t) for t in tops)]
+
+
+def refresh(extra: list[str | Path] | None = None) -> dict:
+    """Read Soundify's information files again from every folder the app knows: which songs are on which
+    playlist and when each was added. Only the small information files are read; no song is listened to again."""
+    from . import config
+    res = {"folders": 0, "playlists": 0, "songs": 0, "new": 0, "in_library": 0}
+    for p in soundify_folders(extra):
+        try:
+            got = import_export(p)
+        except (ValueError, OSError):
+            continue
+        res["folders"] += 1
+        for k in ("playlists", "songs", "new"):
+            res[k] += got[k]
+        res["in_library"] = got["in_library"]
+        if (p / SOUNDIFY_LIBRARY).is_file() or not config.load().get("soundify_folder"):
+            config.save({"soundify_folder": str(p)})
+    return res
+
+
 def _artists(v: str | None) -> list[str]:
     return [a for a in (norm(x) for x in re.split(r",|;|&| x | and ", str(v or ""), flags=re.I)) if a]
 
@@ -221,7 +270,7 @@ def match() -> int:
         tracks = db.rows(con.execute("SELECT id, title, path, tags, duration FROM tracks"))
         songs = db.rows(con.execute("SELECT id, title, artist, file FROM playlist_songs"))
     dup = library_duplicates()
-    by_path = {str(Path(t["path"])): t["id"] for t in tracks}
+    by_path = {_same_path(t["path"]): t["id"] for t in tracks}
     strong: dict[str, list[tuple[str, int]]] = {}
     weak: dict[str, set[int]] = {}
     for t in tracks:
@@ -236,7 +285,8 @@ def match() -> int:
     found, updates = 0, []
     for s in songs:
         title, artists = norm(s["title"]), _artists(s["artist"])
-        got, how = (by_path.get(str(Path(s["file"]))), "file") if s.get("file") else (None, None)
+        got, how = (by_path.get(_same_path(s["file"])), "file") if s.get("file") else (None, None)
+        how = how if got is not None else None
         if got is None and title:
             got = next((tid for a, tid in strong.get(title, []) if artists and _agree(a, artists)), None)
             how = "artist" if got is not None else None

@@ -265,6 +265,39 @@ function songFinder(sel) {
   q.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('[data-v]', hits)?.click(); } };
 }
 window.songFinder = songFinder;
+// A microphone button for a text box: press, talk, press again. The recording is turned into text by the app
+// itself on this computer and added to the box; it is not sent anywhere.
+function dictation(btn, box) {
+  if (!btn || !box) return;
+  let rec = null, parts = [];
+  const idle = () => { btn.textContent = '🎙 Dictate'; btn.classList.remove('key'); btn.disabled = false; };
+  idle();
+  btn.onclick = async () => {
+    if (rec) { rec.stop(); return; }
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { toast('This browser cannot record from the microphone.'); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { toast('The microphone was not allowed. Allow it for this page in the browser, then press Dictate again.'); return; }
+    parts = [];
+    rec = new MediaRecorder(stream);
+    rec.ondataavailable = (ev) => { if (ev.data.size) parts.push(ev.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach((x) => x.stop());
+      const blob = new Blob(parts, { type: rec.mimeType || 'audio/webm' });
+      rec = null; btn.textContent = 'Writing it down…'; btn.disabled = true;
+      try {
+        const r = await fetch('/api/dictate', { method: 'POST', body: blob });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.detail || 'That could not be written down');
+        if (j.text) { box.value = (box.value.trim() ? box.value.trim() + ' ' : '') + j.text; box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); }
+        else toast('No words were heard. Try again a little closer to the microphone.');
+      } catch (e) { toast(e.message); }
+      idle();
+    };
+    rec.start();
+    btn.textContent = '■ Stop and write it down'; btn.classList.add('key');
+  };
+}
+window.dictation = dictation;
 const SHAPE_OPTS = [['both', 'horizontal, and vertical reels too'], ['wide', 'horizontal only'], ['tall', 'vertical reels only']];
 const STYLE_OPTS = [['cinematic', 'cinematic music video'], ['vlog', 'vlog (camera sound, little music)'], ['raw', 'raw (no music)']];
 const LEN_OPTS = [[0, 'as long as the footage makes it'], [15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes']];
@@ -275,11 +308,19 @@ function autoHtml(c, id) {
     <label>Length <select class="input sm" data-secs style="width:auto">${LEN_OPTS.map(([v, l]) => `<option value="${v}" ${v === secs ? 'selected' : ''}>${l}</option>`).join('')}${LEN_OPTS.some(([v]) => v === secs) ? '' : `<option value="${secs}" selected>${fmtDur(secs)}</option>`}</select></label>
     <label title="Horizontal film makes a widescreen video. Vertical film makes its own 9:16 reel.">Shape <select class="input sm" data-shapes style="width:auto">${SHAPE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_shapes || 'both') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label title="Cinematic: the song carries the video. Vlog: the camera’s own sound carries it, with music at the opening and the close. Raw: only what the camera heard.">Style <select class="input sm" data-style style="width:auto">${STYLE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_style || 'cinematic') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label style="display:inline-flex;gap:5px;align-items:center" title="Atmosphere under silent shots, a whoosh between scenes"><input type="checkbox" data-sfx ${c.story_sfx ? 'checked' : ''}> sound effects where they fit</label></span>`;
+    <label style="display:inline-flex;gap:5px;align-items:center" title="Atmosphere under silent shots, a whoosh between scenes"><input type="checkbox" data-sfx ${c.story_sfx ? 'checked' : ''}> sound effects where they fit</label>
+    <label style="display:inline-flex;gap:5px;align-items:center" title="The video’s title on the picture, landing where the song opens up, beside the subject or in the middle of a wide shot. The thumbnail is taken from that frame."><input type="checkbox" data-title ${['title', 'both'].includes(c.story_words) ? 'checked' : ''}> title</label>
+    <label style="display:inline-flex;gap:5px;align-items:center" title="Closes the video with when and where it was shot and the music credits, over the last shot"><input type="checkbox" data-outro ${c.story_outro ? 'checked' : ''}> outro with dates and music credits</label>
+    <label style="display:inline-flex;gap:5px;align-items:center" title="Black bars above and below, for a 2.39:1 cinema picture"><input type="checkbox" data-bars ${c.story_bars ? 'checked' : ''}> cinema bars</label>
+    <label style="display:inline-flex;gap:5px;align-items:center" title="The colour of titles on the picture">title colour <input type="color" data-tcolor value="${esc(c.title_color || '#ffffff')}" style="width:34px;height:24px;padding:0;border:0;background:none"></label>
+    <label style="display:inline-flex;gap:5px;align-items:center" title="The font of words on the picture: a font you imported under Settings, or the name of one installed on this computer. Empty is Arial.">font <input class="input sm" data-tfont list="${id}Fonts" value="${esc(c.title_font || '')}" placeholder="Arial" style="width:130px"><datalist id="${id}Fonts"></datalist></label></span>`;
 }
-function autoRead(id) { const el = $('#' + id); return el ? { story_span_days: +$('[data-span]', el).value, story_seconds: +$('[data-secs]', el).value, index_story_use: $('[data-use]', el).value, story_shapes: $('[data-shapes]', el).value, story_style: $('[data-style]', el).value, story_sfx: $('[data-sfx]', el).checked } : {}; }
+function autoRead(id) { const el = $('#' + id); return el ? { story_span_days: +$('[data-span]', el).value, story_seconds: +$('[data-secs]', el).value, index_story_use: $('[data-use]', el).value, story_shapes: $('[data-shapes]', el).value, story_style: $('[data-style]', el).value, story_sfx: $('[data-sfx]', el).checked, story_outro: $('[data-outro]', el).checked, story_bars: $('[data-bars]', el).checked,
+  story_words: (() => { const had = state.status?.config?.story_words || 'none', stamps = ['stamps', 'both'].includes(had); return $('[data-title]', el).checked ? (stamps ? 'both' : 'title') : (stamps ? 'stamps' : 'none'); })(),
+  title_color: $('[data-tcolor]', el).value.toLowerCase() === '#ffffff' ? '' : $('[data-tcolor]', el).value, title_font: $('[data-tfont]', el).value.trim() } : {}; }
 function autoWire(id) {
   const el = $('#' + id);
+  if (el) api('/fonts').then((r) => { const dl = $('datalist', el); if (dl) dl.innerHTML = r.fonts.map((f) => `<option value="${esc(f.family)}">`).join(''); }).catch(() => {});
   if (el) $$('select, input', el).forEach((x) => (x.onchange = async () => { try { await api('/config', { method: 'PUT', body: autoRead(id) }); if (state.status?.config) Object.assign(state.status.config, autoRead(id)); toast('Automatic videos will go by that from now on.'); } catch (e) { toast(e.message); } }));
 }
 const DEVICE_KINDS = [['camera', 'Cameras', 'Sony, Canon, Fujifilm and other cameras'], ['phone', 'Phones and tablets', 'iPhone, Pixel, Galaxy and other phones'], ['drone', 'Drones', 'Mavic, Mini, Air and other drones'], ['action', 'Action cameras', 'GoPro, Osmo Action, Insta360'], ['unknown', 'Unknown devices', 'files that do not say what made them']];
@@ -294,7 +335,7 @@ function askWhatToTake(path, mode) {
     const on = new Set(Array.isArray(saved) && saved.length ? saved : DEVICE_KINDS.map((k) => k[0]));
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
-    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="${index ? 'What to index' : 'What to import'}" style="max-width:640px">
+    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="${index ? 'What to index' : 'What to import'}" data-take>
       <div class="head"><div class="t"><h2>${index ? 'What to index' : 'What to import'}</h2><span class="dim mono" style="font-size:12px;overflow-wrap:anywhere">${esc(path)}</span></div></div>
       <div class="stack" style="gap:8px"><b>From when</b>
         <div style="display:flex;gap:6px;flex-wrap:wrap" data-quick><button class="chip on" data-days="0">Everything</button><button class="chip" data-days="1">Latest day</button><button class="chip" data-days="7">Latest week</button><button class="chip" data-days="31">Latest month</button><button class="chip" data-days="366">Latest year</button></div>
@@ -309,7 +350,7 @@ function askWhatToTake(path, mode) {
         <span class="dim" style="font-size:12px">“Footage within a week” puts every shoot that began within a week of the first into one video, earliest first. Used when a video is made${index ? ' (Make videos, All three)' : ''}; also kept as the setting for every automatic video.</span></div>
       <div class="stack" style="gap:8px" ${index ? 'hidden' : ''}><b>Then</b>
         <label class="kind-row"><input type="checkbox" data-make ${localStorage.getItem('iss.takeStories') === '1' ? 'checked' : ''}><span><b>Also make a video of each shoot</b><small>Off: the files are ${index ? 'indexed' : 'imported'} and scored so they are in the app, and you make videos when you want them, in Find &amp; build or Stories. On: a video is cut for every shoot that gets new footage, which takes much longer.</small></span></label></div>
-      <div class="row-sw"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button>${index ? `<button class="btn key" data-ok data-steps="index" title="List the files in the app. Nothing is scored and no video is made.">Index</button><button class="btn key" data-steps="analyze" title="Score what is already indexed from here and waiting. Nothing new is indexed.">Analyze</button><button class="btn key" data-steps="stories" title="Make a video for each shoot from here that is analyzed and has no video yet.">Make videos</button><button class="btn primary" data-steps="index,analyze,stories">All three</button>` : '<button class="btn primary" data-ok>Start importing</button>'}</span></div></div>`;
+      <div class="row-sw take-foot"><span class="dim" data-none style="font-size:12.5px"></span><span style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end"><button class="btn" data-cancel>Cancel</button>${index ? `<button class="btn key" data-ok data-steps="index" title="List the files in the app. Nothing is scored and no video is made.">Index</button><button class="btn key" data-steps="analyze" title="Score what is already indexed from here and waiting. Nothing new is indexed.">Analyze</button><button class="btn key" data-steps="stories" title="Make a video for each shoot from here that is analyzed and has no video yet.">Make videos</button><button class="btn primary" data-steps="index,analyze,stories">All three</button>` : '<button class="btn primary" data-ok>Start importing</button>'}</span></div></div>`;
     document.body.append(bg);
     $('[data-auto]', bg).innerHTML = autoHtml(state.status?.config || {}, 'takeAuto'); autoWire('takeAuto');
     const auto = () => { const a = autoRead('takeAuto'); return a.story_span_days == null ? {} : { span_days: a.story_span_days, seconds: a.story_seconds, use: a.index_story_use }; };
@@ -1914,10 +1955,11 @@ async function drawTrackFoot(tid) {
   if (!box.isConnected) return;
   const pick = `<label class="dim" style="font-size:12.5px;display:inline-flex;gap:6px;align-items:center">Footage from within <select class="input sm" data-footdays style="width:auto">${[[0, 'the same day'], [1, 'a day'], [3, '3 days'], [5, '5 days'], [7, 'a week'], [14, '2 weeks'], [30, 'a month']].map(([v, l]) => `<option value="${v}" ${v === days ? 'selected' : ''}>${l}</option>`).join('')}</select> of the day you added it</label>`;
   box.innerHTML = !r.adds.length
-    ? '<span class="dim" style="font-size:12.5px">This song is not on a playlist you have imported, so the app does not know when you added it. Import your playlists under “Playlists from Spotify” above, or pick footage for it in Find &amp; build.</span>'
+    ? '<span class="dim" style="font-size:12.5px">The app has no playlist date for this song. Soundify’s information files are read by themselves when you add its folder under Music folders, and again each time the app starts. <button class="btn sm" data-plre>Read them again now</button> Or pick footage for it in Find &amp; build.</span>'
     : `${pick}${r.adds.map((a) => `<div class="tu-row"><span class="tu-nm"><b>${esc(a.playlist)} · first added ${esc(a.added_on)}</b><small class="dim">${a.exact ? 'Soundify recorded the exact time of this.' : 'Known to the day.'}${a.also.length ? ` Added again later (not counted): ${a.also.map((x) => `${esc(x.added_on)} to ${esc(x.playlist)}`).join(', ')}.` : ''} ${a.matched_by === 'file' ? 'This is the very file Soundify saved for it.' : a.matched_by === 'title' ? '<b style="font-weight:500;color:var(--warn,#d9a13b)">Tied to this file by its title alone, since the file carries no artist. Check it is the same song.</b>' : 'Tied to this file by title and artist.'}</small><small class="dim">${a.videos || a.photos ? `${[a.videos ? plural(a.videos, 'video') : '', a.photos ? plural(a.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(a.first)}${fmtDate(a.last) !== fmtDate(a.first) ? ' to ' + fmtDate(a.last) : ''}` : 'Nothing in the library was shot that close to it. Try a wider time.'}</small>
         ${a.shoots.length ? `<small class="dim">${a.shoots.map((s) => `<a class="lnk" href="#${s.videos ? 'review' : 'photos'}/${s.id}">${esc(s.name)}</a> (${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')})`).join(' · ')}</small>` : ''}</span>
         <span class="tu-btns">${a.videos || a.photos ? `<label class="dim" style="font-size:12px;display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-footph="${a.id}" ${a.photos ? 'checked' : 'disabled'}> photos too</label><button class="btn sm key" data-footmake="${a.id}">Generate a video</button>` : ''}</span></div>`).join('')}`;
+  if ($('[data-plre]', box)) $('[data-plre]', box).onclick = async (ev) => { ev.target.disabled = true; try { const r = await api('/playlists/refresh', { method: 'POST' }); toast(r.folders ? `Read ${plural(r.songs, 'song')} on ${plural(r.playlists, 'playlist')}; ${r.in_library} are in your library.` : 'No Soundify information file was found in your music folders or the folder above them.'); drawTrackFoot(tid); } catch (e) { toast(e.message); ev.target.disabled = false; } };
   if ($('[data-footdays]', box)) $('[data-footdays]', box).onchange = (e) => { state.footDays = +e.target.value; drawTrackFoot(tid); };
   $$('[data-footmake]', box).forEach((b) => (b.onclick = async () => {
     b.disabled = true;
@@ -2388,7 +2430,7 @@ function drawTopo() {
 }
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
-installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES });
+installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES, dictation });
 installTribute({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, songFinder });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked });

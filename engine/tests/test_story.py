@@ -654,6 +654,29 @@ def test_words_on_the_picture(tmp_path, home):
         {"clip_id": ids[1], "start": 1, "length": 2}]})
     kept = [s.get("words") for sc in edit["scenes"] for s in sc["segments"]]
     assert kept[0] == [{"text": "The end", "role": "title", "place": "right", "at": 0.5, "hold": 1.5}] and not kept[1]
+    # an outro (dates, and music credits when there is a song), cinema bars, and the title's colour and font
+    from iss import config
+    o = story.plan_story(None, music=False, clip_ids=ids, title="Idaho", words="title", outro=True, bars=True)
+    last = o["scenes"][-1]["segments"][-1]
+    credits = [w for w in last["words"] if w["role"] == "credits"]
+    assert len(credits) == 1 and credits[0]["text"].startswith("Boise · ") and credits[0]["place"] == "bottom" and o["render"]["bars"] is True
+    assert any(n.startswith("Outro") for n in o["notes"]) and not plain["render"]["bars"]
+    assert story.clean_words(credits) == credits
+    config.save({"title_color": "#E02424", "title_font": "Impact"})
+    ass = story._words_ass(story.clean_words([{"text": "Idaho"}, {"text": "July 4, 2025\nMusic: Song — Band", "role": "credits"}]), 1920, 1080, 4.0)
+    assert "Style: title,Impact," in ass and "&H002424E0" in ass and "July 4, 2025\\NMusic: Song — Band" in ass
+    config.save({"title_color": "", "title_font": ""})
+    assert story.title_look() == ("Arial", "&H00FFFFFF")
+    # the title lands where the song opens up
+    song = {"offset": 10.0, "bpm": 120, "beats": [i * 0.5 for i in range(200)],
+            "sections": [{"name": "intro", "start": 0, "end": 18, "energy": 0.2}, {"name": "drop", "start": 18.1, "end": 60, "energy": 0.8}]}
+    assert story.title_moment(song, 60) == 8.0 and story.title_moment(None, 60) is None
+    assert story.title_moment({**song, "sections": [], "energy": [0.2] * 30 + [0.9] * 30}, 60) == 20.0
+    assert story.title_moment({**song, "sections": [], "energy": [0.5] * 60}, 60) is None
+    scenes = [{"segments": [{"clip_id": ids[0], "length": 6.0}, {"clip_id": ids[1], "length": 10.0}, {"clip_id": ids[2], "length": 10.0}]}]
+    story.add_words(scenes, {r["id"]: r for r in rows}, "Idaho", "title", song, [])
+    placed = [s.get("words") for s in scenes[0]["segments"]]
+    assert not placed[0] and placed[1][0]["at"] == 2.0 and not placed[2]         # 8 s in: two seconds into the second shot
 
 
 

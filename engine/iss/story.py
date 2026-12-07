@@ -734,7 +734,7 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
 
 WORDS = {"none": "No words on the picture", "title": "The title over the opening shot",
          "stamps": "Place and date in the corner as each scene opens", "both": "The title, and place and date stamps"}
-WORD_ROLES = ("title", "stamp")
+WORD_ROLES = ("title", "stamp", "credits")
 WORD_PLACES = ("center", "left", "right", "corner", "bottom")
 WORD_MAX = 80
 
@@ -746,11 +746,14 @@ def clean_words(words) -> list[dict]:
     for w in (words or [])[:4]:
         if not isinstance(w, dict):
             continue
-        text = " ".join(str(w.get("text") or "").split())[:WORD_MAX]
+        role = w.get("role") if w.get("role") in WORD_ROLES else "title"
+        if role == "credits":   # several short lines
+            text = "\n".join(x for x in (" ".join(ln.split())[:WORD_MAX] for ln in str(w.get("text") or "").split("\n")[:6]) if x)
+        else:
+            text = " ".join(str(w.get("text") or "").split())[:WORD_MAX]
         if not text:
             continue
-        role = w.get("role") if w.get("role") in WORD_ROLES else "title"
-        place = w.get("place") if w.get("place") in WORD_PLACES else ("center" if role == "title" else "corner")
+        place = w.get("place") if w.get("place") in WORD_PLACES else ("center" if role == "title" else "bottom" if role == "credits" else "corner")
         try:
             at = max(0.0, float(w.get("at") or 0))
             hold = None if w.get("hold") in (None, "") else max(0.3, float(w["hold"]))
@@ -790,6 +793,71 @@ def stamp_text(c: dict) -> str:
     return " · ".join(b for b in bits if b)
 
 
+def title_moment(song: dict | None, total: float) -> float | None:
+    """Seconds into the video where the song opens up (more starts playing): where a title lands hardest. Looked
+    for in the first half of the video; None when the song has no such moment there."""
+    if not song:
+        return None
+    off = float(song.get("offset") or 0)
+    lo, hi = 1.5, min(total * 0.5, 45.0)
+    best, when = 0.0, None
+    secs = [s for s in (song.get("sections") or []) if isinstance(s, dict)]
+    for prev, nxt in zip(secs, secs[1:]):
+        t = float(nxt.get("start") or 0) - off
+        rise = float(nxt.get("energy") or 0) - float(prev.get("energy") or 0)
+        if lo <= t <= hi and rise > best:
+            best, when = rise, t
+    if when is None or best < 0.08:     # no clear new section: the loudest step up, second by second
+        en = [float(x) for x in (song.get("energy") or [])]
+        best, when = 0.12, None
+        for i in range(4, len(en) - 3):
+            t = i - off
+            if lo <= t <= hi:
+                rise = sum(en[i:i + 4]) / 4 - sum(en[i - 4:i]) / 4
+                if rise > best:
+                    best, when = rise, t
+    if when is None:
+        return None
+    beats = [float(b) - off for b in (song.get("beats") or [])]
+    near = min(beats, key=lambda b: abs(b - when)) if beats else when
+    return round(near if abs(near - when) <= 0.6 else when, 3)
+
+
+def outro_text(segs: list[dict], clips: dict, tracks: list[dict]) -> str:
+    """The closing lines: when (and where) it was shot, and the music."""
+    lines = []
+    days = sorted(ingest.to_dt(c["recorded_at"]).astimezone() for c in (clips.get(s["clip_id"]) for s in segs) if c and c.get("recorded_at"))
+    if days:
+        a, b = days[0], days[-1]
+        when = (f"{a:%B} {a.day}, {a.year}" if a.date() == b.date() else f"{a:%B} {a.day} – {b.day}, {a.year}" if (a.year, a.month) == (b.year, b.month)
+                else f"{a:%B} {a.day} – {b:%B} {b.day}, {b.year}" if a.year == b.year else f"{a:%B} {a.year} – {b:%B} {b.year}")
+        places = list(dict.fromkeys(str(c["place"]).split(",")[0].strip() for c in (clips.get(s["clip_id"]) for s in segs) if c and c.get("place")))
+        lines.append(" · ".join(([", ".join(places[:2])] if places else []) + [when]))
+    ids = list(dict.fromkeys(t["id"] for t in tracks if t.get("id")))
+    if ids:
+        with db.session() as con:
+            rows = {r["id"]: r for r in db.rows(con.execute(f"SELECT id, title, tags FROM tracks WHERE id IN ({','.join('?' * len(ids))})", ids))}
+        for i in ids[:3]:
+            r = rows.get(i)
+            if r:
+                tags = r.get("tags") if isinstance(r.get("tags"), dict) else {}
+                name = f"{tags['title']} — {tags['artist']}" if tags.get("title") and tags.get("artist") else str(r["title"]).replace(" · ", " — ")
+                lines.append(f"Music: {name}"[:WORD_MAX])
+    return "\n".join(lines)
+
+
+def add_outro(scenes: list[dict], clips: dict, tracks: list[dict], notes: list[str]) -> None:
+    """Set the closing lines over the last shot: they come in for its last four seconds and go out with the picture."""
+    segs = [s for sc in scenes for s in sc["segments"]]
+    text = outro_text(segs, clips, tracks) if segs else ""
+    if not text:
+        return
+    s = segs[-1]
+    s["words"] = [w for w in s.get("words", []) if w.get("role") != "credits"]
+    s["words"].append({"text": text, "role": "credits", "place": "bottom", "at": round(max(0.0, s["length"] - 4.0), 3), "hold": None})
+    notes.append("Outro: the dates and the music credits over the last shot")
+
+
 def add_words(scenes: list[dict], clips: dict, title: str | None, how: str, song: dict | None, notes: list[str]) -> None:
     """Set a title and place-and-date stamps on the shots. Each comes in on a cut, or a beat after it, and goes out
     a few beats later. A title sits in the middle of a wide establishing shot, and otherwise on the quieter side of
@@ -806,7 +874,18 @@ def add_words(scenes: list[dict], clips: dict, title: str | None, how: str, song
         return round(min(room, want), 3)
     made = []
     if how in ("title", "both") and title:
-        s = segs[0]
+        s, at, on_drop = segs[0], None, False
+        drop = title_moment(song, sum(x["length"] for x in segs)) if config.load().get("title_on", "drop") == "drop" else None
+        if drop is not None:    # the shot playing where the song opens up
+            t0 = 0.0
+            for i, x in enumerate(segs):
+                if t0 <= drop < t0 + x["length"]:
+                    inside = drop - t0
+                    if x["length"] - inside < 1.6 and i + 1 < len(segs):    # too near the end of this shot: the next one, from its cut
+                        x, inside = segs[i + 1], 0.0
+                    s, at, on_drop = x, (0.0 if inside < 0.25 else inside), True
+                    break
+                t0 += x["length"]
         c = clips.get(s["clip_id"]) or {}
         wide = bool(s.get("aerial"))
         if not wide and c:
@@ -814,10 +893,11 @@ def add_words(scenes: list[dict], clips: dict, title: str | None, how: str, song
                 wide = (shot_types([c]).get(c["id"]) or {}).get("type") in ("opening", "landscape")
             except Exception:  # noqa: BLE001
                 wide = False
-        at = beat if beat and s["length"] >= beat * 4 else 0.0     # on the first beat after the picture opens
+        if at is None:
+            at = beat if beat and s["length"] >= beat * 4 else 0.0     # on the first beat after the picture opens
         s.setdefault("words", []).append({"text": title[:WORD_MAX], "role": "title", "place": "center" if wide else _quiet_side(c),
                                           "at": round(at, 3), "hold": stay(s["length"] - at - 0.15, 3.5)})
-        made.append("the title over the opening shot")
+        made.append("the title where the song opens up" if on_drop else "the title over the opening shot")
     if how in ("stamps", "both"):
         seen: set[str] = set()
         for sc in scenes:
@@ -834,21 +914,32 @@ def add_words(scenes: list[dict], clips: dict, title: str | None, how: str, song
         notes.append("Words on the picture: " + " and ".join(made) + (", in and out on the beat" if beat else ""))
 
 
+def title_look() -> tuple[str, str]:
+    """The font and colour of words on the picture, from Settings: (font family, colour as the renderer writes it)."""
+    cfg = config.load()
+    m = re.fullmatch(r"#?([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})", str(cfg.get("title_color") or ""))
+    colour = f"&H00{m.group(3)}{m.group(2)}{m.group(1)}".upper() if m else "&H00FFFFFF"
+    font = str(cfg.get("title_font") or "").strip()
+    return (font if font and "," not in font and "\n" not in font else "Arial"), colour
+
+
 def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
     """The words of one shot as a subtitle file the renderer draws."""
     base = min(W, H)
+    font, colour = title_look()
     tm = lambda t: f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"  # noqa: E731
     head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"
             "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
             "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            f"Style: title,Arial,{round(base * 0.105)},&H00FFFFFF,&H00FFFFFF,&H60101010,&H80000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,{max(1, round(base * 0.004))},{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
-            f"Style: stamp,Arial,{round(base * 0.036)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},1,{round(W * 0.045)},{round(W * 0.045)},{round(H * 0.055)},1\n\n"
+            f"Style: credits,{font},{round(base * 0.04)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},2,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.15)},1\n"
+            f"Style: title,{font},{round(base * 0.105)},{colour},{colour},&H60101010,&H80000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,{max(1, round(base * 0.004))},{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
+            f"Style: stamp,{font},{round(base * 0.036)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},1,{round(W * 0.045)},{round(W * 0.045)},{round(H * 0.055)},1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     lines = []
     for w in words:
         a = min(w["at"], max(0.0, n - 0.3))
         b = n if w["hold"] is None else min(n, a + w["hold"])
-        text = w["text"].replace("\\", "/").replace("{", "(").replace("}", ")")
+        text = w["text"].replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", "\\N")
         an = {"center": 5, "left": 4, "right": 6, "corner": 1, "bottom": 2}[w["place"]]
         ml = mr = 0
         size = ""
@@ -1493,7 +1584,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
                sfx: bool | None = None, use: str | None = None, mix: dict | None = None,
                speed: bool | None = None, types: dict | None = None, shape: str | None = None,
-               amount: str | None = None, words: str | None = None) -> dict:
+               amount: str | None = None, words: str | None = None, outro: bool | None = None,
+               bars: bool | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     `words` puts words on the picture: one of WORDS (None = as set in Settings).
@@ -1737,12 +1829,15 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     effects = _effects(scenes, {c["id"]: c for c in usable}, d.get("camera_sound", True), track,
                        cfg.get("story_sfx", False) if sfx is None else sfx, None, notes)
     add_words(scenes, {c["id"]: c for c in usable}, shoot["name"], words, track if tracks else None, notes)
+    if cfg.get("story_outro", False) if outro is None else outro:
+        add_outro(scenes, {c["id"]: c for c in usable}, tracks, notes)
+    bars = bool(cfg.get("story_bars", False) if bars is None else bars)
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
             "tracks": tracks, "sfx": effects, **({"lanes": True} if broke else {}),
             "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"), "music_amount": amount,
-                       "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter),
+                       "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter), "bars": bars,
                        "music_in": music_in, "music_out": music_out},
             "mode": "mine" if mine else "recommended", "sync": sync if track else None,
             "prompt": request.get("prompt"), "understood": request.get("understood", []),
@@ -1802,7 +1897,12 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
     words = clean_words(seg.get("words"))
     if words:   # drawn before the fades, so the words fade with the picture
         out.with_suffix(".ass").write_text(_words_ass(words, W, H, n), encoding="utf-8")
-        vf.append(f"subtitles={out.with_suffix('.ass').name}")
+        from . import fonts
+        try:
+            fdir = fonts.stage(title_look()[0], out.parent)
+        except ValueError:
+            fdir = ""
+        vf.append(f"subtitles={out.with_suffix('.ass').name}{fdir}")
     if fade_in:
         vf.append(f"fade=t=in:st=0:d={fade_in}")
     if fade_out:

@@ -337,8 +337,9 @@ def test_song_dates_are_the_first_add_and_copies_count_once(tmp_path, home):
                    song("Morning Drive", ["Another Band"], "2025-09-10T10:00:00Z"),      # same title, a different song
                    song("Home", ["First"], "2025-09-11T10:00:00Z"), song("Home", ["Second"], "2025-09-12T10:00:00Z")]}))
     music.import_folder(one)
-    music.import_folder(two)
-    playlists.import_export(root)
+    got = music.import_folder(two)      # adding a music folder reads Soundify's information files by itself
+    assert got["playlist_info"]["songs"] == 5 and got["playlist_info"]["playlists"] == 2
+    assert music.import_folder(two)["unchanged"] == 2 and playlists.refresh()["new"] == 0
     with db.session() as con:
         ids = {r["path"]: r["id"] for r in con.execute("SELECT id, path FROM tracks")}
         rows = {(r["playlist"], r["title"], r["artist"]): dict(r) for r in con.execute("SELECT * FROM playlist_songs")}
@@ -361,8 +362,7 @@ def test_song_dates_are_the_first_add_and_copies_count_once(tmp_path, home):
     assert story.pick_track(20)["id"] != copy
     with TestClient(server.app) as c:
         rep = c.get("/api/music/duplicates").json()
-        assert rep["copies"] == 1 and rep["songs"][0]["first_added"] == "2024-06-01T10:00:00Z" and rep["folder"] == ""
-        assert c.post("/api/music/duplicates/write", json={}).status_code == 400
+        assert rep["copies"] == 1 and rep["songs"][0]["first_added"] == "2024-06-01T10:00:00Z" and rep["folder"] == str(root)   # known since the songs were added
         assert c.post("/api/playlists/import", json={"path": str(root)}).json()["new"] == 0
         wrote = c.post("/api/music/duplicates/write", json={}).json()
         assert wrote["folder"] == str(root / "duplicates") and "copy:" in (root / "duplicates" / "duplicates.txt").read_text()

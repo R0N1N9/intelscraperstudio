@@ -61,6 +61,13 @@ async def _lifespan(_app):
             config.save({"sync_default": 2, **({"music_sync": "tight"} if config.load().get("music_sync") == "loose" else {})})
     except Exception:
         pass
+    def _playlist_info():   # Soundify's information files, read again quietly at each start
+        try:
+            from . import playlists
+            playlists.refresh()
+        except Exception:
+            pass
+    threading.Thread(target=_playlist_info, daemon=True).start()
     if int(config.load().get("judged") or 0) < analyze.JUDGED:
         try:  # the scoring rules changed: score the clips already in the catalog again (seconds, nothing is decoded)
             analyze.rejudge()
@@ -155,6 +162,11 @@ class Settings(BaseModel):
     story_seconds: float | None = None      # how long an automatic video is; 0 = as the footage makes it
     story_arc: bool | None = None           # shape the cut: open wide, alternate kinds of shot, end on people leaving
     story_words: str | None = None          # none | title | stamps | both
+    title_color: str | None = None          # #RRGGBB, or empty for white
+    title_font: str | None = None           # a font family, or empty for Arial
+    title_on: str | None = None             # drop | start
+    story_outro: bool | None = None         # close automatic videos with the dates and music credits
+    story_bars: bool | None = None          # cinema bars on automatic videos
     music_amount: str | None = None         # breaks | full | little | vary
     story_shapes: str | None = None         # both | wide | tall: the shapes automatic videos are made in
     story_style: str | None = None          # cinematic | vlog | raw
@@ -202,6 +214,12 @@ def put_config(s: Settings):
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
     _span(s.story_span_days, s.story_seconds)
+    if s.title_color and not re.fullmatch(r"#[0-9a-fA-F]{6}", s.title_color):
+        raise HTTPException(400, "title_color must look like #e02424, or be empty")
+    if s.title_on not in (None, "drop", "start"):
+        raise HTTPException(400, "title_on must be drop or start")
+    if s.title_font and (len(s.title_font) > 80 or "," in s.title_font):
+        raise HTTPException(400, "That font name cannot be used")
     if s.story_shapes not in (None, *story.STORY_SHAPES):
         raise HTTPException(400, f"story_shapes must be one of {', '.join(story.STORY_SHAPES)}")
     if s.story_style not in (None, *story.STYLES):
@@ -804,6 +822,8 @@ class FindStoryIn(BaseModel):
     shape: str | None = None            # split (a wide video and a vertical one) | mix | wide | tall; None = mix
     amount: str | None = None           # how much music: breaks | full | little | none; None = as set in Settings
     style: str | None = None            # cinematic | vlog | raw: sets how much music when `amount` is left out
+    outro: bool | None = None           # close with the dates and the music credits; None = as set in Settings
+    bars: bool | None = None            # cinema bars; None = as set in Settings
     words: str | None = None            # words on the picture: none | title | stamps | both; None = as set in Settings
     group: str | None = None            # "place": one video for each place and time the selection was shot at
     since: str | None = None            # YYYY-MM-DD: leave out anything in the selection shot before this day
@@ -890,7 +910,8 @@ def find_story(body: FindStoryIn):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
                                 songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
-                                speed=body.speed, types=types, shape=body.shape, amount=body.amount, words=body.words)
+                                speed=body.speed, types=types, shape=body.shape, amount=body.amount, words=body.words,
+                                outro=body.outro, bars=body.bars)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -1957,6 +1978,30 @@ class RoughIn(BaseModel):
 @app.get("/api/roll")
 def roll_find(topic: str = "", shoot: int | None = None):
     return {**speech.find(topic, shoot), "speech": speech.status(), "vision": vision.ready(), "model": prompt.local_model()}
+
+
+@app.post("/api/playlists/refresh")
+def playlists_refresh():
+    """Read Soundify's information files again from the music folders. No song is analyzed again."""
+    from . import playlists
+    return playlists.refresh()
+
+
+@app.post("/api/dictate")
+async def dictate(request: Request):
+    """Turn a short recording from the microphone into text, on this PC. The body is the recording."""
+    if not speech.ready():
+        raise HTTPException(400, "Dictation uses the app's own speech recognition, which is not set up yet. Set it up once on the A-roll & B-roll screen.")
+    data = await request.body()
+    if not data or len(data) > 60 * 1024 * 1024:
+        raise HTTPException(400, "No recording, or one that is too long")
+    work = config.cache_dir("render") / f"dictate{os.getpid()}_{threading.get_ident()}"
+    try:
+        work.write_bytes(data)
+        got = await asyncio.to_thread(lambda: speech.transcribe(speech.audio(work)))
+    finally:
+        work.unlink(missing_ok=True)
+    return {"text": " ".join(ln["text"].strip() for ln in got["lines"]).strip(), "language": got.get("language")}
 
 
 @app.post("/api/speech/install")

@@ -138,6 +138,13 @@ def make_thumbnail(video: Path, f: dict) -> Path | None:
         t += s["length"]
     if best < 0:
         at = min(1.0, t / 2)
+    t = 0.0
+    for s in f["segments"]:     # a title set on the picture: the frame where it is up, so the thumbnail carries it
+        w_ = next((x for x in (s.get("words") or []) if x.get("role", "title") == "title"), None)
+        if w_:
+            at = t + float(w_.get("at") or 0) + min(1.0, max(0.5, float(w_.get("hold") or 2.0) / 2))
+            break
+        t += s["length"]
     w, h = THUMB[f["aspect"]]
     out = video.with_suffix(".jpg")
     try:
