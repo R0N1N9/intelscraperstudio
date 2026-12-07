@@ -339,6 +339,56 @@ def footage_ids(song_id: int, days: int = FOOTAGE_DAYS, photos: bool = True) -> 
     return s, ids
 
 
+def for_story(story_id: int, days: int = DAYS) -> list[dict]:
+    """Library songs you added to playlists around when a video's footage was shot, nearest first, one row a song."""
+    from . import ingest
+    with db.session() as con:
+        src = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
+        ids = sorted({s["clip_id"] for sc in (src["plan"] or {}).get("scenes", []) for s in sc["segments"]})
+        at = [r[0] for i in range(0, len(ids), 500) for r in con.execute(
+            f"SELECT recorded_at FROM clips WHERE recorded_at IS NOT NULL AND id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])]
+        have = {r[0]: r[1] for r in con.execute("SELECT id, title FROM tracks WHERE status='analyzed'")}
+    if not at:
+        return []
+    match()
+    ts = [ingest.to_dt(v).timestamp() for v in at]
+    out, seen = [], set()
+    for r in around(min(ts), max(ts), days):
+        if r["track_id"] in have and r["track_id"] not in seen:
+            seen.add(r["track_id"])
+            out.append({"track_id": r["track_id"], "title": have[r["track_id"]], "playlist": r["playlist"],
+                        "added_on": r["added_on"], "days_away": r["days_away"]})
+    return out
+
+
+def for_track(track_id: int, days: int = FOOTAGE_DAYS) -> list[dict]:
+    """Each time this library song was added to a playlist, with the shoots filmed within `days` days of it."""
+    from . import ingest
+    match()
+    days = max(0, min(60, int(days)))
+    with db.session() as con:
+        songs = db.rows(con.execute("SELECT * FROM playlist_songs WHERE track_id=? AND added_on IS NOT NULL ORDER BY added_on DESC, id", (track_id,)))
+        clips = db.rows(con.execute("SELECT c.id, c.kind, c.recorded_at, c.shoot_id, s.name AS shoot FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id "
+                                    "WHERE c.recorded_at IS NOT NULL")) if songs else []
+    for c in clips:
+        c["t"] = ingest.to_dt(c["recorded_at"]).timestamp()
+    out = []
+    for s in songs:
+        a, b = _window(s, days)
+        got = sorted((c for c in clips if a <= c["t"] <= b), key=lambda c: c["t"])
+        shoots: dict = {}
+        for c in got:
+            sh = shoots.setdefault(c["shoot_id"], {"id": c["shoot_id"], "name": c["shoot"] or "Footage", "videos": 0, "photos": 0, "first": c["recorded_at"]})
+            sh["videos" if c["kind"] == "video" else "photos"] += 1
+        out.append({"id": s["id"], "playlist": s["playlist"], "added_on": s["added_on"], "exact": bool(s.get("added_at")),
+                    "videos": sum(1 for c in got if c["kind"] == "video"), "photos": sum(1 for c in got if c["kind"] == "photo"),
+                    "first": got[0]["recorded_at"] if got else None, "last": got[-1]["recorded_at"] if got else None,
+                    "shoots": list(shoots.values())})
+    return out
+
+
 def summary() -> dict:
     """What was imported: each playlist with its songs, newest additions first."""
     _table()

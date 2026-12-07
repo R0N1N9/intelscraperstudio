@@ -171,6 +171,90 @@ def _json_in(text: str) -> dict:
     return d
 
 
+def gather(wish: str = "", footage: str = "", since: str | None = None, until: str | None = None, photos: bool = True,
+           music: str = "auto", song_ids: list[int] | None = None, seconds: float | None = None,
+           aspect: str | None = None) -> dict:
+    """Plan & build: from what you typed, gather the footage and songs to offer and write the prompt for Claude.
+
+    footage  a search line as in Find & build ("July 2025 drone", "the beach"); empty = go by the dates
+    since, until  first and last day (YYYY-MM-DD); when both are empty, a time named in `footage` or in `wish` is used
+    music    auto (songs from your playlists around then, then the rest of the library) | none | a vibe | pick (song_ids)
+    Returns make_prompt's result plus the ids offered, what the dates were read as, and the songs offered."""
+    from datetime import date, timedelta
+
+    from . import music as music_lib
+    from . import playlists
+    read_from = None
+    start = end = None
+    if since or until:
+        try:
+            a = date.fromisoformat(since) if since else None
+            b = date.fromisoformat(until) if until else None
+        except ValueError:
+            raise ValueError("Dates are written YYYY-MM-DD") from None
+        if a and b and a > b:
+            raise ValueError("The first day is after the last day")
+        start = a.isoformat() if a else None
+        end = (b + timedelta(days=1)).isoformat() if b else None   # search takes the day after the last day
+        read_from = "the dates you set"
+    elif not find.parse_when(footage or ""):
+        when = find.parse_when(wish or "")
+        if when:    # a time named in what you want: "our trip in July 2025"
+            start, end, read_from = when["start"], when["end"], f"“{when['label']}”, from what you wrote"
+    res = find.search(footage or "", start, end, limit=20000)
+    if not read_from and res.get("when"):
+        read_from = f"“{res['when']['label']}”, from the footage line"
+    items = [i for i in res["items"] if i.get("usable") and (photos or i["kind"] == "video")]
+    if not items:
+        said = f" from {read_from}" if read_from else ""
+        raise ValueError(f"No usable footage was found{said}{' matching “' + footage + '”' if footage else ''}. "
+                         "Try other dates or words, or leave the footage line empty.")
+    ids = [i["id"] for i in items]
+    clips = _clips(ids)
+    times = [ingest.to_dt(c["recorded_at"]).timestamp() for c in clips if c.get("recorded_at")]
+    songs: list[int] = []
+    song_note = "No music: the camera's sound plays"
+    if music == "pick":
+        songs = [int(i) for i in song_ids or []]
+        if not songs:
+            raise ValueError("Choose at least one song, or another way of choosing music")
+        song_note = "The songs you chose"
+    elif music != "none":
+        if music not in ("auto", *music_lib.VIBES):
+            raise ValueError(f"music must be auto, none, pick or one of {', '.join(music_lib.VIBES)}")
+        with db.session() as con:
+            tracks = db.rows(con.execute("SELECT id, title, path, duration, vibe, also FROM tracks WHERE status='analyzed' ORDER BY title"))
+        tracks = [t for t in tracks if t.get("duration") and Path(t["path"]).exists()]
+        if music != "auto":
+            tracks = [t for t in tracks if music in music_lib.categories(t)]
+        have = {t["id"] for t in tracks}
+        near: list[int] = []
+        if times:
+            try:
+                playlists.match()
+                near = list(dict.fromkeys(r["track_id"] for r in playlists.around(min(times), max(times)) if r["track_id"] in have))
+            except Exception:  # noqa: BLE001 - playlists are an extra
+                near = []
+        songs = (near + [t["id"] for t in tracks if t["id"] not in near])[:MAX_SONGS]
+        song_note = (f"{len(near)} you added to playlists around then, first; " if near else "") + (
+            "the rest from your library" if music == "auto" else f"songs filed under {music}") if songs else "No song in the library fits, so none are offered"
+    out = make_prompt(ids, wish, seconds, songs or None, aspect) if songs else _no_songs(ids, wish, seconds, aspect)
+    with db.session() as con:
+        names = {r[0]: r[1] for r in con.execute(f"SELECT id, title FROM tracks WHERE id IN ({','.join('?' * len(songs))})", songs)} if songs else {}
+    return {**out, "ids": ids, "read_from": read_from, "videos": sum(1 for c in clips if c["kind"] == "video"),
+            "photos": sum(1 for c in clips if c["kind"] == "photo"),
+            "first": min((c["recorded_at"] for c in clips if c.get("recorded_at")), default=None),
+            "last": max((c["recorded_at"] for c in clips if c.get("recorded_at")), default=None),
+            "song_ids": songs, "song_titles": [names[i] for i in songs if i in names], "song_note": song_note,
+            "search_notes": res.get("notes") or []}
+
+
+def _no_songs(ids: list[int], wish: str, seconds: float | None, aspect: str | None) -> dict:
+    """The prompt with no songs offered (make_prompt offers the library when none are named)."""
+    out = make_prompt(ids, wish, seconds, [-1], aspect)
+    return out
+
+
 def read_reply(ids: list[int], reply: str, title: str | None = None, aspect: str | None = None) -> dict:
     """Check a pasted reply against the catalog. Returns the edit to render, what it adds up to, and what was put
     right or left out. Only clips from your selection are accepted."""

@@ -445,6 +445,15 @@ it before you paste it if that matters.
   shoot, or footage within a day, 3 days, a week, 2 weeks or a month, a *Length*, and *Made from*: video
   clips only, video with photos, photos only, or everything in the order shot. The same bar is on the Studio
   screen. Every video the app makes on its own goes by these.
+- **Plan & build** (above Find & build): describe the video in your own words, with the time, the kind of
+  music and how it should be cut. The app gathers the footage and songs that fit (a time named in your words is
+  understood; songs from your playlists around then are offered first) and writes a prompt for Claude. You paste
+  it into Claude, paste the reply back, and the app builds the video. No AI runs in the app and nothing is sent.
+- Cuts land on the beat by default (*Every cut on a beat*); *Nudge onto nearby beats* is still in Settings and
+  in each video's Quick recut. **Quick recut** lists the songs you added to playlists around when the video was
+  filmed first, to change its song. In the Music library, **Footage to edit to this song** under a song shows
+  the shoots filmed around each time you added it to a playlist, with **Generate a video** and how close in time
+  counts (the same day up to a month).
 - Stories can be filtered by the song they use. **Regenerate** (on a story and in the editor) makes a fresh
   version with the same song: the cuts retimed, more footage from around that time, or both, always in the
   order it was filmed.

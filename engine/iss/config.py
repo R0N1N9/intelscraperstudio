@@ -75,7 +75,8 @@ def _defaults() -> dict:
         "story_music": True,
         # How cuts follow the song: "off", "loose" (nudge to nearby beats), "tight" (every cut on a
         # beat) or "energy" (on the beat, and quicker where the song is louder).
-        "music_sync": "loose",
+        "music_sync": "tight",      # every cut on a beat; "loose" only nudges cuts onto beats that are close by
+        "sync_default": 0,          # 2 once an older setup has been moved from "loose" to "tight" as the default
         # How the music comes in and goes out: "quick", "soft" or "slow".
         "music_in": "quick",
         "music_out": "soft",

@@ -295,6 +295,18 @@ def test_playlists_from_soundify(tmp_path, home):
     july = playlists._ts("2025-07-04")
     assert story.pick_track(20, when=(july, july + 86400))["playlist"]["name"] == "Idaho trip"
     assert playlists.suggest(1)[0]["missing_while_filming"] == 1
+    with db.session() as con:
+        tid = con.execute("SELECT id FROM tracks").fetchone()[0]
+        shoot = con.execute("INSERT INTO shoots (name, started_at) VALUES ('Idaho', '2025-07-04T20:00:00+00:00')").lastrowid
+        con.execute("UPDATE clips SET shoot_id=? WHERE recorded_at LIKE '2025-07-04%'", (shoot,))
+    adds = playlists.for_track(tid, 0)
+    assert len(adds) == 1 and adds[0]["playlist"] == "Idaho trip" and adds[0]["videos"] == 1 and adds[0]["exact"]
+    assert adds[0]["shoots"] == [{"id": shoot, "name": "Idaho", "videos": 1, "photos": 0, "first": "2025-07-04T20:00:00+00:00"}]
+    assert playlists.for_track(tid, 3)[0]["videos"] == 3 and playlists.for_track(99999) == []
     with TestClient(server.app) as c:
         assert c.get("/api/playlists/suggest").json()["playlists"][0]["name"] == "Idaho trip"
+        assert c.get(f"/api/music/{tid}/footage", params={"days": 0}).json()["adds"][0]["videos"] == 1
+        assert c.get("/api/stories/99999/songs").status_code == 404
+        from iss import config
+        assert config.load()["music_sync"] == "tight" and config.load()["sync_default"] == 2
 

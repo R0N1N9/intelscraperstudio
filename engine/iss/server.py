@@ -56,6 +56,11 @@ def _watch_drives(stop: threading.Event) -> None:
 @asynccontextmanager
 async def _lifespan(_app):
     db.init()
+    try:    # cutting on the beat became the default: move a setup still on the old default over, once
+        if int(config.load().get("sync_default") or 0) < 2:
+            config.save({"sync_default": 2, **({"music_sync": "tight"} if config.load().get("music_sync") == "loose" else {})})
+    except Exception:
+        pass
     if int(config.load().get("judged") or 0) < analyze.JUDGED:
         try:  # the scoring rules changed: score the clips already in the catalog again (seconds, nothing is decoded)
             analyze.rejudge()
@@ -448,6 +453,23 @@ def playlists_import(body: PathIn):
 def playlists_clear():
     from . import playlists
     return {"removed": playlists.clear()}
+
+
+@app.get("/api/stories/{story_id}/songs")
+def story_songs(story_id: int, days: int = 14):
+    """Library songs added to playlists around when this video's footage was shot: the ones to change its song to."""
+    from . import playlists
+    try:
+        return {"days": days, "songs": playlists.for_story(story_id, max(0, min(60, days)))}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/music/{tid}/footage")
+def track_footage(tid: int, days: int = 3):
+    """What was filmed around each time this song was added to a playlist."""
+    from . import playlists
+    return {"days": max(0, min(60, days)), "adds": playlists.for_track(tid, days)}
 
 
 @app.get("/api/playlists/suggest")
@@ -1435,6 +1457,29 @@ def find_brief(body: BriefIn):
     """A prompt to paste into Claude yourself, written from what you want and the footage you picked. Nothing is sent."""
     try:
         return brief.make_prompt(body.ids, body.wish[:4000], body.seconds, body.songs, body.aspect)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class PlanIn(BaseModel):
+    wish: str = ""
+    footage: str = ""               # a search line, as in Find & build
+    since: str | None = None        # YYYY-MM-DD
+    until: str | None = None
+    photos: bool = True
+    music: str = "auto"             # auto | none | pick | a vibe
+    songs: list[int] | None = None  # with music = pick
+    seconds: float | None = None
+    aspect: str | None = None
+
+
+@app.post("/api/plan/prompt")
+def plan_prompt(body: PlanIn):
+    """Plan & build: gather footage and songs from what you typed and write the prompt to paste into Claude.
+    Nothing is sent anywhere; the reply comes back through /api/find/brief/reply with the ids this returns."""
+    try:
+        return brief.gather(body.wish[:4000], body.footage[:300], body.since, body.until, body.photos, body.music,
+                            body.songs, body.seconds, body.aspect)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

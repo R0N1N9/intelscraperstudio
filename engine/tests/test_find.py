@@ -1,4 +1,5 @@
 """Finding by date, subject and device; a story from any selection; job control; photo touch-up."""
+import json
 import os
 from pathlib import Path
 import time
@@ -704,4 +705,37 @@ def test_national_parks_across_the_whole_library(tmp_path, home):
     groups = find.groups_by_place(ids)
     assert [g["ids"] for g in groups] == [ids[:2], [ids[2]]]
     assert groups[0]["title"].startswith("Yellowstone National Park · Jul 4, 2025") and groups[1]["title"].startswith("Boise")
+
+
+def test_plan_and_build_gathers_footage_and_writes_the_prompt(home, tmp_path):
+    from iss import brief
+    d = tmp_path / "drive" / "DCIM"
+    d.mkdir(parents=True)
+    for i in range(3):
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=640x360:r=30:d=4,hue=h={i * 100}", "-pix_fmt", "yuv420p", str(d / f"C{i:04d}.MP4")])
+    story.drive_pipeline(d.parent, stories=False)
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM clips ORDER BY id")]
+        con.execute("UPDATE clips SET user_verdict='keep', similar_to=NULL")
+        con.execute("UPDATE clips SET recorded_at='2025-07-04T10:00:00+00:00' WHERE id IN (?, ?)", (ids[0], ids[1]))
+        con.execute("UPDATE clips SET recorded_at='2024-01-10T10:00:00+00:00' WHERE id=?", (ids[2],))
+    got = brief.gather("An upbeat video of our trip in July 2025, drone first")
+    assert got["ids"] == ids[:2] and "July 2025" in got["read_from"] and got["videos"] == 2 and got["photos"] == 0
+    assert "An upbeat video of our trip" in got["prompt"] and f"id {ids[0]}" in got["prompt"] and f"id {ids[2]}" not in got["prompt"]
+    assert got["song_ids"] == [] and "none in my library" in got["prompt"]
+    assert brief.gather("anything", since="2024-01-01", until="2024-01-31")["ids"] == [ids[2]]
+    assert sorted(brief.gather("everything, please")["ids"]) == ids                 # no time named: the whole library
+    assert brief.gather("x", footage="jan 2024")["ids"] == [ids[2]]
+    assert brief.gather("x", music="none")["song_note"].startswith("No music")
+    for bad in ({"since": "2026-01-01", "until": "2026-01-02"}, {"since": "soon"}, {"since": "2025-02-01", "until": "2025-01-01"},
+                {"music": "polka"}, {"music": "pick"}):
+        with pytest.raises(ValueError):
+            brief.gather("x", **bad)
+    with TestClient(server.app) as c:
+        r = c.post("/api/plan/prompt", json={"wish": "our trip in July 2025", "seconds": 30, "aspect": "9:16"})
+        assert r.status_code == 200 and r.json()["ids"] == ids[:2] and "9:16" in r.json()["prompt"]
+        assert c.post("/api/plan/prompt", json={"wish": "x", "since": "1999-01-01", "until": "1999-01-02"}).status_code == 400
+        reply = json.dumps({"title": "July", "shots": [{"clip": ids[0], "start": 0, "seconds": 2}, {"clip": ids[1], "start": 0.5, "seconds": 2}], "music": []})
+        seen = c.post("/api/find/brief/reply", json={"ids": r.json()["ids"], "reply": reply}).json()
+        assert seen["title"] == "July" and len(seen["shots"]) == 2
 

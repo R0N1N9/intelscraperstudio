@@ -659,3 +659,5 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .auto-opts{display:inline-flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:13px}
 .auto-opts label{display:inline-flex;gap:6px;align-items:center}
 .auto-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.pl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.pl-pick{display:flex;flex-direction:column;gap:3px;max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 8px;margin-top:6px;font-size:12.5px}

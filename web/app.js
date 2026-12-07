@@ -1,6 +1,7 @@
 // intelscraperstudio UI: talks to the local engine at /api.
 import { install as installPosting } from './posting.js';
 import { install as installFind } from './find.js';
+import { install as installPlan } from './plan.js';
 import { install as installCleanup } from './cleanup.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -75,7 +76,7 @@ function navCount(view, total, what = 'item') {
 window.navCount = navCount;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'find', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'plan', 'find', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
@@ -1493,10 +1494,13 @@ async function recutPanel(v, id) {
   const photos = plan.scenes.some((sc) => sc.segments.some((g) => g.kind === 'photo'));
   if (!state.tracks.length) { try { state.tracks = await api('/music'); } catch { /* the list stays empty */ } }
   const songs = state.tracks.filter((x) => x.status === 'analyzed');
+  let around = [];
+  try { around = (await api(`/stories/${id}/songs`)).songs.filter((x) => x.track_id !== plan.track?.id); } catch { /* the plain list still works */ }
+  const aroundIds = new Set(around.map((x) => x.track_id));
   const t = { sync: plan.sync || 'off', shutter: !!plan.render?.shutter, song: '' };
   box.innerHTML = `
     <div class="th-row">
-      <div class="field" style="flex:1;min-width:220px"><label>Song</label><select class="input" data-rk ${songs.length ? '' : 'disabled'}><option value="">${track ? `Keep “${esc(track.title)}”` : 'No song'}</option>${songs.length > (track ? 1 : 0) ? '<option value="0">Pick a different one for me</option>' : ''}${songs.filter((x) => x.id !== track?.id).map((x) => `<option value="${x.id}">${esc(x.tags?.title || x.title)}${x.bpm ? ` · ${Math.round(x.bpm)} bpm` : ''}</option>`).join('')}</select></div>
+      <div class="field" style="flex:1;min-width:220px"><label>Song</label><select class="input" data-rk ${songs.length ? '' : 'disabled'}><option value="">${track ? `Keep “${esc(track.title)}”` : 'No song'}</option>${songs.length > (track ? 1 : 0) ? '<option value="0">Pick a different one for me</option>' : ''}${around.length ? `<optgroup label="Added to your playlists around when this was filmed">${around.map((x) => `<option value="${x.track_id}">${esc(x.title)} · ${esc(x.playlist)}, ${esc(x.added_on)}</option>`).join('')}</optgroup><optgroup label="The rest of your library">` : ''}${songs.filter((x) => x.id !== track?.id && !aroundIds.has(x.id)).map((x) => `<option value="${x.id}">${esc(x.tags?.title || x.title)}${x.bpm ? ` · ${Math.round(x.bpm)} bpm` : ''}</option>`).join('')}${around.length ? '</optgroup>' : ''}</select>${around.length ? `<span class="dim" style="font-size:12px">${plural(around.length, 'song')} from your playlists around then ${around.length === 1 ? 'is' : 'are'} listed first.</span>` : ''}</div>
       <div class="field" style="flex:1;min-width:220px"><label>How the cuts follow the music${track ? ` (♪ ${esc(track.title)})` : ''}</label><select class="input" data-rs ${track || songs.length ? '' : 'disabled'}>${SYNCS.map(([k, n, d]) => `<option value="${k}" ${t.sync === k ? 'selected' : ''}>${n}: ${d}</option>`).join('')}</select></div>
       ${photos ? `<label class="fd-check"><input type="checkbox" data-rh ${t.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in</label>` : ''}
     </div>
@@ -1860,6 +1864,28 @@ async function drawPlaylists() {
   }
   if ($('#plClear')) $('#plClear').onclick = async () => { try { await api('/playlists', { method: 'DELETE' }); drawPlaylists(); } catch (e) { toast(e.message); } };
 }
+// Under a song: what was filmed around each time you added it to a playlist, and a button to make a video of it.
+async function drawTrackFoot(tid) {
+  const box = $(`[data-footbox="${tid}"]`);
+  if (!box) return;
+  const days = +(state.footDays ?? 3);
+  let r;
+  try { r = await api(`/music/${tid}/footage?days=${days}`); } catch (e) { box.textContent = e.message; return; }
+  if (!box.isConnected) return;
+  const pick = `<label class="dim" style="font-size:12.5px;display:inline-flex;gap:6px;align-items:center">Footage from within <select class="input sm" data-footdays style="width:auto">${[[0, 'the same day'], [1, 'a day'], [3, '3 days'], [5, '5 days'], [7, 'a week'], [14, '2 weeks'], [30, 'a month']].map(([v, l]) => `<option value="${v}" ${v === days ? 'selected' : ''}>${l}</option>`).join('')}</select> of the day you added it</label>`;
+  box.innerHTML = !r.adds.length
+    ? '<span class="dim" style="font-size:12.5px">This song is not on a playlist you have imported, so the app does not know when you added it. Import your playlists under “Playlists from Spotify” above, or pick footage for it in Find &amp; build.</span>'
+    : `${pick}${r.adds.map((a) => `<div class="tu-row"><span class="tu-nm"><b>${esc(a.playlist)} · added ${esc(a.added_on)}</b><small class="dim">${a.videos || a.photos ? `${[a.videos ? plural(a.videos, 'video') : '', a.photos ? plural(a.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(a.first)}${fmtDate(a.last) !== fmtDate(a.first) ? ' to ' + fmtDate(a.last) : ''}` : 'Nothing in the library was shot that close to it. Try a wider time.'}</small>
+        ${a.shoots.length ? `<small class="dim">${a.shoots.map((s) => `<a class="lnk" href="#${s.videos ? 'review' : 'photos'}/${s.id}">${esc(s.name)}</a> (${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')})`).join(' · ')}</small>` : ''}</span>
+        <span class="tu-btns">${a.videos || a.photos ? `<label class="dim" style="font-size:12px;display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-footph="${a.id}" ${a.photos ? 'checked' : 'disabled'}> photos too</label><button class="btn sm key" data-footmake="${a.id}">Generate a video</button>` : ''}</span></div>`).join('')}`;
+  if ($('[data-footdays]', box)) $('[data-footdays]', box).onchange = (e) => { state.footDays = +e.target.value; drawTrackFoot(tid); };
+  $$('[data-footmake]', box).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/playlists/video', { method: 'POST', body: { song: +b.dataset.footmake, days, photos: !!$(`[data-footph="${b.dataset.footmake}"]`, box)?.checked, track_id: tid } }); toast('Making the video. It appears on the Stories screen when it is done.'); pollJobs(true); }
+    catch (e) { toast(e.message); }
+    b.disabled = false;
+  }));
+}
 // The videos cut to a song, listed under it: where each one cuts on the song, and the way into the editor to redo them.
 function usedPanel(t) {
   const vids = [...new Map((t.used || []).map((u) => [u.story, u])).values()];
@@ -1893,7 +1919,9 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}${usedPanel(t)}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${usedPanel(t)}${t.status === 'analyzed' ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+  $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
+  if (state.trackFoot && $(`[data-footbox="${state.trackFoot}"]`, el)) drawTrackFoot(state.trackFoot);
   wireTap(el);
   $$('[data-used]', el).forEach((b) => (b.onclick = () => { state.trackOpen = state.trackOpen === +b.dataset.used ? null : +b.dataset.used; drawTracks(); }));
   $$('[data-play]', el).forEach((b) => (b.onclick = () => {
@@ -2320,6 +2348,7 @@ function drawTopo() {
 }
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
+installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked });
 
