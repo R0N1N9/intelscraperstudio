@@ -4,6 +4,7 @@ It listens on 127.0.0.1 only, so nothing is reachable from other computers.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -937,6 +938,34 @@ def find_story(body: FindStoryIn):
 
 # ---------------------------------------------------------------- shoots & clips
 
+class ShootsStoryIn(BaseModel):
+    shoot_ids: list[int]
+    title: str = ""
+    seconds: float | None = None
+    photos: bool = False
+
+
+@app.post("/api/shoots/story")
+def shoots_story(body: ShootsStoryIn):
+    """One story from several shoots: their film (and photos, if asked), in the order it was shot."""
+    ids = list(dict.fromkeys(body.shoot_ids))[:200]
+    if not ids:
+        raise HTTPException(400, "Choose at least one shoot")
+    only = "" if body.photos else "AND kind='video'"
+    with db.session() as con:
+        marks = ",".join("?" * len(ids))
+        shoots = db.rows(con.execute(f"SELECT id, name, started_at FROM shoots WHERE id IN ({marks}) ORDER BY started_at", ids))
+        clips = db.rows(con.execute(f"SELECT * FROM clips WHERE shoot_id IN ({marks}) {only} "
+                                    "ORDER BY recorded_at, id", ids))
+    if len(shoots) != len(ids):
+        raise HTTPException(404, "One of those shoots is no longer in the library")
+    use = [c["id"] for c in clips if story._usable(c)]
+    if len(use) < 2:
+        raise HTTPException(400, "Those shoots hold fewer than two usable clips between them")
+    title = body.title.strip() or (shoots[0]["name"] if len(shoots) == 1 else f"{shoots[0]['name']} – {shoots[-1]['name']}")
+    return find_story(FindStoryIn(ids=use, title=title[:120], seconds=body.seconds))
+
+
 @app.get("/api/shoots")
 def list_shoots():
     with db.session() as con:
@@ -946,6 +975,7 @@ def list_shoots():
                                      "FROM clips WHERE shoot_id=?", (s["id"],)))
             vids = [c for c in cs if c["kind"] == "video"]
             s["clips"] = len(vids)
+            s["seconds"] = round(sum(float(c["duration"] or 0) for c in vids), 1)   # how much film the shoot holds
             s["photos"] = len(cs) - len(vids)
             pics = [c for c in cs if c["kind"] == "photo"]
             s["photo_keep"] = sum(1 for c in pics if _eff(c) == "keep")

@@ -447,6 +447,21 @@ it before you paste it if that matters.
   changed. Pick a person to see every day they appear, choose a range of days, a song (or let the app pick one
   from playlists around those days) and a length, then make it. Groups have no name until you type one; two
   groups of the same person can be joined, a group can be hidden, and *Forget everyone* clears it all.
+- **Titles, outros and cinema bars.** With *title* ticked, the video's title is set on the picture where the song
+  opens up (the first clear step up in the music; the opening shot when there is none), in the middle of a wide
+  shot and otherwise beside the subject, and the automatic thumbnail is taken from that frame. *Outro* sets when
+  and where it was shot and the music credits over the last shot. *Cinema bars* adds 2.39:1 bars. *Title colour*
+  and *font* (an imported font, or one installed on the PC) style the words. All of these are ticks in the
+  Automatic videos bar; Find & build has its own. The app cannot read titles out of your past videos, so this
+  is set by these choices and not learned.
+- **Soundify's information files are read by themselves**: when a music folder is added (songs already analyzed
+  are not listened to again), and at each start of the app. Lyrics and genre stored in a song file are kept
+  with its tags; Soundify itself records neither.
+- **Dictate** on Plan & build: press, say what you want, press again. The app writes it down with its own
+  speech recognition (set up once on the A-roll & B-roll screen); the recording stays on this PC.
+- **Video editor chooser.** Search, sort (newest, length, number of clips, title) and filter stories by song or
+  number of clips. Below it, start a new story from several shoots: click, Shift-click a range, Ctrl-click to
+  add or remove, or drag one shoot onto another.
 - **Song dates.** A playlist song is tied to a library file only when it is the very file Soundify saved, or
   title and artist both agree (a file with no artist is tied by title only when that title is unique, and the
   screen says so). A song has one date: the first time it was added to any playlist; later adds are listed but

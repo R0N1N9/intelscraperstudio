@@ -679,3 +679,10 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .modal[data-take]{width:min(900px,100%);max-height:94vh;padding-bottom:0}
 .modal[data-take]>*{flex:none}
 .take-foot{position:sticky;bottom:0;background:var(--panel);padding:12px 0 14px;border-top:1px solid var(--line);margin-top:auto;z-index:2}
+
+.ep-shoots{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;max-height:46vh;overflow-y:auto}
+.ep-shoot{display:flex;flex-direction:column;gap:3px;text-align:left;padding:9px 11px;border:1px solid var(--line);border-radius:var(--r-sm);background:transparent;color:inherit;font:inherit;cursor:pointer;user-select:none}
+.ep-shoot b{font-weight:500}.ep-shoot small{font-size:12px}
+.ep-shoot:hover{background:var(--raise)}
+.ep-shoot.on{border-color:var(--accent);background:var(--accent-soft)}
+.ep-shoot.over{outline:2px dashed var(--accent);outline-offset:1px}

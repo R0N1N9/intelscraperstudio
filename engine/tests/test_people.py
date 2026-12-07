@@ -53,3 +53,15 @@ def test_people_are_grouped_and_listed_by_day(home, monkeypatch):
         assert c.put(f"/api/tribute/people/{a}", json={"same_as": a}).status_code == 400
         assert c.delete("/api/tribute").json()["faces"] == 5 and c.get("/api/tribute").json()["people"] == []
     assert people.status()["waiting"] == 5
+
+
+def test_one_story_from_several_shoots_needs_shoots_and_clips(home):
+    with db.session() as con:
+        a = con.execute("INSERT INTO shoots (name, started_at) VALUES ('A', '2025-07-04T10:00:00+00:00')").lastrowid
+    with TestClient(server.app) as c:
+        assert c.post("/api/shoots/story", json={"shoot_ids": []}).status_code == 400
+        assert c.post("/api/shoots/story", json={"shoot_ids": [a, 999]}).status_code == 404
+        assert c.post("/api/shoots/story", json={"shoot_ids": [a]}).status_code == 400       # no clips in it
+        assert c.get("/api/shoots").json()[0]["seconds"] == 0
+        assert c.post("/api/dictate", content=b"").status_code == 400
+        assert c.post("/api/playlists/refresh").json()["folders"] == 0

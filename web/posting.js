@@ -38,11 +38,61 @@ export function install(ctx) {
   render.editor = async (arg) => {
     const v = $('#v-editor');
     if (!arg) {
-      const list = state.stories;
-      v.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">Video editor</span><h1>Choose a story to edit</h1></div></div>
+      const k = (state.edPick ||= { q: '', sort: 'new', song: '', min: 0, ssort: 'new', sel: new Set(), last: null, photos: false });
+      const draw = () => {
+        const words = k.q.toLowerCase().split(/\s+/).filter(Boolean);
+        const songs = [...new Set(state.stories.flatMap((s) => s.songs || []))].sort((x, y) => x.localeCompare(y));
+        const SORTS = { new: ['Newest first', (x, y) => y.id - x.id], old: ['Oldest first', (x, y) => x.id - y.id], long: ['Longest first', (x, y) => (y.duration || 0) - (x.duration || 0)], short: ['Shortest first', (x, y) => (x.duration || 0) - (y.duration || 0)],
+          most: ['Most clips first', (x, y) => (y.clips || 0) - (x.clips || 0)], few: ['Fewest clips first', (x, y) => (x.clips || 0) - (y.clips || 0)], name: ['By title', (x, y) => String(x.title).localeCompare(String(y.title))] };
+        const list = state.stories.filter((s) => words.every((w) => `${s.title} ${(s.songs || []).join(' ')}`.toLowerCase().includes(w)) && (!k.song || (s.songs || []).includes(k.song)) && (s.clips || 0) >= k.min).sort(SORTS[k.sort][1]);
+        const SH = { new: ['Newest first', (x, y) => String(y.started_at || '').localeCompare(String(x.started_at || ''))], old: ['Oldest first', (x, y) => String(x.started_at || '').localeCompare(String(y.started_at || ''))],
+          most: ['Most clips first', (x, y) => (y.clips || 0) - (x.clips || 0)], long: ['Most film first', (x, y) => (y.seconds || 0) - (x.seconds || 0)], short: ['Least film first', (x, y) => (x.seconds || 0) - (y.seconds || 0)] };
+        const shoots = (state.shoots || []).filter((x) => x.clips || x.photos).sort(SH[k.ssort][1]);
+        const chosen = shoots.filter((x) => k.sel.has(x.id));
+        v.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">Video editor</span><h1>Choose a story to edit</h1></div></div>
         <div class="ai-note">${ICON.spark}<span>Change the order of clips, where each one starts and how long it runs, the song, the format and the look. Rendering makes a new story; the original stays as it is.</span></div>
-        ${list.length ? `<div class="stack">${list.map((s) => { const cover = (s.scenes || []).find((x) => x.cover)?.cover; return `<a class="card-detect ed-pick" href="#editor/${s.id}" aria-label="Edit ${esc(s.title)}"><div class="ed-thumb"><img src="/api/stories/${s.id}/thumbnail" alt="" loading="lazy" ${cover ? `data-alt="/api/clips/${cover}/thumb"` : ''} onerror="if(this.dataset.alt){this.src=this.dataset.alt;delete this.dataset.alt}else{this.remove()}"></div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}${s.made_of ? ` · ${{ video: 'video only', photos: 'photos only', both: 'video and photos' }[s.made_of]}` : ''}</small></div><span class="btn">Edit</span></a>`; }).join('')}</div>`
-          : '<div class="empty"><b>No stories yet</b><span>Build a story first on the Stories screen, then fine-tune it here.</span></div>'}`;
+        ${state.stories.length ? `<div class="row-sw" style="gap:8px;flex-wrap:wrap"><input class="input" id="epQ" type="search" placeholder="Search by title or song…" value="${esc(k.q)}" style="flex:1;min-width:180px">
+          <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select class="input" id="epSort" style="width:auto" aria-label="Sort stories">${Object.entries(SORTS).map(([n, [l]]) => `<option value="${n}" ${k.sort === n ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select class="input" id="epSong" style="width:auto" aria-label="Song"><option value="">Any song</option>${songs.map((n) => `<option ${k.song === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+          <select class="input" id="epMin" style="width:auto" aria-label="Number of clips">${[[0, 'Any number of clips'], [5, '5 clips or more'], [10, '10 or more'], [20, '20 or more'], [40, '40 or more']].map(([n, l]) => `<option value="${n}" ${k.min === n ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <span class="dim" style="font-size:12.5px">${list.length} of ${state.stories.length}</span></span></div>
+        <div class="stack">${list.map((s) => { const cover = (s.scenes || []).find((x) => x.cover)?.cover; return `<a class="card-detect ed-pick" href="#editor/${s.id}" aria-label="Edit ${esc(s.title)}"><div class="ed-thumb"><img src="/api/stories/${s.id}/thumbnail" alt="" loading="lazy" ${cover ? `data-alt="/api/clips/${cover}/thumb"` : ''} onerror="if(this.dataset.alt){this.src=this.dataset.alt;delete this.dataset.alt}else{this.remove()}"></div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}${s.made_of ? ` · ${{ video: 'video only', photos: 'photos only', both: 'video and photos' }[s.made_of]}` : ''}${(s.songs || []).length ? ` · ${esc(s.songs.join(', '))}` : ''}</small></div><span class="btn">Edit</span></a>`; }).join('') || '<div class="empty" style="border:0"><span>No story fits that search and those filters.</span></div>'}</div>`
+          : '<div class="empty"><b>No stories yet</b><span>Build a story first on the Stories screen or from shoots below, then fine-tune it here.</span></div>'}
+        ${shoots.length ? `<div class="panel pad stack" style="gap:10px;margin-top:14px">
+          <div class="row-sw" style="gap:8px;flex-wrap:wrap"><span><b style="font-weight:500">Or start a new story from shoots</b><small class="dim" style="display:block">Click a shoot to choose it. Shift-click takes every shoot in between, Ctrl-click (⌘ on a Mac) adds or removes one, and dragging one shoot onto another puts the two together. The story is cut from all of them in the order they were shot.</small></span>
+            <select class="input" id="epSsort" style="width:auto" aria-label="Sort shoots">${Object.entries(SH).map(([n, [l]]) => `<option value="${n}" ${k.ssort === n ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="ep-shoots">${shoots.map((x, i) => `<button type="button" class="ep-shoot ${k.sel.has(x.id) ? 'on' : ''}" data-shoot="${x.id}" data-i="${i}" draggable="true" aria-pressed="${k.sel.has(x.id)}"><b>${esc(x.name)}</b><small class="dim">${[x.clips ? plural(x.clips, 'clip') : '', x.seconds ? fmtDur(x.seconds) + ' of film' : '', x.photos ? plural(x.photos, 'photo') : ''].filter(Boolean).join(' · ')}</small></button>`).join('')}</div>
+          <div class="row-sw" style="gap:8px;flex-wrap:wrap"><span class="dim" style="font-size:12.5px">${chosen.length ? `${plural(chosen.length, 'shoot')} chosen · ${plural(chosen.reduce((n, x) => n + (x.clips || 0), 0), 'clip')} · ${fmtDur(chosen.reduce((n, x) => n + (x.seconds || 0), 0))} of film` : 'No shoot chosen yet.'}</span>
+            <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="dim" style="font-size:12.5px;display:inline-flex;gap:5px;align-items:center"><input type="checkbox" id="epPhotos" ${k.photos ? 'checked' : ''}> photos too</label>
+            <button class="btn sm ghost" id="epClear" ${chosen.length ? '' : 'disabled'}>Clear</button><button class="btn primary" id="epMake" ${chosen.length ? '' : 'disabled'}>Make one story from ${chosen.length > 1 ? `these ${chosen.length} shoots` : 'this shoot'}</button></span></div>
+        </div>` : ''}`;
+        const on = (id, ev, fn) => { const el = $(id); if (el) el[ev] = fn; };
+        on('#epQ', 'oninput', (ev) => { k.q = ev.target.value; const at = ev.target.selectionStart; draw(); const q = $('#epQ'); q.focus(); q.setSelectionRange(at, at); });
+        on('#epSort', 'onchange', (ev) => { k.sort = ev.target.value; draw(); });
+        on('#epSong', 'onchange', (ev) => { k.song = ev.target.value; draw(); });
+        on('#epMin', 'onchange', (ev) => { k.min = +ev.target.value; draw(); });
+        on('#epSsort', 'onchange', (ev) => { k.ssort = ev.target.value; k.last = null; draw(); });
+        on('#epPhotos', 'onchange', (ev) => { k.photos = ev.target.checked; });
+        on('#epClear', 'onclick', () => { k.sel.clear(); k.last = null; draw(); });
+        $$('.ep-shoot', v).forEach((b) => {
+          const id = +b.dataset.shoot, i = +b.dataset.i;
+          b.onclick = (ev) => {
+            if (ev.shiftKey && k.last != null) { const [lo, hi] = [Math.min(k.last, i), Math.max(k.last, i)]; shoots.slice(lo, hi + 1).forEach((x) => k.sel.add(x.id)); }
+            else if (k.sel.has(id)) k.sel.delete(id); else k.sel.add(id);
+            k.last = i; draw();
+          };
+          b.ondragstart = (ev) => { ev.dataTransfer.setData('text/plain', String(id)); ev.dataTransfer.effectAllowed = 'link'; };
+          b.ondragover = (ev) => { ev.preventDefault(); b.classList.add('over'); };
+          b.ondragleave = () => b.classList.remove('over');
+          b.ondrop = (ev) => { ev.preventDefault(); const from = +ev.dataTransfer.getData('text/plain'); if (from && from !== id) { k.sel.add(from); k.sel.add(id); k.last = i; } draw(); };
+        });
+        on('#epMake', 'onclick', async (ev) => {
+          ev.target.disabled = true;
+          try { await api('/shoots/story', { method: 'POST', body: { shoot_ids: [...k.sel], photos: k.photos } }); toast('Making the story. It appears here and on the Stories screen when it is done.'); pollJobs(true); k.sel.clear(); draw(); }
+          catch (e) { toast(e.message); ev.target.disabled = false; }
+        });
+      };
+      draw();
       return;
     }
     v.innerHTML = '<div class="empty">Loading the story…</div>';
