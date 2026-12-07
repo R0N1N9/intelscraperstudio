@@ -14,7 +14,7 @@ export function install(ctx) {
 
   function draw() {
     const v = $('#v-plan'), o = p.out;
-    const tracks = (state.tracks || []).filter((t) => t.status === 'analyzed');
+    const tracks = (state.tracks || []).filter((t) => t.status === 'analyzed' && !t.dup_of && !t.missing);
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow">By copy and paste with Claude</span><h1>Plan &amp; build</h1></div></div>
       <div class="ai-note"><span>Describe the video in your own words. The app gathers the footage and songs that fit, and writes a prompt that tells Claude about each clip (its good moments, how steady it is, where and when it was shot) and each song. You paste that into Claude, paste the reply back, and the app builds the video. No AI runs in this app and it sends nothing: you do the copying.</span></div>

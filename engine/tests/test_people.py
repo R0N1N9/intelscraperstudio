@@ -63,5 +63,29 @@ def test_one_story_from_several_shoots_needs_shoots_and_clips(home):
         assert c.post("/api/shoots/story", json={"shoot_ids": [a, 999]}).status_code == 404
         assert c.post("/api/shoots/story", json={"shoot_ids": [a]}).status_code == 400       # no clips in it
         assert c.get("/api/shoots").json()[0]["seconds"] == 0
-        assert c.post("/api/dictate", content=b"").status_code == 400
+        assert c.post("/api/dictate", content=b"").status_code in (400, 409)     # nothing recorded, or no speech model yet
         assert c.post("/api/playlists/refresh").json()["folders"] == 0
+
+
+def test_a_song_whose_file_is_gone_is_stood_in_for_by_its_copy(tmp_path, home):
+    from conftest import synth_song
+
+    from iss import music, playlists, story
+
+    a, b = tmp_path / "one", tmp_path / "two"
+    a.mkdir()
+    b.mkdir()
+    synth_song(a / "Someone - Morning Drive.wav", bpm=120, seconds=20)
+    synth_song(b / "Someone - Morning Drive.wav", bpm=120, seconds=20)
+    music.import_folder(a)
+    music.import_folder(b)
+    with db.session() as con:
+        ids = {r["path"]: r["id"] for r in con.execute("SELECT id, path FROM tracks")}
+    first, copy = ids[str(a / "Someone - Morning Drive.wav")], ids[str(b / "Someone - Morning Drive.wav")]
+    assert playlists.library_duplicates() == {copy: first}
+    (a / "Someone - Morning Drive.wav").rename(tmp_path / "moved.wav")       # the first copy's file goes away
+    assert playlists.library_duplicates() == {first: copy}                   # the copy that is still there is the one used
+    assert story.pick_track(0, first)["id"] == copy and story.pick_track(10)["id"] == copy
+    with TestClient(server.app) as c:
+        rows = {t["id"]: t for t in c.get("/api/music").json()}
+        assert rows[first]["missing"] is True and rows[first]["dup_of"] == copy and rows[copy]["missing"] is False and rows[copy]["dup_of"] is None

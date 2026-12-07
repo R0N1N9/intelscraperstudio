@@ -28,7 +28,7 @@ export function install(ctx) {
     const v = $('#v-tribute');
     if (!v || !t.data) return;
     const st = t.data.status, people = t.data.people, d = t.detail;
-    const tracks = (state.tracks || []).filter((x) => x.status === 'analyzed' && !x.dup_of);
+    const tracks = (state.tracks || []).filter((x) => x.status === 'analyzed' && !x.dup_of && !x.missing);
     const n = inRange();
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow">A video for someone</span><h1>Tribute</h1></div></div>
@@ -59,7 +59,7 @@ export function install(ctx) {
         <div class="tb-grid">
           <div class="field"><label for="tbSong">3 · Song</label><select class="input" id="tbSong"><option value="">Pick one for me (from playlists around those days)</option>${tracks.map((x) => `<option value="${x.id}" ${String(t.song) === String(x.id) ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}</select></div>
           <div class="field"><label for="tbLen">Length</label><select class="input" id="tbLen">${LENS.map(([s, l]) => `<option value="${s}" ${+t.seconds === s ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          ${t.kind === 'video' ? `<div class="field"><label for="tbStyle">Style</label><select class="input" id="tbStyle">${[['', 'Cinematic music video'], ['vlog', 'Vlog: camera sound, little music'], ['raw', 'Raw: no music']].map(([k, l]) => `<option value="${k}" ${t.style === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          ${t.kind === 'video' ? `<div class="field"><label for="tbStyle">Style</label><select class="input" id="tbStyle">${[['', 'Cinematic music video'], ['vlog', 'Vlog: music and camera sound take turns'], ['raw', 'Raw: no music']].map(([k, l]) => `<option value="${k}" ${t.style === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="tbPhotos" ${t.photos ? 'checked' : ''}> set their photos between the clips</label></div>` : ''}
         </div>
         <div class="row-sw"><span class="dim" style="font-size:12.5px">In those days: ${[plural(n.videos, 'video'), plural(n.photos, 'photo')].join(', ')} of ${esc(d.label)}, placed in the order they were shot.</span>

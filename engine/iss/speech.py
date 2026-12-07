@@ -50,7 +50,9 @@ def status() -> dict:
     model = all((model_dir() / n).exists() for n in FILES)
     why = None
     if not _packages():
-        why = "Listening for speech needs its optional package. Run the launcher again, or install it with: pip install faster-whisper"
+        import sys   # a plain "pip install" can land in another Python than the one the app runs in
+        why = ("Listening for speech needs its optional package in the Python this app runs in. Run the launcher again, or install it with: "
+               f'"{sys.executable}" -m pip install faster-whisper')
     elif not model:
         why = f"Listening for speech needs a one-time {DOWNLOAD_MB} MB download."
     return {"ready": model and _packages(), "model": model, "packages": _packages(), "download_mb": DOWNLOAD_MB, "why": why}

@@ -790,3 +790,25 @@ def test_a_story_is_touched_up(home, cards, tmp_path):
     assert c.post("/api/stories/99999/touchup", json={}).status_code == 404
     assert {"key": "golden", "name": story.MOODS["golden"]} in c.get("/api/moods").json()
 
+
+
+def test_a_length_asked_for_is_reached_and_a_vlog_takes_turns():
+    from iss import story
+
+    clips = {i: {"id": i, "duration": 30.0, "kind": "video"} for i in range(1, 7)}
+    scenes = [{"segments": [{"clip_id": i, "kind": "video", "length": 4.0, "win": [10.0, 14.0], "found": 4.0} for i in range(1, 7)]}]
+    notes = []
+    assert round(story.stretch(scenes, clips, 36.0, notes)) == 36
+    segs = scenes[0]["segments"]
+    assert round(sum(s["length"] for s in segs)) == 60 and all(s["win"][1] - s["win"][0] >= s["length"] - 0.01 and s["win"][1] <= 30 for s in segs)
+    assert "found" not in segs[0] and any("longer" in n for n in notes)
+    assert story.stretch(scenes, clips, 500.0) < 61 and all(s["length"] <= story.HOLD_LONG for s in segs)     # never past what a clip holds
+    twice = [{"segments": [{"clip_id": 1, "kind": "video", "length": 4.0, "win": [0.0, 4.0]}, {"clip_id": 1, "kind": "video", "length": 4.0, "win": [8.0, 12.0]}]}]
+    assert story.stretch(twice, clips, 20.0) == 0.0
+    # a vlog: music, then the camera alone, then music again
+    scenes = [{"segments": [{"clip_id": i % 6 + 1, "kind": "video", "length": 4.0, "win": [0.0, 4.0]} for i in range(12)]}]
+    notes = []
+    parts, broke = story.lay_breaks(scenes, [{"id": 1, "title": "S", "path": "s.wav", "offset": 0.0, "start": 0.0, "end": None}], clips, "turns", None, notes)
+    assert broke and [(x["start"], x["end"]) for x in parts] == [(0.0, 8.0), (16.0, 24.0), (32.0, 40.0), (44.0, 48.0)]
+    assert parts[1]["offset"] == 16.0 and "take turns" in notes[0]
+    assert story.style_amount("vlog") == "turns"

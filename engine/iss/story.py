@@ -178,8 +178,21 @@ def pick_track(duration: float, track_id: int | None = None, vibe: str | None = 
     to a playlist around then, and have in the music library, is taken first."""
     with db.session() as con:
         if track_id:
-            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE id=?",
-                                      (track_id,)).fetchone())
+            got = db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE id=?",
+                                     (track_id,)).fetchone())
+            if got and not Path(got["path"]).exists():   # its file is gone: another copy of the same song stands in
+                try:
+                    from . import playlists as _pl
+                    dup = _pl.library_duplicates()
+                    head = dup.get(track_id, track_id)
+                    for other in [head, *[k for k, v in dup.items() if v == head]]:
+                        r = db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks "
+                                               "WHERE id=? AND status='analyzed'", (other,)).fetchone())
+                        if r and Path(r["path"]).exists():
+                            return r
+                except Exception:  # noqa: BLE001
+                    pass
+            return got
         ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
     from . import music
@@ -957,8 +970,10 @@ def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
 MUSIC_AMOUNTS = {"breaks": "Music steps back where the camera's own sound is worth hearing",
                  "full": "Music all the way through",
                  "little": "Music at the opening and the close only",
+                 "turns": "Music and the camera's own sound take turns: one stops where the other starts",
                  "none": "No music: the camera's own sound"}
 VARY = ("breaks", "full", "little", "breaks", "none")   # what "vary" walks through, one automatic story after another
+TURN_MUSIC, TURN_CAMERA = 9.0, 7.0     # about how long each takes its turn in a vlog
 LIVE_MIN = 4.0      # a stretch without music lasts at least this long
 LIVE_SHOT = 5.0     # a shot worth hearing is held about this long when the clip has it
 LIVE_DB = -40.0     # quieter than this there is nothing to hear
@@ -1040,6 +1055,21 @@ def lay_breaks(scenes: list[dict], tracks: list[dict], clips: dict, amount: str,
         b = min(cuts, key=lambda x: abs(x - (total - edge)))
         if b - a >= LIVE_MIN:
             gaps = [(a, b)]
+    elif amount == "turns":     # a stretch of music, then a stretch of what the camera heard, and so on; music closes it
+        t, cuts = 0.0, []
+        for s in segs:
+            cuts.append(t)
+            t += s["length"]
+        at = 0.0
+        while True:
+            a = min((c for c in cuts if c >= at + LIVE_MIN), key=lambda x: abs(x - (at + TURN_MUSIC)), default=None)
+            if a is None:
+                break
+            b = min((c for c in cuts if c >= a + LIVE_MIN), key=lambda x: abs(x - (a + TURN_CAMERA)), default=None)
+            if b is None or total - b < LIVE_MIN:
+                break
+            gaps.append((a, b))
+            at = b
     else:
         lv = {}
         for i, s in enumerate(segs):
@@ -1096,7 +1126,10 @@ def lay_breaks(scenes: list[dict], tracks: list[dict], clips: dict, amount: str,
         for p0, p1 in parts:    # the song carries on from where it would have been, as if it had kept playing
             out.append({**x, "offset": round(float(x.get("offset") or 0) + p0 - a, 3), "start": round(p0, 3), "end": round(p1, 3)})
     quiet = sum(b - a for a, b in gaps)
-    if amount == "little":
+    if amount == "turns":
+        notes.append(f"Music and the camera's own sound take turns: {len(gaps)} {'stretch' if len(gaps) == 1 else 'stretches'} "
+                     f"({quiet:.0f} seconds) of camera sound alone, and the camera is silent under the music")
+    elif amount == "little":
         notes.append(f"Music at the opening and the close; {quiet:.0f} seconds in the middle play with the camera's own sound")
     else:
         notes.append(f"The music steps back {len(gaps)} {'time' if len(gaps) == 1 else 'times'} ({quiet:.0f} seconds) for what the camera heard"
@@ -1482,6 +1515,40 @@ def add_recuts(scenes: list[dict], clips: dict[int, dict], need: float, notes: l
     return added
 
 
+HOLD_LONG = 20.0    # the longest one shot is held to reach a length that was asked for
+
+
+def stretch(scenes: list[dict], clips: dict[int, dict], need: float, notes: list[str] | None = None) -> float:
+    """Let shots run longer to reach a length that was asked for: each grows past its best moment, forward and then
+    back, by the same share of the room its clip has. Returns the seconds gained."""
+    segs = [s for sc in scenes for s in sc["segments"] if s["kind"] == "video" and clean_speed(s.get("speed")) == 1]
+    often: dict[int, int] = {}
+    for s in segs:
+        often[s["clip_id"]] = often.get(s["clip_id"], 0) + 1
+    room = []
+    for s in segs:
+        dur = float((clips.get(s["clip_id"]) or {}).get("duration") or 0)
+        r = min(HOLD_LONG, dur - 0.2) - s["length"]
+        if often[s["clip_id"]] == 1 and r > 0.3:    # a clip cut into several moments keeps them as they are
+            room.append((s, r, dur))
+    free = sum(r for _, r, _ in room)
+    if need <= 0 or free <= 0:
+        return 0.0
+    k, got = min(1.0, need / free), 0.0
+    for s, r, dur in room:
+        n = s["length"] + r * k
+        a, b = s["win"]
+        if b - a < n:
+            b = min(dur - 0.1, a + n)
+            a = max(0.0, b - n)
+        got += min(n, b - a) - s["length"]
+        s["win"], s["length"] = [round(a, 3), round(b, 3)], round(min(n, b - a), 3)
+        s.pop("found", None)
+    if got > 0.5 and notes is not None:
+        notes.append(f"Shots run {got:.0f} seconds longer in all, past their best moments, to reach the length asked for")
+    return got
+
+
 ALIKE = 0.90       # two pictures this close show much the same thing
 SAME_SHOT = 0.96   # and this close they are the same shot taken twice
 
@@ -1716,6 +1783,13 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         have = sum(s["length"] for sc in scenes for s in sc["segments"])
         if have < target * 0.9:
             add_recuts(scenes, {c["id"]: c for c in usable}, target - have, notes)
+    if picked_length:   # a length was asked for: when the best moments fall short of it, the shots run longer
+        have = sum(s["length"] for sc in scenes for s in sc["segments"])
+        if have < target * 0.9:
+            stretch(scenes, {c["id"]: c for c in usable}, target - have, notes)
+            have = sum(s["length"] for sc in scenes for s in sc["segments"])
+            if have < target * 0.8:
+                notes.append(f"Asked for {target:.0f} seconds; this footage gives about {have:.0f}, using each clip for as long as it runs")
     if use == "both" and not arranged:
         # photos taken on their own, away from any filming, join the nearest scene that has film, so that
         # every photo sits between clips
@@ -1804,7 +1878,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                                  several=songs == "several", vibe=d.get("vibe"))
         notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x]
     broke = False
-    if tracks and amount in ("breaks", "little") and d.get("camera_sound", True) is not False and sync != "marks":
+    if tracks and amount in ("breaks", "little", "turns") and d.get("camera_sound", True) is not False and sync != "marks":
         tracks, broke = lay_breaks(scenes, tracks, {c["id"]: c for c in usable}, amount, track, notes)
 
     t = 0.0
@@ -2037,12 +2111,13 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
         songs = plan.get("tracks") or ([{**track, "start": 0.0, "end": None}] if track else [])
         songs = [x for x in songs if float(x.get("start") or 0) < total - 0.5]
         lanes = bool(plan.get("lanes"))  # the music was laid out by hand: it plays where it was put, and nowhere else
-        cam = f"volume={0.3 if songs else 1.0}"
+        low = 0.0 if look.get("music_amount") == "turns" else 0.3   # taking turns: the camera is silent while music plays
+        cam = f"volume={low if songs else 1.0}"
         if lanes and songs:
             # the camera's own sound comes up to full wherever no song plays, and sits under the music elsewhere
             under = "+".join(f"min(1,max(0,(t-{float(x.get('start') or 0):.3f})/{LANE_FADE}))*min(1,max(0,({total if x.get('end') is None else min(total, float(x['end'])):.3f}-t)/{LANE_FADE}))"
                              for x in songs)
-            cam = f"volume='1-0.7*min(1,{under})':eval=frame"
+            cam = f"volume='1-{1 - low}*min(1,{under})':eval=frame"
         mix, labels = [f"[0:a]{cam}[cam]"], ["[cam]"]
         n_in = 1
         for k, x in enumerate(songs):  # each song plays its part; one hands over to the next
@@ -2193,7 +2268,7 @@ def style_amount(style: str | None, cfg: dict | None = None) -> str | None:
     if style == "cinematic":
         how = (cfg if cfg is not None else config.load()).get("music_amount", "breaks")
         return how if how in ("breaks", "full", "vary") else "breaks"
-    return "little" if style == "vlog" else "none"
+    return "turns" if style == "vlog" else "none"
 
 
 def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop, span_days: float | None = None,
@@ -2241,10 +2316,25 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
             try:
                 if len(ids) < 2:
                     raise ValueError(f"{title}: not enough usable clips for a video")
-                plan = plan_story(None, target, clip_ids=ids, title=title, shape=one_shape if made_from != "photos" else None,
-                                  amount="breaks" if style_how == "vary" else style_how)
-                plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
-                res["stories"].append(render_story(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
+                group_shapes: list[str | None] = [one_shape]
+                if not one_shape and made_from != "photos":     # horizontal film together, vertical film together, never mixed
+                    count = shapes_of([c for c in clips if c["id"] in set(ids)])
+                    group_shapes = [k for k in ("wide", "tall") if count[k] >= 2] or [None]
+                made_here = 0
+                for shp in group_shapes:
+                    try:
+                        plan = plan_story(None, target, clip_ids=ids, title=f"{title} (vertical)" if shp == "tall" and len(group_shapes) > 1 else title,
+                                          shape=shp if made_from != "photos" else None, amount="breaks" if style_how == "vary" else style_how)
+                    except ValueError:
+                        if made_here or shp is group_shapes[-1] and not made_here:
+                            if not made_here:
+                                raise
+                        continue
+                    plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
+                    res["stories"].append(render_story(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
+                    made_here += 1
+                if not made_here:
+                    raise ValueError(f"{title}: not enough usable clips of one shape for a video")
                 todo = [s for s in todo if s not in g]
             except ValueError as e:     # no video of the group: its shoots still get their own below
                 res["story_notes"].append(str(e))
@@ -2277,10 +2367,8 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                     with db.session() as con:
                         vids = [c for c in db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? AND kind='video'", (sid,))) if _usable(c)]
                     n = shapes_of(vids)
-                    if n["tall"] >= 2 and n["wide"] >= 2:
-                        shapes = ["wide", "tall"]
-                    elif n["tall"] >= 2 and not n["wide"]:
-                        shapes = ["tall"]
+                    if n["tall"] >= 2 or n["wide"] >= 2:    # each shape on its own, never mixed
+                        shapes = [k for k in ("wide", "tall") if n[k] >= 2]
                 plan = None
                 how = style_how
                 if how == "vary":   # a different amount of music from one story to the next
@@ -3171,7 +3259,7 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     if tid:
         track = pick_track(0, int(tid))
         if not track or not Path(track["path"]).exists():
-            raise ValueError("That song is no longer in the music library")
+            raise ValueError("That song's file is no longer where it was, and the library holds no other copy of it. Choose another song, or add its folder again in the Music library.")
     sync = edit.get("sync") if edit.get("sync") in SYNCS else "off"
     notes = []
     old_render = old.get("render") or {}
@@ -3190,7 +3278,7 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
                 continue
             song = pick_track(0, int(ln["track_id"]))
             if not song or not Path(song["path"]).exists():
-                raise ValueError("A song in this edit is no longer in the music library")
+                raise ValueError("A song in this edit has lost its file, and the library holds no other copy of it. Choose another song for that stretch.")
             if ln.get("offset") is not None:
                 off = max(0.0, float(ln["offset"]))
             elif was_ and was_["id"] == song["id"]:   # the same song comes back where it would have been by then

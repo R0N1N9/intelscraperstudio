@@ -33,7 +33,7 @@ def _defaults() -> dict:
         "index_photo_stories": False,
         "story_recuts": True,   # a long clip gives more than one cut when the story would otherwise run short
         "music_playlists": True,    # prefer a song you added to a playlist around when the footage was shot
-        "story_span_days": 0,       # an automatic video takes: 0 = one shoot; else every shoot within this many days
+        "story_span_days": 3,       # an automatic video takes: 0 = one shoot; else every shoot within this many days
         "story_seconds": 0,         # how long an automatic video is; 0 = as long as the footage makes it
         "story_arc": True,          # scenes open wide, kinds of shot alternate, the video ends on people leaving
         "title_color": "",          # the colour of titles set on the picture, as #RRGGBB; empty = white
@@ -43,6 +43,7 @@ def _defaults() -> dict:
         "story_bars": False,        # cinema bars (2.39:1) on automatic videos
         "story_words": "none",      # none | title | stamps | both: words set on the picture of automatic stories
         "music_amount": "breaks",   # breaks | full | little | vary: how much of a story the music covers
+        "defaults_v": 0,             # which round of changed defaults this setup has been moved to
         "story_shapes": "both",      # both | wide | tall: which shapes automatic videos are made in
         "story_style": "cinematic",  # cinematic | vlog | raw: how much the music carries an automatic video
         "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one

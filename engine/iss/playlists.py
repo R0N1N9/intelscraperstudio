@@ -238,9 +238,12 @@ def _names(t: dict) -> list[tuple[str, str]]:
 
 def library_duplicates() -> dict[int, int]:
     """Songs that are in the music library twice (the same title and artist, the same length to within two
-    seconds): each extra copy's id, and the id of the copy that is used. The first one imported is the one used."""
+    seconds): each extra copy's id, and the id of the copy that is used. The first one imported whose file is still
+    there is the one used."""
     with db.session() as con:
         tracks = db.rows(con.execute("SELECT id, title, path, tags, duration FROM tracks ORDER BY id"))
+    # a copy whose file is still there is the one used; one whose file is gone stands behind it
+    tracks.sort(key=lambda t: (not Path(t["path"]).exists(), t["id"]))
     seen: dict[tuple[str, str], list[dict]] = {}
     out: dict[int, int] = {}
     for t in tracks:

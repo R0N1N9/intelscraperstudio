@@ -287,6 +287,10 @@ function dictation(btn, box) {
       try {
         const r = await fetch('/api/dictate', { method: 'POST', body: blob });
         const j = await r.json();
+        if (r.status === 409) {     // the speech model is not on this computer yet
+          if (confirm(`${j.detail}\n\nDownload it now? It is fetched once and kept on this computer.`)) { await api('/speech/install', { method: 'POST' }); toast('Downloading the speech model. Press Dictate again when that task is done.'); pollJobs(true); }
+          idle(); return;
+        }
         if (!r.ok) throw new Error(j.detail || 'That could not be written down');
         if (j.text) { box.value = (box.value.trim() ? box.value.trim() + ' ' : '') + j.text; box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); }
         else toast('No words were heard. Try again a little closer to the microphone.');
@@ -299,7 +303,7 @@ function dictation(btn, box) {
 }
 window.dictation = dictation;
 const SHAPE_OPTS = [['both', 'horizontal, and vertical reels too'], ['wide', 'horizontal only'], ['tall', 'vertical reels only']];
-const STYLE_OPTS = [['cinematic', 'cinematic music video'], ['vlog', 'vlog (camera sound, little music)'], ['raw', 'raw (no music)']];
+const STYLE_OPTS = [['cinematic', 'cinematic music video'], ['vlog', 'vlog (music and camera sound take turns)'], ['raw', 'raw (no music)']];
 const LEN_OPTS = [[0, 'as long as the footage makes it'], [15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes']];
 function autoHtml(c, id) {
   const span = +(c.story_span_days || 0), secs = +(c.story_seconds || 0);
@@ -1311,7 +1315,7 @@ async function albumsDialog() {
   const body = $('[data-body]', bg);
   let albums = [];
   try { albums = (await api('/photos/albums')).albums; } catch (e) { body.textContent = e.message; return; }
-  const songs = state.tracks.filter((t) => t.status === 'analyzed');
+  const songs = state.tracks.filter((t) => t.status === 'analyzed' && !t.dup_of && !t.missing);
   const list = () => {
     body.innerHTML = albums.length ? `<div class="alb-grid">${albums.map((a, i) => `<button class="alb" data-alb="${i}"><img src="/api/clips/${a.cover}/thumb" alt="" loading="lazy"><b>${esc(a.title)}</b><small class="dim">${plural(a.count, 'photo')} · ${a.picks.length} picked${a.in_park ? ' · national park' : ''}</small></button>`).join('')}</div>` : '<div class="empty"><b>No albums yet</b><span>An album needs at least three photos taken around the same time.</span></div>';
     $$('[data-alb]', body).forEach((b) => (b.onclick = () => open(albums[+b.dataset.alb])));
@@ -1563,7 +1567,7 @@ async function recutPanel(v, id) {
   const track = plan.track;
   const photos = plan.scenes.some((sc) => sc.segments.some((g) => g.kind === 'photo'));
   if (!state.tracks.length) { try { state.tracks = await api('/music'); } catch { /* the list stays empty */ } }
-  const songs = state.tracks.filter((x) => x.status === 'analyzed');
+  const songs = state.tracks.filter((x) => x.status === 'analyzed' && !x.dup_of && !x.missing);
   let around = [];
   try { around = (await api(`/stories/${id}/songs`)).songs.filter((x) => x.track_id !== plan.track?.id); } catch { /* the plain list still works */ }
   const aroundIds = new Set(around.map((x) => x.track_id));
@@ -1911,7 +1915,7 @@ async function drawPlaylists() {
       const box = $('#plFootList');
       let r;
       try { r = await api('/playlists/footage?days=' + (state.plDays ?? 3)); } catch (e) { box.textContent = e.message; return; }
-      const songs = state.tracks.filter((t) => t.status === 'analyzed');
+      const songs = state.tracks.filter((t) => t.status === 'analyzed' && !t.dup_of && !t.missing);
       box.innerHTML = r.songs.length ? r.songs.map((s) => `<div class="pl-song pl-foot"><span class="mono dim">${esc(s.added_on)}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)} · ${esc(s.playlist)}${s.also.length ? ` · first of ${s.also.length + 1} adds` : ''}${s.matched_by === 'title' ? ' · tied by title only' : ''}</span><small class="dim" style="display:block">${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(s.first)}${fmtDate(s.last) !== fmtDate(s.first) ? ' to ' + fmtDate(s.last) : ''}</small></span>
         <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${s.track_id ? `<button class="btn sm key" data-plmake="${s.id}">Make a video with this song</button>` : `${s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ''}${songs.length ? `<select class="input sm" data-plsong="${s.id}" style="width:auto;max-width:180px" aria-label="A song from your library to use instead"><option value="">A song that suits it</option>${songs.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}</select>` : ''}<button class="btn sm" data-plmake="${s.id}" title="This song is not in your music library, so the video uses the song you pick here, or one that suits the footage">Make a video of that time</button>`}</span></div>`).join('')
         : '<span class="dim" style="font-size:12.5px">No song was added to a playlist that close to anything in the library. Try a wider time.</span>';
@@ -2001,7 +2005,7 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use.</span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again.</span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use.</span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
   $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
   if (state.trackFoot && $(`[data-footbox="${state.trackFoot}"]`, el)) drawTrackFoot(state.trackFoot);
   wireTap(el);

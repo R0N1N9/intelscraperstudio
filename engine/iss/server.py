@@ -69,6 +69,11 @@ async def _lifespan(_app):
         except Exception:
             pass
     threading.Thread(target=_playlist_info, daemon=True).start()
+    try:    # one video from footage within three days became the default: move a setup still on the old default over, once
+        if int(config.load().get("defaults_v") or 0) < 1:
+            config.save({"defaults_v": 1, **({"story_span_days": 3} if not config.load().get("story_span_days") else {})})
+    except Exception:
+        pass
     if int(config.load().get("judged") or 0) < analyze.JUDGED:
         try:  # the scoring rules changed: score the clips already in the catalog again (seconds, nothing is decoded)
             analyze.rejudge()
@@ -2020,8 +2025,11 @@ def playlists_refresh():
 @app.post("/api/dictate")
 async def dictate(request: Request):
     """Turn a short recording from the microphone into text, on this PC. The body is the recording."""
-    if not speech.ready():
-        raise HTTPException(400, "Dictation uses the app's own speech recognition, which is not set up yet. Set it up once on the A-roll & B-roll screen.")
+    st = speech.status()
+    if not st["packages"]:
+        raise HTTPException(400, st.get("why") or "Dictation needs the app's speech packages. Close the app and start it with its launcher again, which installs them where the app runs.")
+    if not st["ready"]:
+        raise HTTPException(409, f"Dictation needs the app's speech model (about {speech.DOWNLOAD_MB} MB), which is not on this computer yet.")
     data = await request.body()
     if not data or len(data) > 60 * 1024 * 1024:
         raise HTTPException(400, "No recording, or one that is too long")
@@ -2563,6 +2571,7 @@ def list_tracks():
         dup = {}
     for t in ts:
         t["dup_of"] = dup.get(t["id"])
+        t["missing"] = not Path(t["path"]).exists()     # the file was moved or deleted since it was added
         t["categories"] = music.categories(t)
         t["tags"] = t["tags"] or {}
         t["marks"] = t["marks"] or []

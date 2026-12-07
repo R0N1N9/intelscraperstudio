@@ -252,7 +252,7 @@ export function install(ctx) {
     const v = $('#v-editor');
     const e = state.ed;
     const total = e.segs.reduce((a, s) => a + s.length, 0);
-    const songs = state.tracks.filter((t) => t.status === 'analyzed');
+    const songs = state.tracks.filter((t) => (t.status === 'analyzed' && !t.dup_of && !t.missing) || t.id === state.ed?.track_id);
     const usable = e.clips.filter((c) => c.usable);
     const sel = e.segs[e.sel];
     const sc = sel && e.byId[sel.clip_id];
