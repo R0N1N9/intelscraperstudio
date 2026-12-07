@@ -329,6 +329,7 @@ function summary(j) {
   if (j.kind === 'listen') return `Listened to ${plural(r.listened, 'clip')} · ${r.a} A-roll · ${r.b} B-roll${r.missing?.length ? ` · ${r.missing.length} not found` : ''}`;
   if (j.kind === 'voice') return 'The voice is ready';
   if (j.kind === 'sort') return `${plural(r.photos, 'photo')} sorted · ${plural(r.sets, 'set')} of similar shots${r.in_parks ? ` · ${r.in_parks} files in national parks or NPS sites` : ''}`;
+  if (j.kind === 'clip') return `Saved ${r.seconds} s to ${r.path}`;
   if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
   if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
@@ -500,7 +501,26 @@ function drawDetail() {
       ${c.similar_to ? `<dt>Duplicate of</dt><dd>${esc(state.clips.find((x) => x.id === c.similar_to)?.src_name || '#' + c.similar_to)}</dd>` : ''}
     </dl>
     <div style="display:flex;gap:8px"><button class="btn" style="flex:1;justify-content:center" id="dX">✕ Reject <kbd>X</kbd></button><button class="btn primary" style="flex:1;justify-content:center" id="dK">✓ Keep <kbd>K</kbd></button></div>
-    <div class="row-sw"><button class="btn ghost sm" id="dU" ${c.user_verdict ? '' : 'disabled'}>Use the engine's call</button><button class="btn ghost sm" id="reveal">Show file</button></div>`;
+    <div class="row-sw"><button class="btn ghost sm" id="dU" ${c.user_verdict ? '' : 'disabled'}>Use the engine's call</button><button class="btn ghost sm" id="reveal">Show file</button></div>
+    <div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:10px"><span class="eyebrow">Export this clip</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><select class="input sm" id="cxPart" aria-label="Which part" style="width:auto">${c.best_end ? '<option value="best">Best moment</option>' : ''}<option value="whole">Whole clip</option></select>
+        <select class="input sm" id="cxShape" aria-label="Shape" style="width:auto">${[['16:9', 'Wide 16:9'], ['9:16', 'Vertical 9:16'], ['1:1', 'Square']].map(([k, l]) => `<option value="${k}" ${(state.cxShape || '16:9') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="btn sm primary" id="cxGo" ${c.status === 'analyzed' ? '' : 'disabled'}>Export</button></div>
+      <span class="dim" id="cxOut" style="font-size:12px;overflow-wrap:anywhere">A new 1080p video file in Clips inside your Stories folder. The original is not changed.</span></div>`;
+  $('#cxShape').onchange = (e) => { state.cxShape = e.target.value; };
+  $('#cxGo').onclick = async (e) => {
+    const btn = e.target, out = $('#cxOut'); btn.disabled = true;
+    try {
+      let j = await api(`/clips/${c.id}/export`, { method: 'POST', body: { part: $('#cxPart').value, aspect: $('#cxShape').value } });
+      out.textContent = 'Exporting…'; pollJobs(true);
+      while (!['done', 'error', 'cancelled'].includes(j.status)) { await new Promise((r) => setTimeout(r, 700)); j = await api('/jobs/' + j.id); }
+      if (!out.isConnected) { if (j.status === 'done') toast('Clip exported to ' + j.result.path); return; }
+      if (j.status !== 'done') { out.textContent = j.error || 'Stopped before it finished.'; btn.disabled = false; return; }
+      out.innerHTML = `Saved ${j.result.seconds} s to <span class="mono">${esc(j.result.path)}</span> <button class="btn ghost sm" id="cxShow">Show file</button>`;
+      $('#cxShow').onclick = () => api('/exports/reveal', { method: 'POST', body: { path: j.result.path } }).catch((err) => toast(err.message));
+      btn.disabled = false; toast('Clip exported');
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  };
   $('#dK').onclick = () => setVerdict('keep');
   $('#dX').onclick = () => setVerdict('reject');
   $('#dU').onclick = () => setVerdict(null);
@@ -676,6 +696,7 @@ function drawPhotoDetail() {
       ${c.set_size > 1 ? `<span>${c.pick ? `★ Picked as the best of ${c.set_size} similar shots` : `One of ${c.set_size} similar shots`} <button class="btn ghost sm" id="pShowSet">${state.pset ? 'Show all photos' : 'Show the set'}</button></span>` : ''}
     </div>
     <div style="display:flex;gap:8px"><button class="btn" style="flex:1;justify-content:center" id="pX">✕ Reject <kbd>X</kbd></button><button class="btn primary" style="flex:1;justify-content:center" id="pK">✓ Keep <kbd>K</kbd></button></div>
+    <button class="btn" id="pQuick" style="justify-content:center" ${c.status === 'analyzed' ? '' : 'disabled'} title="Save this photo, with its edits, as a new full-size JPEG in your Photos folder. More sizes are further down.">Export this photo</button>
     <div class="sep"></div>
     <div class="row-sw"><span class="eyebrow">Edit</span><button class="btn ghost sm" id="pReset">Reset</button></div>
     <div class="row-sw"><span><b style="font-weight:500">Auto enhance</b><br><span class="dim" style="font-size:12px">Gentle white balance, tonal range and clarity</span></span><button class="switch" role="switch" id="pAuto" aria-checked="${e.auto}" aria-label="Auto enhance"></button></div>
@@ -737,6 +758,7 @@ function drawPhotoDetail() {
   if ($('#pShowSet')) $('#pShowSet').onclick = () => { state.pset = state.pset ? null : c.set_id; state.psel = state.pset ? pVisible().findIndex((x) => x.id === c.id) : state.photos.filter((x) => state.pfilter === 'all' || x.final === state.pfilter).findIndex((x) => x.id === c.id); render.photos(); };
   $('#pK').onclick = () => setPhotoVerdict('keep');
   $('#pX').onclick = () => setPhotoVerdict('reject');
+  if ($('#pQuick')) $('#pQuick').onclick = () => { const b = $('[data-export="full"]', el); if (b) { b.click(); b.scrollIntoView({ block: 'nearest' }); } };
   $$('[data-export]', el).forEach((b) => (b.onclick = async () => {
     b.disabled = true;
     try { await api(`/photos/${c.id}/edit`, { method: 'PUT', body: read() }); c.exported = await api(`/photos/${c.id}/export`, { method: 'POST', body: { size: b.dataset.export } }); $('#pOut').innerHTML = exportedBlock(c.exported); wireExported(c); toast('Exported. Your original is unchanged.'); }

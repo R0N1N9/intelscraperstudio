@@ -157,6 +157,32 @@ def test_shaky_clip_with_a_steady_moment(home, tmp_path):
     vids = c2.get("/api/clips/videos").json()
     assert len(vids) == 1 and vids[0]["shoot_name"] and vids[0]["final"] == "reject"
 
+    # export that clip straight from Review: its best moment as a new file, the original untouched
+    from iss import jobs
+    config.save({"stories_root": str(tmp_path / "Stories")})
+    src = Path(c["path"]).read_bytes()
+
+    def wait(job):
+        for _ in range(900):
+            j = jobs.get(job["id"])
+            if j["status"] in jobs.FINISHED:
+                return j
+            __import__("time").sleep(0.2)
+
+    assert c2.post(f"/api/clips/{c['id']}/export", json={"part": "middle"}).status_code == 400
+    assert c2.post("/api/clips/99999/export", json={}).status_code == 404
+    j = wait(c2.post(f"/api/clips/{c['id']}/export", json={"part": "best", "aspect": "9:16"}).json())
+    assert j["status"] == "done", j
+    out = Path(j["result"]["path"])
+    assert out.parent == tmp_path / "Stories" / "Clips" and out.name == "C0001 best moment vertical.mp4"
+    info = media.inspect(out)
+    assert (info["width"], info["height"]) == (1080, 1920)
+    assert abs(info["duration"] - (c["best_end"] - c["best_start"])) < 0.3 and abs(j["result"]["seconds"] - info["duration"]) < 0.3
+    j = wait(c2.post(f"/api/clips/{c['id']}/export", json={"part": "whole"}).json())
+    assert j["status"] == "done" and abs(media.inspect(Path(j["result"]["path"]))["duration"] - 8) < 0.3
+    assert c2.post("/api/exports/reveal", json={"path": c["path"]}).status_code == 404   # only the app's own exports
+    assert Path(c["path"]).read_bytes() == src
+
 
 def test_film_first_then_photo_compilations_and_recut(cards, home, tmp_path):
     from iss import config, jobs, music, story

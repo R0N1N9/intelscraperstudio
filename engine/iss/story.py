@@ -721,6 +721,46 @@ def _edited_photo(seg: dict, out: Path) -> str:
     return seg["path"]
 
 
+CLIP_PARTS = {"best": "best moment", "whole": "whole clip"}
+
+
+def export_clip(clip_id: int, part: str = "best", aspect: str = "16:9", progress: Progress = _noop) -> dict:
+    """One clip as a finished video file, straight from Review: its best moment or all of it, in any of the shapes.
+    The original is only read; the new file goes into Clips inside the Stories folder."""
+    import tempfile
+    if part not in CLIP_PARTS or aspect not in SIZES:
+        raise ValueError(f"part must be one of {sorted(CLIP_PARTS)} and aspect one of {sorted(SIZES)}")
+    with db.session() as con:
+        c = db.row(con.execute("SELECT * FROM clips WHERE id=? AND kind='video'", (clip_id,)).fetchone())
+    if not c:
+        raise ValueError("No such clip")
+    if not Path(c["path"]).exists():
+        raise ValueError("The clip is not reachable. Is its drive connected?")
+    root = Path(config.load()["stories_root"])
+    if c.get("source_root") and root.resolve().is_relative_to(Path(c["source_root"]).resolve()):
+        raise ValueError("The Stories folder is on the drive the footage came from. "
+                         "Choose a folder on this PC in Settings so the drive stays untouched.")
+    whole = float(c["duration"] or 0)
+    a, b = (float(c["best_start"] or 0), float(c["best_end"])) if part == "best" and c.get("best_end") else (0.0, whole)
+    if b - a < 0.2:
+        raise ValueError("That clip is too short to export")
+    seg = {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "start": a, "length": b - a,
+           "log": media.is_log(c["color_profile"])}
+    folder = root / "Clips"
+    folder.mkdir(parents=True, exist_ok=True)
+    shape = {"9:16": " vertical", "1:1": " square"}.get(aspect, "")
+    out = ingest._free_name(folder / f"{_safe_name(Path(c['src_name']).stem)} {CLIP_PARTS[part]}{shape}.mp4")
+    progress(0, 2, f"Cutting {c['src_name']}")
+    with tempfile.TemporaryDirectory(prefix="iss-clip-") as work:
+        cut = Path(work) / "clip.mkv"
+        _render_segment(seg, cut, 0, 0, {"aspect": aspect})
+        progress(1, 2, "Writing the file")
+        media.run([media.tool("ffmpeg"), "-v", "error", "-y", "-i", str(cut), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                   "-movflags", "+faststart", str(out)], timeout=600)
+    progress(2, 2, "Clip exported")
+    return {"path": str(out), "seconds": round(b - a, 2), "part": part, "aspect": aspect, "clip": c["src_name"]}
+
+
 def _safe_name(s: str) -> str:
     return " ".join("".join(ch if ch.isalnum() or ch in " -_.," else " " for ch in s).split())[:80] or "Story"
 

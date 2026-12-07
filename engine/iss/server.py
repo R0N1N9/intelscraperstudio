@@ -861,6 +861,39 @@ def video(cid: int):
         return FileResponse(_clip_file(cid, "path"), media_type="video/mp4")
 
 
+class ClipExportIn(BaseModel):
+    part: str = "best"      # best | whole
+    aspect: str = "16:9"    # 16:9 | 9:16 | 1:1
+
+
+@app.post("/api/clips/{cid}/export")
+def export_clip(cid: int, body: ClipExportIn | None = None):
+    """One clip as a finished video file (its best moment, or all of it). The original is only read."""
+    body = body or ClipExportIn()
+    if body.part not in story.CLIP_PARTS or body.aspect not in story.SIZES:
+        raise HTTPException(400, f"part must be one of {sorted(story.CLIP_PARTS)} and aspect one of {sorted(story.SIZES)}")
+    with db.session() as con:
+        c = con.execute("SELECT src_name FROM clips WHERE id=? AND kind='video'", (cid,)).fetchone()
+    if not c:
+        raise HTTPException(404, "No such clip")
+    return jobs.submit("clip", f"Exporting {c[0]}", lambda p: story.export_clip(cid, body.part, body.aspect, p))
+
+
+class PathIn(BaseModel):
+    path: str
+
+
+@app.post("/api/exports/reveal")
+def reveal_export(body: PathIn):
+    """Show a file the app exported. Only files inside the Stories and Photos folders."""
+    f = Path(body.path).resolve()
+    roots = [Path(config.load()[k]).resolve() for k in ("stories_root", "photos_root")]
+    if not f.exists() or not any(f.is_relative_to(r) for r in roots):
+        raise HTTPException(404, "That file is not in the Stories or Photos folder")
+    _reveal(f)
+    return {"ok": True}
+
+
 @app.post("/api/clips/{cid}/reveal")
 def reveal(cid: int):
     """Show the original file in Explorer / Finder."""

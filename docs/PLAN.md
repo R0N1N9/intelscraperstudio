@@ -190,3 +190,5 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   folder over yourself.
 - **Time range**: the strip always spans the first to the last photo of the shoot or library in view, so a library
   that spans years has coarse bars; pick a shoot first for a finer strip.
+- **Exporting one clip** re-encodes it to 1080p at 30 fps like a story does; it is not a copy at the camera's own
+  resolution. Log footage gets the same quick normalise as previews, not a LUT.
