@@ -166,3 +166,5 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   It has not been judged by ear in testing (only measured: level, tempo, length), so expect plain results.
 - **Voice recording** uses the browser's microphone, which works on the app's own address (127.0.0.1). It was
   tested with a simulated microphone, not a real one. A take that runs past its line is sped up by at most 12%.
+- **Cut marks** are taken at the moment the tap reaches the browser, with no correction for reaction time or
+  audio output delay (Bluetooth speakers can add a noticeable one). Snap to beat or half speed helps.

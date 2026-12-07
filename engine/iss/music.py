@@ -304,6 +304,42 @@ def set_tempo(track_id: int, how: str) -> float:
         return bpm
 
 
+MARK_GAP = 0.2   # two cut marks closer than this are one tap
+MARK_MAX = 600
+
+
+def set_marks(track_id: int, marks: list[float]) -> list[float]:
+    """Save the moments of a song where you want cuts to happen (seconds from its start)."""
+    with db.session() as con:
+        r = db.row(con.execute("SELECT duration FROM tracks WHERE id=?", (track_id,)).fetchone())
+        if not r:
+            raise ValueError("No such song")
+        end = float(r["duration"] or 0) or 1e9
+        out: list[float] = []
+        for x in sorted(float(x) for x in marks):
+            if x != x or not 0.05 <= x <= end - 0.05:  # not a number, or at the very start or end
+                continue
+            if not out or x - out[-1] >= MARK_GAP:
+                out.append(round(x, 3))
+        out = out[:MARK_MAX]
+        con.execute("UPDATE tracks SET marks=? WHERE id=?", (db.dumps(out) if out else None, track_id))
+    return out
+
+
+def grid_marks(track_id: int, every: str) -> list[float]:
+    """Cut marks to start from: every beat, every N beats, or where each section begins."""
+    with db.session() as con:
+        r = db.row(con.execute("SELECT beats, sections FROM tracks WHERE id=?", (track_id,)).fetchone())
+    if not r:
+        raise ValueError("No such song")
+    if every == "sections":
+        return [float(x["start"]) for x in (r["sections"] or [])][1:]
+    n = {"beat": 1, "beat2": 2, "bar": 4, "bar2": 8}.get(every)
+    if not n:
+        raise ValueError("every must be beat, beat2, bar, bar2 or sections")
+    return [float(b) for b in (r["beats"] or [])[n::n]]
+
+
 def scan_folder(folder: str | Path) -> list[Path]:
     out = []
     for dirpath, dirnames, filenames in os.walk(folder):

@@ -1,11 +1,11 @@
 // The video editor, post approval, schedule and blog screens. Nothing here uploads anything:
 // posting is done by you, on the platform's own page, with the caption already copied.
 export function install(ctx) {
-  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON } = ctx;
+  const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS } = ctx;
 
   const LOOK_NAMES = { '': 'Natural', warm: 'Warm', cool: 'Cool', vivid: 'Vivid', bw: 'Black & white' };
   const ASPECT_NAMES = { '16:9': 'Widescreen 16:9', '9:16': 'Vertical 9:16', '1:1': 'Square 1:1' };
-  const SYNC_NAMES = { off: 'Ignore the beat', loose: 'Nudge onto nearby beats', tight: 'Every cut on a beat', energy: 'Follow the energy' };
+  const SYNC_NAMES = { ...Object.fromEntries(SYNCS.map(([k, n]) => [k, n])), off: 'Ignore the beat', loose: 'Nudge onto nearby beats', tight: 'Every cut on a beat' };
   const thumbOf = (p) => `/api/posts/${p.id}/thumb?v=${encodeURIComponent(p.thumb || '')}`;
   const localInput = (iso) => { if (!iso) return ''; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
   const tagsIn = (s) => s.split(/[\s,]+/).filter(Boolean);

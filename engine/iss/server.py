@@ -121,8 +121,8 @@ class Settings(BaseModel):
 def put_config(s: Settings):
     if s.story_mode not in (None, "recommended", "mine"):
         raise HTTPException(400, "story_mode must be recommended or mine")
-    if s.music_sync not in (None, "off", "loose", "tight", "energy"):
-        raise HTTPException(400, "music_sync must be off, loose, tight or energy")
+    if s.music_sync is not None and s.music_sync not in story.SYNCS:
+        raise HTTPException(400, f"music_sync must be one of {', '.join(story.SYNCS)}")
     return config.save({k: v for k, v in s.model_dump().items() if v is not None})
 
 
@@ -360,6 +360,7 @@ class FindStoryIn(BaseModel):
     photo_seconds: float | None = None  # how long each photo is held
     shutter: bool = False               # a camera shutter sound where each photo comes in
     generate: str | None = None         # a vibe: compose a new backing track for this video
+    sync: str | None = None             # how cuts follow the song; None = as set in Settings
 
 
 @app.post("/api/find/story")
@@ -371,10 +372,12 @@ def find_story(body: FindStoryIn):
 
     if body.generate is not None and body.generate not in music.VIBES:
         raise HTTPException(400, f"generate must be one of {music.VIBES}")
+    if body.sync is not None and body.sync not in story.SYNCS:
+        raise HTTPException(400, f"sync must be one of {', '.join(story.SYNCS)}")
 
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
-                                photo_seconds=body.photo_seconds, shutter=body.shutter)
+                                photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -1196,18 +1199,38 @@ def photos_export(sid: int, body: ExportIn | None = None):
 def list_tracks():
     music.fill_tags()
     with db.session() as con:
-        ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, bpm_auto, energy, sections, vibe, also, vibe_auto, "
+        ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, bpm_auto, energy, sections, vibe, also, vibe_auto, marks, "
                                  "vibe_scores, features, tags, status, error FROM tracks ORDER BY title COLLATE NOCASE"))
+        made = db.rows(con.execute("SELECT id, title, duration, track_id, plan FROM stories WHERE track_id IS NOT NULL ORDER BY id"))
+    used: dict[int, list[dict]] = {}  # the part of each song that your videos play
+    for s in made:
+        start = float(((s["plan"] or {}).get("track") or {}).get("offset") or 0)
+        used.setdefault(s["track_id"], []).append({"story": s["id"], "title": s["title"], "start": round(start, 2),
+                                                   "end": round(start + float(s["duration"] or 0), 2)})
     for t in ts:
         t["categories"] = music.categories(t)
         t["tags"] = t["tags"] or {}
+        t["marks"] = t["marks"] or []
+        t["used"] = used.get(t["id"], [])
     return ts
+
+
+@app.get("/api/music/{tid}/beats")
+def track_beats(tid: int):
+    """A song's beat grid, for snapping taps to the beat."""
+    with db.session() as con:
+        r = db.row(con.execute("SELECT beats FROM tracks WHERE id=?", (tid,)).fetchone())
+    if not r:
+        raise HTTPException(404, "No such song")
+    return {"beats": r["beats"] or []}
 
 
 class TrackIn(BaseModel):
     vibe: str | None = None
     categories: list[str] | None = None  # every category the song is filed under, main one first
     tempo: str | None = None  # "half" | "double": fix a tempo read at the wrong octave; "reset": as measured
+    marks: list[float] | None = None  # where you want cuts, in seconds from the start of the song
+    fill: str | None = None  # start the marks from a grid: beat, beat2, bar, bar2 or sections
 
 
 @app.patch("/api/music/{tid}")
@@ -1231,7 +1254,13 @@ def update_track(tid: int, body: TrackIn):
             music.set_tempo(tid, body.tempo)
         except ValueError as e:
             raise HTTPException(404, str(e))
-    return {"ok": True}
+    out = {"ok": True}
+    if body.marks is not None or body.fill is not None:
+        try:
+            out["marks"] = music.set_marks(tid, music.grid_marks(tid, body.fill) if body.fill is not None else body.marks)
+        except ValueError as e:
+            raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    return out
 
 
 class GenerateIn(BaseModel):

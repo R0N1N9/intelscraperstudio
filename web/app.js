@@ -815,11 +815,12 @@ render.stories = () => {
 const audio = new Audio();
 let playingTrack = null;
 audio.onended = () => { playingTrack = null; drawTracks(); };
+audio.onpause = audio.onplay = () => { const b = $('#tapPlay'); if (b) b.textContent = playingTrack !== state.tapping || audio.paused ? '▶ Play' : '❚❚ Pause'; };
 audio.ontimeupdate = () => drawPlayhead();
 function playFrom(id, seconds) {
   const go = () => { audio.currentTime = seconds; audio.play().catch(() => toast('This file type can’t play in the browser, but it was still analyzed.')); };
   if (playingTrack === id && audio.src) { go(); return; }
-  playingTrack = id;
+  playingTrack = state.lastTrack = id;
   audio.src = `/api/music/${id}/audio`;
   if (seconds > 0) audio.addEventListener('loadedmetadata', go, { once: true }); else go();
 }
@@ -863,7 +864,7 @@ render.music = () => {
       <button class="btn" id="genGo">${ICON.spark} Compose a track</button>
     </div>
     <div data-jobs="compose music" hidden></div>
-    <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there.</span>
+    <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there; <kbd>Space</kbd> pauses and plays.</span>
     <div class="panel"><div class="tracks" id="trackList"></div></div>`;
   $('#genGo').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await api('/music/generate', { method: 'POST', body: { vibe: $('#genVibe').value, seconds: +$('#genLen').value } }); toast('Composing. The new track appears in the list when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
@@ -913,13 +914,14 @@ async function fileSong(t, how, to) {
   } catch (e) { toast(e.message); }
 }
 
-function ribbon(t) {
+const marksHtml = (t) => (t.marks || []).map((m, i) => `<b class="mk" data-mark="${i}" style="left:${(m / (t.duration || 1)) * 100}%" title="Cut at ${fmtDur(m)} (${m.toFixed(1)} s). Click to remove"></b>`).join('');
+function ribbon(t, big = false) {
   const d = t.duration || 1;
   const e = t.energy || [];
   const n = 80;
   const curve = Array.from({ length: n }, (_, i) => { const a = Math.floor((i / n) * e.length), b = Math.max(a + 1, Math.floor(((i + 1) / n) * e.length)); const s = e.slice(a, b); return s.length ? s.reduce((x, y) => x + y, 0) / s.length : 0; });
   const secs = (t.sections || []).map((s) => `<span class="sec" style="left:${(s.start / d) * 100}%;width:${((s.end - s.start) / d) * 100}%;background:rgba(232,176,74,${(0.05 + s.energy * 0.22).toFixed(2)})" title="${esc(s.name)} · ${fmtDur(s.start)}–${fmtDur(s.end)}">${(s.end - s.start) / d > 0.09 ? esc(s.name) : ''}</span>`).join('');
-  return `<div class="ribbon" data-seek="${t.id}" role="slider" tabindex="0" aria-label="Position in ${esc(t.title)}" aria-valuemin="0" aria-valuemax="${Math.round(d)}" aria-valuenow="0"><i class="ph" hidden></i><span class="at" hidden></span>${secs}<div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div></div>`;
+  return `<div class="ribbon ${big ? 'big' : ''}" data-seek="${t.id}" role="slider" tabindex="0" aria-label="Position in ${esc(t.title)}" aria-valuemin="0" aria-valuemax="${Math.round(d)}" aria-valuenow="0"><i class="ph" hidden></i><span class="at" hidden></span>${secs}${(t.used || []).map((u) => `<span class="use" style="left:${(Math.min(u.start, d) / d) * 100}%;width:${((Math.min(u.end, d) - Math.min(u.start, d)) / d) * 100}%" title="Used in “${esc(u.title)}”: ${fmtDur(u.start)} to ${fmtDur(Math.min(u.end, d))}${u.end > d + 0.5 ? ' (the video runs past the end of the song)' : ''}"></span>`).join('')}<span class="mks">${marksHtml(t)}</span><div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div></div>`;
 }
 
 function drawTracks() {
@@ -939,8 +941,9 @@ function drawTracks() {
         <select class="input" data-file="${t.id}" aria-label="Move or copy ${esc(t.title)}"><option value="">Move or copy…</option><optgroup label="Move to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="move:${k}">${n}</option>`).join('')}</optgroup><optgroup label="Copy to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="copy:${k}">${n}</option>`).join('')}</optgroup></select></span>` : '<span></span>'}
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
-      ${t.status === 'analyzed' ? ribbon(t) : '<span></span>'}
-    </div>`).join('');
+      ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}`).join('');
+  wireTap(el);
   $$('[data-play]', el).forEach((b) => (b.onclick = () => {
     const id = +b.dataset.play;
     if (playingTrack === id) { audio.pause(); playingTrack = null; }
@@ -957,7 +960,7 @@ function drawTracks() {
     const tip = $('.at', r);
     r.onpointermove = (e) => { tip.hidden = false; tip.textContent = fmtDur(at(e)); tip.style.left = `${(at(e) / (t.duration || 1)) * 100}%`; if (r.dataset.down) seek(t.id, at(e)); };
     r.onpointerleave = () => { tip.hidden = true; };
-    r.onpointerdown = (e) => { r.dataset.down = '1'; r.setPointerCapture(e.pointerId); const fresh = playingTrack !== t.id; playFrom(t.id, at(e)); if (fresh) markPlaying(); };
+    r.onpointerdown = (e) => { if (e.target.dataset.mark != null) { e.preventDefault(); dropMark(t, +e.target.dataset.mark); return; } r.dataset.down = '1'; r.setPointerCapture(e.pointerId); const fresh = playingTrack !== t.id; playFrom(t.id, at(e)); if (fresh) markPlaying(); };
     r.onpointerup = () => { delete r.dataset.down; };
     r.onkeydown = (e) => { const step = e.key === 'ArrowRight' ? 5 : e.key === 'ArrowLeft' ? -5 : 0; if (!step) return; e.preventDefault(); const now = playingTrack === t.id ? audio.currentTime : 0; if (playingTrack === t.id) seek(t.id, now + step); else { playFrom(t.id, Math.max(0, step)); markPlaying(); } };
   });
@@ -966,6 +969,131 @@ function drawTracks() {
     try { await api(`/music/${b.dataset.t}`, { method: 'PATCH', body: { tempo: b.dataset.tempo } }); await refreshTracks(); drawTracks(); toast(b.dataset.tempo === 'reset' ? 'Tempo back to the measured value' : 'Tempo corrected. Beats re-gridded'); } catch (e) { toast(e.message); }
   }));
 }
+
+// ---- cut marks: play a song and tap where the cuts should be
+const SYNCS = [['off', 'Off', 'cut where the clips say, ignore the beat'], ['loose', 'Loose', 'nudge cuts onto nearby beats'], ['tight', 'On the beat', 'every cut lands on a beat'],
+  ['energy', 'Follow the energy', 'on the beat, quicker where the song is louder'], ['beat', 'Every beat', 'a cut on each beat, very fast'], ['beat2', 'Every 2 beats', 'a cut on every second beat'],
+  ['bar', 'Every bar', 'a cut every 4 beats'], ['bar2', 'Every 2 bars', 'a cut every 8 beats, slow and steady'], ['marks', 'On my marks', 'cut where you tapped on the song (Music library → Mark cuts)']];
+let tapBeats = [], tapTimer = null, tapKeyAt = 0;
+const tapOrder = [];  // the marks you tapped, in the order you tapped them
+const tapHistory = [];
+const tapTrack = () => state.tracks.find((x) => x.id === state.tapping);
+function tapPanel(t) {
+  const paused = playingTrack !== t.id || audio.paused;
+  return `<div class="tap" id="tapPanel">
+    <div><b style="font-weight:500">Mark the cuts in “${esc(t.tags?.title || t.title)}”</b><br><span class="muted" style="font-size:13px">Play the song and tap on every moment you want a cut: click the big button, or press <kbd>Enter</kbd>. <kbd>Space</kbd> pauses and plays, <kbd>Backspace</kbd> removes your last mark. Click a mark on the timeline to remove it.${(t.used || []).length ? ' The amber brackets show the part of the song your videos use.' : ''} Marks are saved as you go.</span></div>
+    ${ribbon(t, true)}
+    <div class="tap-row">
+      <button class="btn" id="tapPlay">${paused ? '▶ Play' : '❚❚ Pause'}</button>
+      <button class="btn ghost sm" id="tapStart">Back to the start</button>
+      <button class="btn primary" id="tapHit">Tap for a cut <kbd>Enter</kbd></button>
+      <button class="btn ghost sm" id="tapUndo" ${tapHistory.length ? '' : 'disabled'}>Undo</button>
+      <button class="btn ghost sm" id="tapClear" ${(t.marks || []).length ? '' : 'disabled'}>Clear all</button>
+      <span class="mono" id="tapCount" style="font-size:12.5px">${plural((t.marks || []).length, 'mark')}</span>
+    </div>
+    <div class="tap-row">
+      <select class="input" id="tapRate" aria-label="Playback speed">${[[1, 'Normal speed'], [0.75, 'Slower: 75%'], [0.5, 'Half speed']].map(([v, l]) => `<option value="${v}" ${(state.tapRate || 1) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <label class="fd-check"><input type="checkbox" id="tapSnap" ${state.tapSnap ? 'checked' : ''}> Snap my taps to the nearest beat</label>
+      <select class="input" id="tapFill" aria-label="Start from a preset"><option value="">Start from a preset…</option>${[['beat', 'A mark on every beat'], ['beat2', 'A mark every 2 beats'], ['bar', 'A mark every bar (4 beats)'], ['bar2', 'A mark every 2 bars'], ['sections', 'A mark where each section starts']].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <button class="btn sm" id="tapDone">Done</button>
+    </div>
+    <span class="dim" style="font-size:12.5px">To cut a video on these marks, choose <b style="font-weight:500">On my marks</b> under “How cuts follow the music” when you make it (Find &amp; build, the editor, or Settings for every story).</span>
+  </div>`;
+}
+function drawMarks() {
+  const t = tapTrack();
+  if (!t) return;
+  $$(`#trackList [data-seek="${t.id}"] .mks`).forEach((m) => (m.innerHTML = marksHtml(t)));
+  const n = (t.marks || []).length;
+  if ($('#tapCount')) $('#tapCount').textContent = plural(n, 'mark');
+  const small = $(`#trackList [data-nmarks="${t.id}"]`);
+  if (small) small.textContent = n ? plural(n, 'cut mark') : '';
+  if ($('#tapUndo')) $('#tapUndo').disabled = !tapHistory.length;
+  if ($('#tapClear')) $('#tapClear').disabled = !n;
+}
+function setMarks(t, marks, save = true) {
+  tapHistory.push((t.marks || []).slice());
+  if (tapHistory.length > 200) tapHistory.shift();
+  t.marks = marks.slice().sort((a, b) => a - b);
+  drawMarks();
+  if (!save) return;
+  clearTimeout(tapTimer);
+  tapTimer = setTimeout(() => api(`/music/${t.id}`, { method: 'PATCH', body: { marks: t.marks } }).catch((e) => toast(e.message)), 300);
+}
+function dropMark(t, i) { const m = t.marks[i]; setMarks(t, t.marks.filter((_, j) => j !== i)); toast(`Mark at ${fmtDur(m)} removed`); }
+function addMark() {
+  const t = tapTrack();
+  if (!t) return;
+  if (playingTrack !== t.id) { playFrom(t.id, 0); drawTracks(); return; }  // the first tap starts the song
+  let at = audio.currentTime;
+  if (state.tapSnap && tapBeats.length) at = tapBeats.reduce((a, b) => (Math.abs(b - at) < Math.abs(a - at) ? b : a));
+  at = Math.round(at * 1000) / 1000;
+  if (at < 0.05 || at > (t.duration || 1e9) - 0.05 || (t.marks || []).some((m) => Math.abs(m - at) < 0.2)) return;
+  setMarks(t, [...(t.marks || []), at]);
+  tapOrder.push(at);
+  const b = $('#tapHit');
+  if (b) { b.classList.remove('hit'); void b.offsetWidth; b.classList.add('hit'); }
+}
+function dropLast() {
+  const t = tapTrack();
+  if (!t || !(t.marks || []).length) return;
+  let m;
+  while (tapOrder.length && !t.marks.includes((m = tapOrder.pop()))) m = undefined;  // skip ones already removed
+  if (m === undefined) m = t.marks[t.marks.length - 1];
+  dropMark(t, t.marks.indexOf(m));
+}
+function closeTap() { state.tapping = null; tapHistory.length = 0; tapOrder.length = 0; audio.playbackRate = audio.defaultPlaybackRate = 1; state.tapRate = 1; }
+function wireTap(el) {
+  $$('[data-tap]', el).forEach((b) => (b.onclick = async () => {
+    const id = +b.dataset.tap;
+    if (state.tapping === id) { closeTap(); drawTracks(); return; }
+    closeTap(); state.tapping = id; tapBeats = [];
+    drawTracks();
+    $('#tapPanel')?.scrollIntoView({ block: 'nearest' }); $('#tapHit')?.focus();
+    tapBeats = (await api(`/music/${id}/beats`).catch(() => ({ beats: [] }))).beats;
+  }));
+  const t = tapTrack();
+  if (!t || !$('#tapPanel')) return;
+  $('#tapPlay').onclick = () => { if (playingTrack !== t.id) playFrom(t.id, 0); else if (audio.paused) audio.play(); else audio.pause(); drawTracks(); };
+  $('#tapStart').onclick = () => { playFrom(t.id, 0); if (!$('#trackList .pbtn.on')) drawTracks(); };
+  $('#tapHit').onpointerdown = (e) => { if (e.button === 0) addMark(); };
+  $('#tapHit').onclick = (e) => { if (e.detail === 0 && Date.now() - tapKeyAt > 400) addMark(); };  // pressed by something other than the mouse or a key we saw
+  $('#tapUndo').onclick = () => { if (!tapHistory.length) return; const was = tapHistory.pop(); setMarks(t, was); tapHistory.pop(); drawMarks(); };
+  $('#tapClear').onclick = () => { setMarks(t, []); toast('All marks removed. Undo brings them back.'); };
+  $('#tapRate').onchange = (e) => { state.tapRate = +e.target.value; audio.playbackRate = audio.defaultPlaybackRate = state.tapRate; };
+  $('#tapSnap').onchange = (e) => { state.tapSnap = e.target.checked; };
+  $('#tapFill').onchange = async (e) => {
+    const how = e.target.value; e.target.value = '';
+    if (!how) return;
+    try { clearTimeout(tapTimer); const r = await api(`/music/${t.id}`, { method: 'PATCH', body: { fill: how } }); setMarks(t, r.marks, false); toast(r.marks.length ? `${plural(r.marks.length, 'mark')} placed. Click any you do not want.` : 'This song has no beats or sections to start from'); } catch (err) { toast(err.message); }
+  };
+  // after any control here is used, Enter goes back to tapping
+  ['tapPlay', 'tapStart', 'tapUndo', 'tapClear'].forEach((k) => $('#' + k).addEventListener('click', () => $('#tapHit')?.focus()));
+  ['tapRate', 'tapSnap', 'tapFill'].forEach((k) => $('#' + k).addEventListener('change', () => $('#tapHit')?.focus()));
+  $('#tapDone').onclick = () => { const n = (t.marks || []).length; closeTap(); drawTracks(); toast(n ? `${plural(n, 'cut mark')} saved for this song` : 'No marks on this song'); };
+}
+document.addEventListener('keydown', (e) => {
+  if (!state.tapping || (e.key !== 'Enter' && e.key !== 'Backspace') || e.ctrlKey || e.metaKey || e.altKey) return;
+  const panel = $('#tapPanel');
+  if (!panel || !panel.offsetParent) return;
+  const on = e.target, tag = on.tagName;
+  if (on.id !== 'tapHit' && (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(tag) || on.isContentEditable)) return;
+  e.preventDefault();
+  if (e.key === 'Backspace') { if (!e.repeat) dropLast(); return; }
+  tapKeyAt = Date.now();
+  if (!e.repeat) addMark();
+});
+// Space plays and pauses the song anywhere on the Music screen, except while typing or on another control
+const spaceIsOurs = (on) => on === document.body || on.id === 'tapHit' || on.id === 'tapPlay' || on.matches?.('#trackList [data-play], #trackList [data-seek]') || !(['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(on.tagName) || on.isContentEditable);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== ' ' || e.ctrlKey || e.metaKey || e.altKey || !$('#trackList')?.offsetParent || !spaceIsOurs(e.target)) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (playingTrack != null) { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); return; }
+  const id = state.tapping || state.lastTrack || +($('#trackList [data-play]')?.dataset.play || 0);
+  if (id && state.tracks.some((t) => t.id === id)) { playFrom(id, 0); drawTracks(); }
+});
+document.addEventListener('keyup', (e) => { if (e.key === ' ' && $('#trackList')?.offsetParent && spaceIsOurs(e.target)) e.preventDefault(); });
 
 // ------------------------------------------------------------ settings
 render.settings = () => {
@@ -988,7 +1116,7 @@ render.settings = () => {
       <div class="field"><label for="photoRoot">Photos folder: where edited photos are exported (on this PC)</label><div class="row-in"><input class="input mono" id="photoRoot" value="${esc(c.photos_root)}"><button class="btn" data-browse="photoRoot">Browse…</button></div></div>
       ${sw('swMusic', c.story_music, 'Add music to stories', 'Uses a song from your music library, cuts on its beats and keeps the camera sound quietly underneath.')}
       <div class="field"><label for="musicSync">How cuts follow the music</label><select class="input" id="musicSync" style="max-width:520px">
-        ${[['off', 'Off: cut where the clips say, ignore the beat'], ['loose', 'Loose: nudge cuts onto nearby beats'], ['tight', 'On the beat: every cut lands on a beat'], ['energy', 'Follow the energy: on the beat, quicker where the song is louder']].map(([k, n]) => `<option value="${k}" ${c.music_sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        ${SYNCS.map(([k, n, about]) => `<option value="${k}" ${c.music_sync === k ? 'selected' : ''}>${n}: ${about}</option>`).join('')}</select></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
         <div class="field"><label for="storySec">Story length (seconds)</label><input class="input" id="storySec" type="number" min="10" max="900" step="5" value="${c.story_seconds ?? 90}" style="max-width:120px"></div>
         <div class="field"><label for="sceneGap">New scene after a break of (minutes)</label><input class="input" id="sceneGap" type="number" min="1" max="240" step="1" value="${c.scene_gap_minutes ?? 20}" style="max-width:120px"></div>
@@ -1100,8 +1228,8 @@ function drawTopo() {
   m.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
 }
 
-installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES });
-const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON });
+installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS });
+const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS });
 
 // ------------------------------------------------------------ boot
 (async function boot() {

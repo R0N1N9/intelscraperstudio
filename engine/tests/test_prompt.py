@@ -288,5 +288,5 @@ def test_music_request_reaches_the_plan(shoot, tmp_path):
     plan = story.plan_story(shoot, request=prompt.interpret("cut every 4 beats"))
     lengths = [s["length"] for sc in plan["scenes"] for s in sc["segments"]]
     assert plan["sync"] == "tight" and all(abs(x - 2.0) < 0.08 for x in lengths[:-1]), lengths
-    assert plan["notes"][-1].startswith("Music: every cut on a beat (2 of 2")
+    assert plan["notes"][-1].startswith("Music: a cut every 4 beats (2 of 2")
     assert story.plan_story(shoot, request=prompt.interpret("ignore the beat"))["sync"] == "off"

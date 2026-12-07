@@ -28,7 +28,7 @@ CHOICES = {
     "order": ("chronological", "best_first", "reverse"),
     "aspect": ("16:9", "9:16", "1:1"),
     "look": ("bw", "vivid", "warm", "cool"),
-    "sync": ("off", "loose", "tight", "energy"),
+    "sync": ("off", "loose", "tight", "energy", "marks"),
 }
 BOOLS = ("music", "camera_sound")
 LISTS = ("about", "avoid")
@@ -37,6 +37,7 @@ HOURS = {"morning": (5, 12), "afternoon": (12, 17), "evening": (16, 21), "night"
 # (field, value, pattern). Earlier rules win, and the text they match is used up.
 RULES: list[tuple[str, object, str]] = [
     ("sync", "off", r"\b(?:don'?t|do not|no|without) (?:beat[ -]?sync(?:ing)?|cut(?:s|ting)? (?:on|to) the beat)\b|\bignore the beat\b|\bnot (?:on|to) the beat\b"),
+    ("sync", "marks", r"\b(?:on|to|at|use|using|follow(?:ing)?) my (?:own )?(?:cut )?(?:marks?|taps?)\b|\bwhere i (?:tapped|marked)\b"),
     ("sync", "energy", r"\bfollow(?:s|ing)? the (?:music|energy|song|track)\b|\b(?:with|match(?:ing)?) the energy\b|\bbuild(?:s|ing)? with the (?:music|song)\b"),
     ("sync", "tight", r"\bon (?:the|every) beat\b|\b(?:cut|cuts|cutting|edit|edited) to the (?:beat|music)\b|\bbeat[ -]?sync(?:ed|ing)?\b|\btight to the (?:beat|music)\b"),
     ("sync", "loose", r"\bloose(?:ly)?(?: (?:on|to|with) the (?:beat|music))?\b"),
@@ -188,7 +189,7 @@ Fields:
   aspect        "16:9" | "9:16" | "1:1"  (9:16 for Reels, Shorts, TikTok, vertical)
   look          "bw" | "vivid" | "warm" | "cool"
   camera_sound  true | false  (false to mute the clips' own audio)
-  sync          "off" | "loose" | "tight" | "energy"  (how cuts follow the song: not at all, roughly,
+  sync          "off" | "loose" | "tight" | "energy" | "marks"  (how cuts follow the song: not at all, roughly,
                 exactly on the beat, or on the beat and faster when the song is louder)
   every         whole number of beats to hold each shot, e.g. 4 for "every bar"
   about         list of short phrases for things that must be visible, e.g. ["waves", "a dog"]
@@ -274,7 +275,7 @@ def describe(d: dict) -> list[str]:
         out.append("a cut every beat" if d["every"] == 1 else f"a cut every {d['every']} beats")
     elif "sync" in d:
         out.append({"off": "cuts ignore the beat", "loose": "cuts loosely on the beat", "tight": "every cut on the beat",
-                    "energy": "cuts follow the song's energy"}[d["sync"]])
+                    "energy": "cuts follow the song's energy", "marks": "cuts on the marks you tapped"}[d["sync"]])
     if d.get("camera_sound") is False:
         out.append("camera sound muted")
     if d.get("about"):

@@ -278,3 +278,66 @@ def test_reel_with_a_composed_track(library):
         assert j["status"] == "done", j
         st = client.get("/api/stories").json()[0]
         assert st["title"] == "Chill reel" and st["track"] == "Generated · Chill 1" and st["clips"] == 3 and 5 < st["duration"] < 10
+
+
+def test_cuts_on_your_marks(library):
+    """Marks tapped on a song are kept with it, and a video can put its cuts exactly on them."""
+    from iss import config, music, prompt
+    song, plain = music.generate("chill", 30), music.generate("dreamy", 30)
+    ids = [library[n]["id"] for n in ("beach_01.JPG", "beach_02.JPG", "city_01.JPG")]
+    with TestClient(server.app) as client:
+        base = f"/api/music/{song['id']}"
+        assert all(t["marks"] == [] for t in client.get("/api/music").json())
+        # taps arrive in any order; doubles, the very start and anything past the end are dropped
+        assert client.patch(base, json={"marks": [7.5, 2.0, 2.1, -1, 0.0, 999, 4.5]}).json()["marks"] == [2.0, 4.5, 7.5]
+        assert [t["marks"] for t in client.get("/api/music").json() if t["id"] == song["id"]] == [[2.0, 4.5, 7.5]]
+        beats = client.get(base + "/beats").json()["beats"]
+        assert len(beats) > 20 and client.get("/api/music/9999/beats").status_code == 404
+        bars = client.patch(f"/api/music/{plain['id']}", json={"fill": "bar"}).json()["marks"]
+        assert len(bars) >= 5
+        grid = client.get(f"/api/music/{plain['id']}/beats").json()["beats"]
+        assert bars[:3] == [round(b, 3) for b in grid[4:13:4]]
+        assert len(client.patch(f"/api/music/{plain['id']}", json={"fill": "sections"}).json()["marks"]) >= 1
+        assert client.patch(f"/api/music/{plain['id']}", json={"fill": "waltz"}).status_code == 400
+        assert client.patch("/api/music/9999", json={"marks": [1.0]}).status_code == 404
+        assert client.patch(f"/api/music/{plain['id']}", json={"marks": []}).json()["marks"] == []  # cleared
+        assert client.post("/api/find/story", json={"ids": ids, "sync": "polka"}).status_code == 400
+        was = config.load()["music_sync"]
+        assert client.put("/api/config", json={"music_sync": "polka"}).status_code == 400
+        assert client.put("/api/config", json={"music_sync": "marks"}).status_code == 200
+        # with "on my marks" as the default, a song that has marks is the one picked
+        assert story.plan_story(None, music=True, clip_ids=ids, photo_seconds=3)["track"]["id"] == song["id"]
+        client.put("/api/config", json={"music_sync": was})
+
+    plan = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3, sync="marks")
+    segs = [s for sc in plan["scenes"] for s in sc["segments"]]
+    assert [s["length"] for s in segs] == [2.0, 2.5, 3.0] and plan["sync"] == "marks" and plan["track"]["offset"] == 0.0
+    assert any("2 of 2 cuts landed on a mark" in n for n in plan["notes"])
+    typed = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3,
+                             request={"directives": prompt.parse_rules("cut it on my marks"), "notes": []})
+    assert [s["length"] for sc in typed["scenes"] for s in sc["segments"]][:2] == [2.0, 2.5]
+    # the music library shows which part of a song each finished video plays
+    made = story.render_story(plan)
+    with TestClient(server.app) as client:
+        used = {t["id"]: t["used"] for t in client.get("/api/music").json()}
+    assert used[plain["id"]] == [] and len(used[song["id"]]) == 1
+    assert used[song["id"]][0]["start"] == 0.0 and abs(used[song["id"]][0]["end"] - made["duration"]) < 0.05
+    # a song without marks: say so and fall back to the beat
+    bare = story.plan_story(None, music=True, track_id=plain["id"], clip_ids=ids, photo_seconds=3, sync="marks")
+    assert any("has no cut marks yet" in n for n in bare["notes"])
+    # presets: a cut every bar
+    bar = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3, sync="bar")
+    lens = [s["length"] for sc in bar["scenes"] for s in sc["segments"]]
+    period = 60 / 86
+    assert all(abs(x - 4 * period) < 0.02 for x in lens[:2]) and any("a cut every 4 beats" in n for n in bar["notes"])
+    with pytest.raises(ValueError, match="sync must be"):
+        story.plan_story(None, music=True, clip_ids=ids, sync="polka")
+
+    # clips too short to reach a mark keep their length, and the cut after them lands on it
+    segs = [{"win": [0, 2.0], "length": 2.0}, {"win": [0, 8.0], "length": 3.0}, {"win": [0, 8.0], "length": 3.0},
+            {"win": [0, 8.0], "length": 3.0}, {"win": [0, 8.0], "length": 3.0}]
+    assert story.cut_on_marks(segs, [5.0, 5.1, 9.0]) == 2
+    assert [round(s["length"], 2) for s in segs] == [2.0, 3.0, 4.0, 3.0, 3.0]  # cuts at 2 (own), 5 and 9 (marks), then as planned
+    sliver = [{"win": [0, 2.9], "length": 2.9}, {"win": [0, 8.0], "length": 3.0}, {"win": [0, 8.0], "length": 3.0}]
+    story.cut_on_marks(sliver, [3.0])
+    assert [round(s["length"], 2) for s in sliver] == [2.4, 0.6, 3.0]  # no 0.1 s flash before the mark

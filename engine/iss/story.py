@@ -112,15 +112,17 @@ def _scene_label(scene: list[dict]) -> str:
 
 # ---------------------------------------------------------------- planning
 
-def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None) -> dict | None:
+def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None, marked: bool = False) -> dict | None:
     with db.session() as con:
         if track_id:
-            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also FROM tracks WHERE id=?",
+            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also, marks FROM tracks WHERE id=?",
                                       (track_id,)).fetchone())
-        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also FROM tracks WHERE status='analyzed'"))
+        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also, marks FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
     from . import music
     ts = [t for t in ts if vibe in music.categories(t)] or ts  # a song counts for every category it is filed under
+    if marked:  # cutting on your marks: a song you marked, when there is one
+        ts = [t for t in ts if t.get("marks")] or ts
     if not ts:
         return None
     long_enough = [t for t in ts if t["duration"] >= duration]
@@ -129,6 +131,60 @@ def pick_track(duration: float, track_id: int | None = None, vibe: str | None = 
 
 SYNC_NOTES = {"loose": "cuts nudged onto nearby beats", "tight": "every cut on a beat",
               "energy": "every cut on a beat, quicker where the song is louder"}
+EVERY = {"beat": 1, "beat2": 2, "bar": 4, "bar2": 8}  # presets: hold each shot for this many beats
+SYNCS = ("off", *SYNC_NOTES, *EVERY, "marks")
+MARK_FLOOR = 0.3  # no shot shorter than this when cutting on your marks
+
+
+def cut_on_marks(segs: list[dict], marks: list[float]) -> int:
+    """Put each cut on the next mark you tapped on the song. Returns how many cuts landed on a mark.
+
+    A clip too short to reach the next mark keeps its own length, and the cut after it lands on the mark.
+    After the last mark the shots keep their planned lengths.
+    """
+    t, landed = 0.0, 0
+    for s in segs[:-1]:
+        room = s["win"][1] - s["win"][0]
+        floor = min(MARK_FLOOR, room)
+        gap = next((m - t for m in marks if m - t >= floor - 1e-6), None)
+        if gap is None:
+            t += s["length"]
+            continue
+        if gap <= room + 1e-6:
+            s["length"] = gap
+            landed += 1
+        elif gap - s["length"] < floor:  # do not leave a sliver before the mark
+            s["length"] = max(floor, gap - 2 * floor)
+        t += s["length"]
+    return landed
+
+
+def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None) -> str | None:
+    """Line the song up with the picture and move the cuts as `sync` says. Returns a line about what happened."""
+    every = every or EVERY.get(sync)
+    if every:
+        sync = "tight"
+    note = None
+    if sync == "marks" and not track.get("marks"):
+        note = (f"“{track['title']}” has no cut marks yet, so the cuts were nudged onto nearby beats. "
+                "Open the song in the Music library and press Mark cuts to tap them in")
+        sync = "loose"
+    beats = track.get("beats") or []
+    # Start the song on its first beat, so the opening frame and the beat grid line up. With your own marks the
+    # song plays from its very start, so every mark is where you tapped it.
+    track["offset"] = beats[0] if beats and beats[0] < 3 and sync in SYNC_NOTES else 0.0
+    track["beats"] = [round(b - track["offset"], 3) for b in beats]
+    track["energy"] = (track.get("energy") or [])[int(track["offset"]):]
+    if len(segs) < 2:
+        return note
+    if sync == "marks":
+        landed = cut_on_marks(segs, track["marks"])
+        return f"Music: cuts on the marks you tapped on “{track['title']}” ({landed} of {len(segs) - 1} cuts landed on a mark)"
+    landed = cut_to_music(segs, track, sync, lo, hi, every)
+    if note or sync not in SYNC_NOTES:
+        return note
+    what = SYNC_NOTES[sync] if not every else "a cut every beat" if every == 1 else f"a cut every {every} beats"
+    return f"Music: {what} ({landed} of {len(segs) - 1} cuts landed on a beat)"
 
 
 def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None) -> int:
@@ -228,7 +284,7 @@ def _thin_photos(clips: list[dict]) -> list[dict]:
 def plan_story(shoot_id: int | None, target: float | None = None, music: bool | None = None,
                track_id: int | None = None, request: dict | None = None, mode: str | None = None,
                clip_ids: list[int] | None = None, title: str | None = None,
-               photo_seconds: float | None = None, shutter: bool = False) -> dict:
+               photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
 
     The story is cut from one shoot, or from `clip_ids`: any set of clips and photos from anywhere in the
@@ -247,7 +303,10 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if (mode or cfg["story_mode"]) == "mine" and not mine:
         notes.append("No editing style has been learned yet, so the recommended cut was used")
     lo, base, hi = PACE[d.get("pace", "normal")]
-    sync = d.get("sync") or cfg["music_sync"]
+    asked_sync = bool(d.get("sync") or d.get("every") or sync)
+    sync = d.get("sync") or sync or cfg["music_sync"]
+    if sync not in SYNCS:
+        raise ValueError(f"sync must be one of {', '.join(SYNCS)}")
     if mine:
         if "pace" not in d:  # hold shots as long as you usually do
             base = float(min(10.0, max(0.8, mine["shot"]["usual"])))
@@ -257,7 +316,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         d.setdefault("seconds", mine["seconds"])
         if mine.get("vibe"):
             d.setdefault("vibe", mine["vibe"])
-        if "sync" not in d and mine["on_beat"] is not None:  # follow the music only if you do
+        if not asked_sync and mine["on_beat"] is not None:  # follow the music only if you do
             sync = "tight" if mine["cuts_to_beat"] else "off"
         notes.append("Cut in your style: " + ", ".join(mine["summary"][:2]))
     picked_length = bool(target or d.get("seconds"))
@@ -356,18 +415,13 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     total = sum(s["length"] for s in flat())
     track = None
     if cfg["story_music"] if music is None else music:
-        track = pick_track(total, track_id, d.get("vibe"))
+        track = pick_track(total, track_id, d.get("vibe"), marked=sync == "marks")
     if d.get("every"):  # "every 4 beats" only makes sense exactly on the grid
         sync = "tight"
     if track and len(flat()) > 1:
-        # Start the song on its first beat, so the opening frame and the beat grid line up.
-        beats = track.get("beats") or []
-        track["offset"] = beats[0] if beats and beats[0] < 3 and sync in SYNC_NOTES else 0.0
-        track["beats"] = [round(b - track["offset"], 3) for b in beats]
-        track["energy"] = (track.get("energy") or [])[int(track["offset"]):]
-        landed = cut_to_music(flat(), track, sync, lo, hi, d.get("every"))
-        if sync in SYNC_NOTES and (d.get("sync") or d.get("every")):
-            notes.append(f"Music: {SYNC_NOTES[sync]} ({landed} of {len(flat()) - 1} cuts landed on a beat)")
+        said = follow_song(flat(), track, sync, lo, hi, d.get("every"))
+        if said and (asked_sync or sync == "marks"):
+            notes.append(said)
 
     t = 0.0
     for sc in scenes:
@@ -671,17 +725,13 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
         track = pick_track(0, int(tid))
         if not track or not Path(track["path"]).exists():
             raise ValueError("That song is no longer in the music library")
-    sync = edit.get("sync") if edit.get("sync") in SYNC_NOTES else "off"
+    sync = edit.get("sync") if edit.get("sync") in SYNCS else "off"
     notes = []
     if track:
-        beats = track.get("beats") or []
-        track["offset"] = beats[0] if beats and beats[0] < 3 and sync != "off" else 0.0
-        track["beats"] = [round(b - track["offset"], 3) for b in beats]
-        track["energy"] = (track.get("energy") or [])[int(track["offset"]):]
-        if sync != "off" and len(segs) > 1:
-            lo = min(s["length"] for s in segs)
-            landed = cut_to_music(segs, track, sync, max(0.5, lo * 0.6), max(s["length"] for s in segs))
-            notes.append(f"Music: {SYNC_NOTES[sync]} ({landed} of {len(segs) - 1} cuts landed on a beat)")
+        lo = min(s["length"] for s in segs)
+        said = follow_song(segs, track, sync, max(0.5, lo * 0.6), max(s["length"] for s in segs))
+        if said:
+            notes.append(said)
 
     scenes: list[dict] = []
     t = 0.0
