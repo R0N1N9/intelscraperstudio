@@ -409,12 +409,70 @@ def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float,
     return landed
 
 
+MOMENT_MIN = 1.0    # a good moment is at least this long
+MOMENTS_MAX = 12
+
+
+def auto_moments(c: dict, limit: int = 6) -> list[list[float]]:
+    """Every stretch of a clip that is good, not just the best one: where the picture settles and is sharp for a
+    second or more. Read from the quality measured along the clip, so nothing is analyzed again."""
+    q = (c.get("metrics") or {}).get("quality_curve") or []
+    dur = float(c.get("duration") or 0)
+    if c.get("kind") != "video" or len(q) < 4 or dur < MOMENT_MIN:
+        return []
+    per = dur / len(q)
+    peak = max(q)
+    bar = max(0.2, 0.6 * peak)
+    runs, i = [], 0
+    while i < len(q):
+        if q[i] >= bar:
+            j = i
+            while j + 1 < len(q) and q[j + 1] >= bar:
+                j += 1
+            a, b = i * per, min(dur, (j + 1) * per)
+            if b - a >= MOMENT_MIN:
+                runs.append((sum(q[i:j + 1]) / (j + 1 - i), round(a, 2), round(b, 2)))
+            i = j + 1
+        else:
+            i += 1
+    best = sorted(runs, reverse=True)[:limit]
+    return sorted([a, b] for _, a, b in best)
+
+
+def clean_moments(moments, duration: float) -> list[list[float]]:
+    """Your own moments, checked: inside the clip, at least half a second, overlapping ones joined."""
+    out: list[list[float]] = []
+    for m in sorted(sorted([float(x[0]), float(x[1])]) for x in (moments or [])):
+        a, b = max(0.0, min(m)), min(float(duration or 0) or max(m), max(m))
+        if b - a < 0.5:
+            continue
+        if out and a <= out[-1][1]:
+            out[-1][1] = round(max(out[-1][1], b), 2)
+        else:
+            out.append([round(a, 2), round(b, 2)])
+    if len(out) > MOMENTS_MAX:
+        raise ValueError(f"A clip can hold up to {MOMENTS_MAX} moments of your own")
+    return out
+
+
+def clip_moments(c: dict) -> dict:
+    """A clip's good moments: {"mine": the ones you marked, "best": the analysis's best one, "auto": other good ones}."""
+    mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
+    best = [float(c.get("best_start") or 0), float(c["best_end"])] if c.get("best_end") else None
+    apart = lambda m, others: all(m[1] <= o[0] or m[0] >= o[1] for o in others)  # noqa: E731
+    auto = [m for m in auto_moments(c) if apart(m, mine) and (not best or min(m[1], best[1]) - max(m[0], best[0]) < 0.5 * (m[1] - m[0]))]
+    return {"mine": mine, "best": best, "auto": auto}
+
+
 def _segment(c: dict, base: float = BASE_SEG) -> dict:
     if c["kind"] == "photo":
         return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
                 "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False,
                 "edit": c.get("edit") or None}  # your edit or touch-up of the photo, used in the video too
     a, b = float(c["best_start"] or 0), float(c["best_end"])
+    mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
+    if mine:    # a moment you marked yourself is the one a video takes first
+        a, b = mine[0]
     return {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
             "win": [a, b], "length": min(base, b - a), "log": media.is_log(c["color_profile"]),
             "aerial": _aerial(c)}
@@ -703,6 +761,19 @@ def more_moments(c: dict, seg: dict, want: int = RECUTS_MAX) -> list[dict]:
     from each other, and nearly as steady and sharp. Goes by the quality the analysis measured along the clip."""
     q = (c.get("metrics") or {}).get("quality_curve") or []
     dur, length = float(c.get("duration") or 0), float(seg["length"])
+    marked = []
+    if c["kind"] == "video" and want >= 1 and "win" in seg:
+        # the other moments you marked come first, each as its own cut, and then the other good stretches the
+        # analysis found, where the picture settles for a second or more
+        ms = clip_moments(c)
+        for a, b in ms["mine"] + ms["auto"]:
+            if len(marked) >= want:
+                break
+            if b <= seg["win"][0] or a >= seg["win"][1]:
+                if all(b <= x["win"][0] or a >= x["win"][1] for x in marked):
+                    marked.append({**seg, "win": [a, b], "length": round(min(length, b - a), 3), "again": True})
+    if marked:
+        return sorted(marked, key=lambda s: s["win"][0])
     if c["kind"] != "video" or len(q) < 10 or dur < 2.5 * length + 2 or want < 1:
         return []
     per = dur / len(q)

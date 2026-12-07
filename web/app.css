@@ -587,3 +587,13 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .pack-go{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .pack-kit{font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .len-big{font-size:34px;text-align:center;letter-spacing:.02em}
+.clip.marked{border-color:var(--accent);background:var(--accent-soft)}
+.clip.marked::after{content:"✓";position:absolute;top:6px;right:6px;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#111;font-size:12px;font-weight:700;display:grid;place-items:center;z-index:2}
+.story.marked{outline:2px solid var(--accent);outline-offset:2px}
+.bulk{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 10px;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent-soft);font-size:13px;position:sticky;top:0;z-index:5}
+.moment.mom{height:40px;touch-action:none;user-select:none}
+.moment .win{cursor:pointer}
+.moment .win.auto{background:rgba(255,255,255,.07);border-color:var(--mute);border-left-style:dashed;border-right-style:dashed}
+.moment .win.mine{background:rgba(111,207,151,.22);border-color:#6fcf97}
+.moment .win.new{background:rgba(111,207,151,.35);border-color:#6fcf97;pointer-events:none}
+.mom-x{position:absolute;top:1px;right:1px;border:0;background:#6fcf97;color:#111;border-radius:3px;font-size:11px;line-height:1;padding:1px 4px;cursor:pointer}

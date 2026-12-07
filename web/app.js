@@ -692,6 +692,104 @@ function renameShoot(shoot) {
   input.onblur = save;
 }
 
+// ---- a clip's good moments: the app's, and the ones you drag in yourself
+async function momentEditor(host, id, vid) {
+  let d;
+  try { d = await api(`/clips/${id}/moments`); } catch { host.innerHTML = ''; return; }
+  if (!host.isConnected) return;
+  const dur = d.duration || 1, f = (t) => fmtDur(t);
+  let playTo = null;
+  const draw = () => {
+    const win = (m, cls, i) => `<div class="win ${cls}" data-win="${m[0]},${m[1]}" style="left:${pct((m[0] / dur) * 100)};width:${pct(((m[1] - m[0]) / dur) * 100)}" title="${cls === 'mine' ? 'Your moment' : cls === 'auto' ? 'Another good moment' : 'Best moment'} · ${f(m[0])}–${f(m[1])} · click to play">${cls === 'mine' ? `<button class="mom-x" data-unmom="${i}" title="Remove this moment" aria-label="Remove this moment">×</button>` : ''}</div>`;
+    host.innerHTML = `<div class="stack" style="gap:6px"><div class="row-sw"><span class="eyebrow">Good moments${d.best ? ` · best ${f(d.best[0])}–${f(d.best[1])}` : ''}</span>${d.best ? '<button class="btn sm" data-playbest>▶ Play the best</button>' : ''}</div>
+      <div class="moment mom" data-strip title="Drag across to mark a moment of your own. Click to jump."><div class="q">${(d.quality_curve || []).map((x) => `<i style="height:${Math.max(4, x * 100)}%"></i>`).join('')}</div>
+        ${d.auto.map((m) => win(m, 'auto')).join('')}${d.best ? win(d.best, 'best') : ''}${d.mine.map((m, i) => win(m, 'mine', i)).join('')}<div class="win new" data-new hidden></div><div class="head-pos" data-head style="left:0"></div></div>
+      <span class="dim" style="font-size:12px">${d.mine.length ? `${plural(d.mine.length, 'moment')} of your own: videos take ${d.mine.length === 1 ? 'it' : 'these'} first.` : 'Drag across the strip to mark a moment of your own. Videos take yours first.'}${d.auto.length ? ` ${plural(d.auto.length, 'other good stretch', 'other good stretches')} found (lighter): used when a video needs more from this clip.` : ''}${d.slow ? ` ${esc(d.slow)}.` : ''}</span></div>`;
+    const strip = $('[data-strip]', host), at = (e) => { const r = strip.getBoundingClientRect(); return Math.max(0, Math.min(dur, ((e.clientX - r.left) / r.width) * dur)); };
+    const save = async (ms) => { try { d = await api(`/clips/${id}/moments`, { method: 'PUT', body: { moments: ms } }); draw(); } catch (e) { toast(e.message); } };
+    let drag = null;
+    strip.onpointerdown = (e) => { if (e.button || e.target.closest('[data-unmom]')) return; drag = { a: at(e), b: at(e), on: e.target.closest('[data-win]') }; strip.setPointerCapture(e.pointerId); };
+    strip.onpointermove = (e) => { if (!drag) return; drag.b = at(e); const a = Math.min(drag.a, drag.b), b = Math.max(drag.a, drag.b), n = $('[data-new]', host); if (b - a >= 0.3) { n.hidden = false; n.style.left = pct((a / dur) * 100); n.style.width = pct(((b - a) / dur) * 100); } };
+    strip.onpointerup = (e) => {
+      if (!drag) return;
+      const a = Math.min(drag.a, drag.b), b = Math.max(drag.a, drag.b), on = drag.on; drag = null;
+      if (b - a >= 0.5) { save([...d.mine, [a, b]]); return; }
+      if (!vid) return;
+      if (on) { const [x, y] = on.dataset.win.split(',').map(Number); vid.currentTime = x; playTo = y; } else { vid.currentTime = at(e); playTo = null; }
+      vid.play().catch(() => {});
+    };
+    $$('[data-unmom]', host).forEach((x) => (x.onclick = (e) => { e.stopPropagation(); save(d.mine.filter((_, i) => i !== +x.dataset.unmom)); }));
+    if ($('[data-playbest]', host)) $('[data-playbest]', host).onclick = () => { if (!vid) return; vid.currentTime = d.best[0]; playTo = d.best[1]; vid.play().catch(() => {}); };
+  };
+  draw();
+  if (vid) vid.addEventListener('timeupdate', () => { const h = $('[data-head]', host); if (h) h.style.left = pct((vid.currentTime / dur) * 100); if (playTo != null && vid.currentTime >= playTo) { vid.pause(); playTo = null; } });
+}
+function momentDialog(id) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Good moments of this clip" style="max-width:760px">
+    <div class="frame vf"><video preload="metadata" playsinline controls src="/api/clips/${id}/video" poster="/api/clips/${id}/thumb"></video></div>
+    <div data-mom><span class="dim">Loading…</span></div>
+    <div style="display:flex;justify-content:flex-end"><button class="btn" data-no>Done</button></div></div>`;
+  document.body.append(bg);
+  const close = () => bg.remove();
+  $('[data-no]', bg).onclick = close;
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  momentEditor($('[data-mom]', bg), id, $('video', bg));
+}
+window.momentDialog = momentDialog;
+
+// ---- selecting many cards: Shift-click takes everything in between, Ctrl-click adds or removes one, dragging paints
+function cardSelect(grid, list, marks, getSel, setSel, redraw) {
+  const tiles = $$('.clip', grid);
+  let paint = null, skip = false;
+  const end = () => { removeEventListener('pointerup', end); const p = paint; paint = null; if (p?.moved) { skip = true; setTimeout(() => (skip = false), 0); redraw(); } };
+  tiles.forEach((b) => {
+    const i = +b.dataset.i;
+    b.classList.toggle('marked', marks.has(list[i]?.id));
+    b.onpointerdown = (ev) => { if (ev.button || ev.pointerType === 'touch' || ev.shiftKey || ev.ctrlKey || ev.metaKey) return; paint = { from: i, moved: false }; addEventListener('pointerup', end); };
+    b.onpointerenter = (ev) => {
+      if (!paint || !(ev.buttons & 1) || i === paint.from) return;
+      if (!paint.moved) { paint.moved = true; marks.clear(); }
+      marks.clear();
+      for (let k = Math.min(paint.from, i); k <= Math.max(paint.from, i); k++) marks.add(list[k].id);
+      tiles.forEach((t) => t.classList.toggle('marked', marks.has(list[+t.dataset.i]?.id)));
+    };
+    b.ondragstart = (ev) => ev.preventDefault();
+    b.onclick = (ev) => {
+      if (skip) return;
+      const sel = getSel();
+      if (ev.shiftKey) {
+        if (!ev.ctrlKey && !ev.metaKey) marks.clear();
+        for (let k = Math.min(sel, i); k <= Math.max(sel, i); k++) marks.add(list[k].id);
+      } else if (ev.ctrlKey || ev.metaKey) {
+        if (!marks.size && list[sel] && sel !== i) marks.add(list[sel].id);
+        marks.has(list[i].id) ? marks.delete(list[i].id) : marks.add(list[i].id);
+        setSel(i);
+      } else { marks.clear(); setSel(i); }
+      redraw();
+    };
+  });
+}
+function bulkBar(grid, marks, what, acts) {
+  if (marks.size < 2) return;
+  const bar = document.createElement('div');
+  bar.className = 'bulk';
+  bar.innerHTML = `<b>${marks.size} ${what} selected</b>${acts.map(([l, , cls], k) => `<button class="btn sm ${cls || ''}" data-k="${k}">${l}</button>`).join('')}<span class="dim" style="font-size:12px">Shift-click takes everything in between · Ctrl-click adds or removes one · drag across to select</span>`;
+  grid.prepend(bar);
+  $$('[data-k]', bar).forEach((b) => (b.onclick = () => acts[+b.dataset.k][1]()));
+}
+async function bulkVerdict(marks, list, verdict, redraw) {
+  const ids = [...marks];
+  try { await api('/clips/verdicts', { method: 'POST', body: { ids, verdict } }); } catch (e) { toast(e.message); return; }
+  for (const c of list) if (marks.has(c.id)) { c.user_verdict = verdict; c.final = verdict || c.verdict; }
+  toast(`${ids.length} ${verdict === 'keep' ? 'kept' : verdict === 'reject' ? 'rejected' : 'back to the engine’s call'}`);
+  redraw(); refreshShoots();
+}
+async function bulkVideo(marks, title) {
+  try { await api('/find/story', { method: 'POST', body: { ids: [...marks], title } }); toast('Making a video from the selected ones. It appears on the Stories screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); }
+}
+
 const PAGE = 240;  // clips drawn at a time, so a big library stays quick
 function drawClips() {
   const all = visible();
@@ -706,7 +804,12 @@ function drawClips() {
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
       <div class="why">${state.shootId === 'all' && c.shoot_name ? `<span class="dim">${esc(c.shoot_name)} · </span>` : ''}${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
   }).join('') + (all.length > list.length ? `<button class="btn" id="moreClips" style="grid-column:1/-1">Show ${Math.min(PAGE, all.length - list.length)} more (${all.length - list.length} not shown)</button>` : '') || '<p class="muted">No clips in this group.</p>';
-  $$('#clipGrid .clip').forEach((b) => (b.onclick = () => { state.sel = +b.dataset.i; drawClips(); }));
+  state.marked ||= new Set();
+  cardSelect($('#clipGrid'), list, state.marked, () => state.sel, (i) => { state.sel = i; }, drawClips);
+  bulkBar($('#clipGrid'), state.marked, 'clips', [
+    ['✓ Keep all', () => bulkVerdict(state.marked, all, 'keep', drawClips), 'primary'], ['✕ Reject all', () => bulkVerdict(state.marked, all, 'reject', drawClips)],
+    ['Engine’s call', () => bulkVerdict(state.marked, all, null, drawClips), 'ghost'], ['Make a video from these', () => bulkVideo(state.marked, 'Selected clips')],
+    ['Clear', () => { state.marked.clear(); drawClips(); }, 'ghost']]);
   if ($('#moreClips')) $('#moreClips').onclick = () => { state.shown += PAGE; drawClips(); };
   drawDetail();
 }
@@ -726,8 +829,7 @@ function drawDetail() {
     <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px"><button class="linkish" data-camfix="${c.id}" data-cam="${esc(c.camera)}" title="Wrong camera? Click to correct it">${esc(c.camera)}</button> · ${fmtTime(c.recorded_at)}</span>${c.lat != null ? `<span class="coord">${coord(c.lat, c.lon)}${meta.altitude_m ? ` · ${Math.round(meta.altitude_m)} m up` : ''}</span>` : ''}</div>
       ${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}.</p>` : ''}
-    ${c.best_end ? `<div class="stack" style="gap:6px"><div class="row-sw"><span class="eyebrow">Best moment · ${fmtDur(c.best_start)}–${fmtDur(c.best_end)}</span><button class="btn sm" id="playBest">▶ Play it</button></div>
-      <div class="moment" id="moment" title="Click to jump"><div class="q">${q}</div><div class="win" style="left:${pct((c.best_start / dur) * 100)};width:${pct(((c.best_end - c.best_start) / dur) * 100)}"></div><div class="head-pos" id="headPos" style="left:0"></div></div></div>` : ''}
+    ${c.status === 'analyzed' ? '<div id="momBox"></div>' : ''}
     <div class="bars">${bar('Steadiness', m.steady)}${bar('Focus', m.focus)}${bar('Light', m.light)}${bar('Composition', m.composition, 65)}</div>
     <dl class="kv">
       <dt>Format</dt><dd>${c.width ? `${c.width}×${c.height}` : '–'}${c.fps ? ` · ${c.fps}p` : ''}</dd>
@@ -769,6 +871,8 @@ function drawDetail() {
   $('#reveal').onclick = () => api(`/clips/${c.id}/reveal`, { method: 'POST' }).catch((e) => toast(e.message));
   const vid = $('#vid');
   vid.onerror = () => toast('This clip can’t play in the browser yet. Turn on preview files in Settings.');
+  if ($('#momBox')) momentEditor($('#momBox'), c.id, vid);
+  vid.addEventListener('timeupdate', () => { if (state.playing === c.id && vid.currentTime >= c.best_end) { vid.pause(); state.playing = null; } });
   if ($('#playBest')) {
     $('#playBest').onclick = () => playBest(c);
     $('#moment').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); vid.currentTime = ((e.clientX - r.left) / r.width) * dur; vid.play().catch(() => {}); };
@@ -781,6 +885,7 @@ async function setVerdict(verdict) {
   const list = visible();
   const c = list[state.sel];
   if (!c) return;
+  if (state.marked?.size > 1) return bulkVerdict(state.marked, list, verdict, state.filter !== 'all' ? render.review : drawClips);
   await api(`/clips/${c.id}/verdict`, { method: 'POST', body: { verdict } });
   c.user_verdict = verdict; c.final = verdict || c.verdict;
   const next = list.findIndex((x, i) => i > state.sel && x.final === 'review');
@@ -923,7 +1028,12 @@ function drawPhotos() {
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
       <div class="why">${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
   }).join('') || '<p class="muted">No photos in this group.</p>';
-  $$('#photoGrid .clip').forEach((b) => (b.onclick = () => { state.psel = +b.dataset.i; drawPhotos(); }));
+  state.pmarked ||= new Set();
+  cardSelect($('#photoGrid'), list, state.pmarked, () => state.psel, (i) => { state.psel = i; }, drawPhotos);
+  bulkBar($('#photoGrid'), state.pmarked, 'photos', [
+    ['✓ Keep all', () => bulkVerdict(state.pmarked, list, 'keep', drawPhotos), 'primary'], ['✕ Reject all', () => bulkVerdict(state.pmarked, list, 'reject', drawPhotos)],
+    ['Engine’s call', () => bulkVerdict(state.pmarked, list, null, drawPhotos), 'ghost'], ['Make a photo video from these', () => bulkVideo(state.pmarked, 'Selected photos')],
+    ['Clear', () => { state.pmarked.clear(); drawPhotos(); }, 'ghost']]);
   drawPhotoDetail();
 }
 
@@ -1286,8 +1396,10 @@ render.stories = () => {
   const made = every.filter((s) => !state.skind || s.made_of === state.skind).sort(SORTS[state.ssort || 'newest'][1]);
   const busy = new Set(state.jobs.filter((j) => j.kind === 'story' && (j.status === 'running' || j.status === 'queued')).map((j) => j.title));
   const ps = state.promptStatus;
+  state.smarked ||= new Set();
+  for (const id of [...state.smarked]) if (!made.some((s) => s.id === id)) state.smarked.delete(id);
   const cards = made.map((s) => `
-    <div class="panel story">
+    <div class="panel story ${state.smarked.has(s.id) ? 'marked' : ''}" data-scard="${s.id}">
       <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
       <div class="body">
         <div class="row-sw"><b>${esc(s.title)}</b><span style="display:flex;gap:8px;align-items:center"><span class="chip info" title="${s.made_of === 'both' ? `${plural(s.videos, 'clip')} and ${plural(s.photos, 'photo')}` : ''}">${KINDS[s.made_of] || ''}</span><span class="chip ${s.mode === 'mine' ? 'amber' : ''}">${s.mode === 'mine' ? 'My style' : 'Recommended'}</span><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></span></div>
@@ -1320,7 +1432,7 @@ render.stories = () => {
     <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
     <div class="head"><div class="t"><span class="eyebrow">${state.skind ? `${made.length} of ` : ''}${plural(every.length, 'story', 'stories')}</span><h1>Stories</h1></div>
-      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'story', 'stories')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
+      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${state.smarked.size ? `<span class="bulk" style="margin:0"><b>${state.smarked.size} selected</b><button class="btn sm primary" id="selResolve">Export these to Resolve</button><button class="btn sm" id="selForget" title="Removes them from this list. The video files are kept.">Remove from the list</button><button class="btn sm ghost" id="selClear">Clear</button></span>` : made.length > 1 ? '<span class="dim" style="font-size:12px">Ctrl-click a card to select it, Shift-click for everything in between</span>' : ''}${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'story', 'stories')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
@@ -1364,6 +1476,16 @@ render.stories = () => {
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
   $$('[data-resolve]', v).forEach((b) => (b.onclick = () => exportResolve(b.dataset.resolve)));
+  $$('[data-scard]', v).forEach((el) => (el.onclick = (ev) => {
+    if (!(ev.shiftKey || ev.ctrlKey || ev.metaKey) || ev.target.closest('button,a,input,textarea,select,video')) return;
+    const id = +el.dataset.scard, order = made.map((s) => s.id);
+    if (ev.shiftKey && state.slast != null && order.includes(state.slast)) { const a = order.indexOf(state.slast), z = order.indexOf(id); for (const x of order.slice(Math.min(a, z), Math.max(a, z) + 1)) state.smarked.add(x); }
+    else state.smarked.has(id) ? state.smarked.delete(id) : state.smarked.add(id);
+    state.slast = id; getSelection()?.removeAllRanges(); render.stories();
+  }));
+  if ($('#selResolve')) $('#selResolve').onclick = async () => { try { const r = await api('/stories/timelines', { method: 'POST', body: { ids: [...state.smarked] } }); toast(`${plural(r.timelines, 'timeline')} saved in one project file, and its folder is open. In DaVinci Resolve: File → Import → Timeline.`); } catch (e) { toast(e.message); } };
+  if ($('#selForget')) $('#selForget').onclick = async () => { for (const id of state.smarked) await api(`/stories/${id}`, { method: 'DELETE' }).catch(() => {}); const n = state.smarked.size; state.smarked.clear(); await refreshStories(); render.stories(); toast(`${n} removed from the list. The video files are still in your Stories folder.`); };
+  if ($('#selClear')) $('#selClear').onclick = () => { state.smarked.clear(); render.stories(); };
   $$('[data-length]', v).forEach((b) => (b.onclick = () => lengthDialog(+b.dataset.length, +b.dataset.now, state.stories.find((x) => x.id === +b.dataset.length)?.title)));
   if ($('#allResolve')) $('#allResolve').onclick = async (ev) => {
     ev.target.disabled = true;

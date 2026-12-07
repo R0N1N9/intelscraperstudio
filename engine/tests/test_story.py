@@ -421,3 +421,47 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
                 break
             time.sleep(0.25)
         assert j["status"] == "done" and abs(j["result"]["duration"] - 5) < 0.6, j
+
+
+def test_a_clip_has_several_good_moments_and_takes_yours_first(home):
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from iss import db, server, story
+
+    q = [0.1] * 10 + [0.8] * 8 + [0.1] * 12 + [0.9] * 10 + [0.1] * 10 + [0.7] * 2 + [0.1] * 8     # 60 points over 30 s
+    c = {"id": 1, "kind": "video", "duration": 30.0, "best_start": 15.0, "best_end": 20.0, "score": 70, "src_name": "a.mp4",
+         "path": "/x/a.mp4", "color_profile": None, "camera": "Sony", "metrics": {"quality_curve": q}}
+    assert story.auto_moments(c) == [[5.0, 9.0], [15.0, 20.0], [25.0, 26.0]] and story.auto_moments({**c, "kind": "photo"}) == []
+    ms = story.clip_moments(c)
+    assert ms == {"mine": [], "best": [15.0, 20.0], "auto": [[5.0, 9.0], [25.0, 26.0]]}                # the best one is not listed twice
+    assert story.clean_moments([[12, 10], [11, 13.5], [29, 40], [3, 3.2]], 30.0) == [[10.0, 13.5], [29.0, 30.0]]
+    with pytest.raises(ValueError):
+        story.clean_moments([[i * 2, i * 2 + 1] for i in range(13)], 30.0)
+    seg = story._segment(c)
+    assert seg["win"] == [15.0, 20.0]
+    again = story.more_moments(c, seg)
+    assert [s["win"] for s in again] == [[5.0, 9.0], [25.0, 26.0]] and again[1]["length"] == 1.0 and all(s["again"] for s in again)
+    yours = {**c, "moments": [[1.0, 3.0], [22.0, 24.5]]}
+    seg = story._segment(yours)
+    assert seg["win"] == [1.0, 3.0] and seg["length"] == 2.0                                          # your moment is the main cut
+    assert [s["win"] for s in story.more_moments(yours, seg, 2)] == [[5.0, 9.0], [22.0, 24.5]] or \
+        [s["win"] for s in story.more_moments(yours, seg, 2)][0] == [22.0, 24.5]
+
+    with db.session() as con:
+        sid = con.execute("INSERT INTO shoots (name) VALUES ('s')").lastrowid
+        ids = [con.execute("INSERT INTO clips (shoot_id, kind, src_name, path, duration, status, verdict, best_start, best_end, metrics) "
+                           "VALUES (?, 'video', ?, ?, 30, 'analyzed', 'review', 15, 20, ?)", (sid, f"{n}.mp4", f"/x/{n}.mp4", db.dumps({"quality_curve": q}))).lastrowid
+               for n in "abc"]
+    with TestClient(server.app) as cl:
+        got = cl.get(f"/api/clips/{ids[0]}/moments").json()
+        assert got["best"] == [15.0, 20.0] and got["mine"] == [] and len(got["auto"]) == 2 and len(got["quality_curve"]) == 60
+        got = cl.put(f"/api/clips/{ids[0]}/moments", json={"moments": [[22, 24.5], [1, 3], [2.5, 4]]}).json()
+        assert got["mine"] == [[1.0, 4.0], [22.0, 24.5]]
+        assert cl.put(f"/api/clips/{ids[0]}/moments", json={"moments": []}).json()["mine"] == []
+        assert cl.get("/api/clips/9999/moments").status_code == 404
+        assert cl.post("/api/clips/verdicts", json={"ids": ids[:2], "verdict": "keep"}).json()["changed"] == 2
+        assert cl.post("/api/clips/verdicts", json={"ids": ids, "verdict": "maybe"}).status_code == 400
+    with db.session() as con:
+        assert [r[0] for r in con.execute("SELECT user_verdict FROM clips ORDER BY id")] == ["keep", "keep", None]
+

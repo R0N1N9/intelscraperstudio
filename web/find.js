@@ -295,10 +295,11 @@ export function install(ctx) {
       b.onpointerdown = (ev) => { if (ev.button || ev.pointerType === 'touch' || ev.shiftKey || ev.ctrlKey || ev.metaKey) return; paint = { on: !f.picked.has(id), from: b, moved: false, lastId: id }; addEventListener('pointerup', endPaint); };
       b.onpointerenter = (ev) => { if (!paint || !(ev.buttons & 1) || b === paint.from) return; if (!paint.moved) { paint.moved = true; mark(paint.from, paint.on); } mark(b, paint.on); paint.lastId = id; };
       b.ondragstart = (ev) => ev.preventDefault();
+      b.ondblclick = () => { const it = r.items.find((x) => x.id === id); if (it?.kind === 'video') window.momentDialog(id); };
       b.onclick = (ev) => {
         if (f.skipClick) return;
         const a = order.indexOf(f.last), z = order.indexOf(id);
-        if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && a >= 0 && a !== z) for (const x of order.slice(Math.min(a, z), Math.max(a, z) + 1)) f.picked.add(x);
+        if (ev.shiftKey && a >= 0 && a !== z) for (const x of order.slice(Math.min(a, z), Math.max(a, z) + 1)) f.picked.add(x);
         else f.picked.has(id) ? f.picked.delete(id) : f.picked.add(id);
         f.last = id; redraw();
       };

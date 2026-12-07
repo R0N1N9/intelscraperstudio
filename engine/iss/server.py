@@ -633,6 +633,60 @@ def set_verdict(cid: int, body: VerdictIn):
     return {"ok": True}
 
 
+class VerdictsIn(BaseModel):
+    ids: list[int]
+    verdict: str | None
+
+
+@app.post("/api/clips/verdicts")
+def set_verdicts(body: VerdictsIn):
+    """Keep or reject many clips or photos at once."""
+    if body.verdict not in ("keep", "reject", None):
+        raise HTTPException(400, "verdict must be keep, reject or null")
+    ids = list(dict.fromkeys(body.ids))[:20000]
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            con.execute(f"UPDATE clips SET user_verdict=? WHERE id IN ({','.join('?' * len(part))})", (body.verdict, *part))
+    return {"ok": True, "changed": len(ids)}
+
+
+class MomentsIn(BaseModel):
+    moments: list[list[float]]
+
+
+def _moments_of(cid: int) -> dict:
+    with db.session() as con:
+        c = db.row(con.execute("SELECT * FROM clips WHERE id=?", (cid,)).fetchone())
+    if not c or c["kind"] != "video":
+        raise HTTPException(404, "No such clip")
+    return {"id": cid, "name": c["src_name"], "duration": c["duration"], "fps": c["fps"], "thumb": bool(c.get("thumb")),
+            "quality_curve": (c.get("metrics") or {}).get("quality_curve") or [], **story.clip_moments(c),
+            "slow": (story.speed_idea(c) or {}).get("why") if (story.speed_idea(c) or {}).get("kind") == "slow" else None}
+
+
+@app.get("/api/clips/{cid}/moments")
+def get_moments(cid: int):
+    """A clip's good moments: the ones you marked, the best one the analysis found, and its other good stretches."""
+    return _moments_of(cid)
+
+
+@app.put("/api/clips/{cid}/moments")
+def put_moments(cid: int, body: MomentsIn):
+    """Save the moments you marked on a clip. Videos take these first."""
+    with db.session() as con:
+        c = db.row(con.execute("SELECT id, kind, duration FROM clips WHERE id=?", (cid,)).fetchone())
+    if not c or c["kind"] != "video":
+        raise HTTPException(404, "No such clip")
+    try:
+        ms = story.clean_moments([m for m in body.moments if len(m) == 2], c["duration"] or 0)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    with db.session() as con:
+        con.execute("UPDATE clips SET moments=? WHERE id=?", (db.dumps(ms) if ms else None, cid))
+    return _moments_of(cid)
+
+
 class StoryIn(BaseModel):
     seconds: float | None = None
     music: bool | None = None

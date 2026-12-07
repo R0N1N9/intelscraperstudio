@@ -127,7 +127,9 @@ MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
                         # speech = JSON: what is said, as timed lines; roll: a (talking) | b; user_roll = your call
                         "speech": "TEXT", "roll": "TEXT", "user_roll": "TEXT",
                         # clean-up: when a photo was moved to the To delete folder, and where it was (JSON)
-                        "trashed_at": "TEXT", "trash_from": "TEXT"},
+                        "trashed_at": "TEXT", "trash_from": "TEXT",
+                        # moments = JSON [[start, end], ...]: good moments of a clip that you marked yourself
+                        "moments": "TEXT"},
               # also = JSON list: other categories a song is filed under, besides its main vibe
               # bpm_auto, beats_auto: the tempo as measured, kept when you halve or double it, so it can be reset
               # tags = JSON: artist, album, genre, year read from the song file
@@ -135,7 +137,7 @@ MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
               # pack = JSON: thumbnail, title, caption, hashtags; script = JSON: narration lines with times
               "stories": {"pack": "TEXT", "script": "TEXT"}}
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script", "speech", "also", "beats_auto", "tags", "marks", "trash_from"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script", "speech", "also", "beats_auto", "tags", "marks", "trash_from", "moments"}
 
 
 def db_path():
