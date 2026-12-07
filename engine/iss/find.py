@@ -221,12 +221,12 @@ def _looks_like(pool: list[dict], subject: str) -> tuple[dict[int, float], int]:
 FLOOR, NEAR = 0.243, 0.05  # measured on real photos with CLIP ViT-B/32: unrelated pictures top out near 0.24
 
 
-BORROW_MINUTES = 60
+BORROW_MINUTES = 1440   # a camera without GPS takes the place of a GPS-tagged file shot within a day, unless you say otherwise
 MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                "November", "December")
 
 
-BORROW_CHOICES = (30, 60, 180, 360, 1440)
+BORROW_CHOICES = (60, 360, 1440, 10080, 44640)
 
 
 def read_borrow(v) -> int:
@@ -237,8 +237,8 @@ def read_borrow(v) -> int:
         v = int(float(v))
     except (TypeError, ValueError):
         raise ValueError("within must be a number of minutes")
-    if not 1 <= v <= 7 * 1440:
-        raise ValueError("within must be between 1 minute and 7 days")
+    if not 1 <= v <= 31 * 1440:
+        raise ValueError("within must be between 1 minute and 31 days")
     return v
 
 
@@ -333,7 +333,7 @@ def _span_words(minutes: int) -> str:
         return f"{minutes} minutes"
     if minutes < 1440:
         return "the hour" if minutes == 60 else f"{minutes // 60} hours"
-    return "a day" if minutes == 1440 else f"{minutes // 1440} days"
+    return "a day" if minutes == 1440 else "a week" if minutes == 10080 else "a month" if minutes >= 43200 else f"{minutes // 1440} days"
 
 
 def _inside(lat: float, lon: float, box: tuple) -> bool:
@@ -415,8 +415,10 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         pool = [c for c in pool if _local_day(c["recorded_at"]).month in months]
     within = read_borrow(within)
     pos = positions(clips, within) if box else {}
+    outside_box = 0
     if box:
         there = [c for c in pool if c["id"] in pos and _inside(pos[c["id"]][0], pos[c["id"]][1], box)]
+        outside_box = len(pool) - len(there)   # what matches everything else but is not inside the box
         nowhere = sum(1 for c in pool if c["id"] not in pos)
         guessed = sum(1 for c in there if pos[c["id"]][2])
         if guessed:
@@ -492,7 +494,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
-            "around": bool(around_used), "box": list(box) if box else None, "months": months,
+            "around": bool(around_used), "box": list(box) if box else None, "outside_box": outside_box, "within": within, "months": months,
             "devices": cams, "total": len(items), "videos": sum(1 for i in items if i["kind"] == "video"),
             "photos": sum(1 for i in items if i["kind"] == "photo"), "usable": sum(1 for i in items if i["usable"]),
             "shoots": len({i["shoot_id"] for i in items}), "by_device": dict(by_cam.most_common()),

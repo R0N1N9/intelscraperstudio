@@ -483,7 +483,7 @@ def c0_bad():
     import pytest
 
     from iss import find
-    for bad in ("soon", "0", "99999"):
+    for bad in ("soon", "0", "999999"):
         with pytest.raises(ValueError):
             find.read_borrow(bad)
 
@@ -517,6 +517,8 @@ def test_find_by_place_on_the_map_and_time_of_year(home):
     assert ids["lost.mp4"] not in pos
 
     assert ids["a7c_atl.mp4"] not in find.positions(find._all(), within=10)            # 20 minutes from the drone: too far for 10
+    month = find.positions(find._all(), within=31 * 1440)
+    assert month[ids["lost.mp4"]][2] and month[ids["lost.mp4"]][:2] == BIG_SUR             # within a month: placed by the nearest in time
     wide = find.positions(find._all(), within=7 * 1440)
     assert wide[ids["a7c_atl.mp4"]][2] and ids["lost.mp4"] not in wide and find.read_borrow("180") == 180   # 8 days from any GPS file
     assert c0_bad() is None

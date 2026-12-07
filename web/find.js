@@ -269,6 +269,13 @@ export function install(ctx) {
     if (!el) return;
     if (!r) { el.innerHTML = ''; return; }
     if (!r.total) {
+      if (r.box && r.outside_box) {   // the box is what hides everything: say so, and offer the way out
+        el.innerHTML = `<div class="empty"><b>Nothing inside the box you drew</b><span>${plural(r.outside_box, 'item')} ${r.outside_box === 1 ? 'matches' : 'match'} the rest of your search${r.when ? ` (${esc(r.when.label)})` : ''}, but ${r.outside_box === 1 ? 'it is' : 'they are'} outside the box or ${r.outside_box === 1 ? 'has' : 'have'} no position the map can use. A camera without GPS is placed by a drone or phone file shot within ${esc(withinWord(r.within))}.</span>
+          <span style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn primary" id="fdNoBox">Show them from everywhere</button>${r.within < 44640 ? '<button class="btn" id="fdWider">Place cameras by GPS files up to a month away</button>' : ''}</span></div>`;
+        $('#fdNoBox').onclick = () => { f.box = null; f.place = ''; f.title = null; run(); };
+        if ($('#fdWider')) $('#fdWider').onclick = async () => { f.within = '44640'; localStorage.setItem('iss.within', f.within); await loadPoints(); paintMap(); if ($('#fdWithin')) $('#fdWithin').value = f.within; run(); };
+        return;
+      }
       el.innerHTML = `<div class="empty"><b>Nothing found</b><span>${r.when ? `Nothing in the library was shot in ${esc(r.when.label)}${r.subject ? ` that matches “${esc(r.subject)}”` : ''}.` : r.subject ? `Nothing matches “${esc(r.subject)}”.` : 'The library is empty. Import a card or index a drive from the Studio screen.'}</span>${r.notes.map((n) => `<span class="dim" style="font-size:12.5px">${esc(n)}</span>`).join('')}</div>`;
       return;
     }
@@ -398,6 +405,8 @@ export function install(ctx) {
     const z = Math.min(W / Math.max(0.6, (e - w) * 1.5), H / Math.max(0.6, (my(n) - my(s)) * 1.5));
     f.map = { ...f.map, lon: (w + e) / 2, lat: unmy((my(s) + my(n)) / 2), z: Math.max(W / 360, Math.min(4000, z)) };
   }
+  const withinWord = (m) => ({ 60: 'the hour', 360: '6 hours', 1440: 'a day', 10080: 'a week', 44640: 'a month' }[m] || `${Math.round(m / 60)} hours`);
+  if (!f.within && localStorage.getItem('iss.within')) f.within = localStorage.getItem('iss.within');
   // The map as a picture to show where you have been: what is on screen now, drawn larger, with a caption under it.
   async function saveMap() {
     const el = $('#fdMap');
@@ -529,7 +538,7 @@ export function install(ctx) {
     if ($('#fdBoxClear')) $('#fdBoxClear').onclick = () => setBox(null);
     $('#fdMapTitle').oninput = (e) => { f.mapTitle = e.target.value; };
     $('#fdMapSave').onclick = () => saveMap().catch((e) => toast(e.message));
-    $('#fdWithin').onchange = async (e) => { f.within = e.target.value; f.q = $('#fdQ').value; await loadPoints(); if (f.box) run(); else { say(); paintMap(); } };
+    $('#fdWithin').onchange = async (e) => { f.within = e.target.value; localStorage.setItem('iss.within', f.within); f.q = $('#fdQ').value; await loadPoints(); if (f.box) run(); else { say(); paintMap(); } };
     $$('[data-moy]').forEach((b) => (b.onclick = async () => {
       const mth = +b.dataset.moy; f.months.has(mth) ? f.months.delete(mth) : f.months.add(mth);
       f.title = null; f.q = $('#fdQ').value; await loadPoints();
@@ -555,8 +564,8 @@ export function install(ctx) {
         <div class="stack" style="gap:10px">
           <form id="fdPlace" style="display:flex;gap:6px"><input class="input sm" id="fdPlaceQ" placeholder="A city, e.g. Atlanta" aria-label="Go to a city and choose the area around it"><button class="btn sm" style="flex:none">Go</button></form>
           <div><span class="dim" style="font-size:12px">Time of year, any year</span><div class="fd-moy">${MONTH.map((n, i) => `<button class="chip ${f.months.has(i + 1) ? 'on' : ''}" data-moy="${i + 1}">${n}</button>`).join('')}</div></div>
-          ${f.box ? `<div class="fd-where"><b>${esc(f.place || 'Chosen area')}</b><span class="dim mono" style="font-size:11.5px">${f.box[0].toFixed(2)}, ${f.box[1].toFixed(2)} to ${f.box[2].toFixed(2)}, ${f.box[3].toFixed(2)}</span><button class="btn ghost sm" id="fdBoxClear">Clear the box</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place to bring up everything shot there, from every camera, drone and phone. Add months to keep it to one time of year, then make one video of it below.</span>'}
-          <label class="dim" style="font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Cameras without GPS take the place of a drone or phone file shot within <select class="input sm" id="fdWithin" style="width:auto">${[[30, '30 minutes'], [60, '1 hour'], [180, '3 hours'], [360, '6 hours'], [1440, 'a day']].map(([v, l]) => `<option value="${v}" ${+(f.within || 60) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          ${f.box ? `<div class="fd-where"><b>${esc(f.place || 'Chosen area')}</b><span class="dim mono" style="font-size:11.5px">${f.box[0].toFixed(2)}, ${f.box[1].toFixed(2)} to ${f.box[2].toFixed(2)}, ${f.box[3].toFixed(2)}</span><button class="btn sm" id="fdBoxClear" title="Back to footage from everywhere">✕ Clear the box: show everywhere</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place to bring up everything shot there, from every camera, drone and phone. Add months to keep it to one time of year, then make one video of it below.</span>'}
+          <label class="dim" style="font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Cameras without GPS take the place of a drone or phone file shot within <select class="input sm" id="fdWithin" style="width:auto">${[[60, '1 hour'], [360, '6 hours'], [1440, 'a day'], [10080, 'a week'], [44640, 'a month']].map(([v, l]) => `<option value="${v}" ${+(f.within || 1440) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <span class="dim" id="fdMapSay" style="font-size:12px"></span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input class="input sm" id="fdMapTitle" placeholder="Where I have filmed" value="${esc(f.mapTitle || '')}" aria-label="Title on the saved map" style="width:240px"><button class="btn sm" id="fdMapSave" type="button" title="Saves the map as you see it now, drawn large, with every place you have footage from and a caption. The box you drew is left out.">Save the map as a picture</button></div>
         </div></div></div>`;
