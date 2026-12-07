@@ -311,7 +311,9 @@ export function install(ctx) {
           <div class="field"><label for="edAspect">Format</label><select class="input" id="edAspect">${Object.entries(ASPECT_NAMES).map(([k, n]) => `<option value="${k}" ${e.aspect === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="edLook">Mood</label><select class="input" id="edLook">${Object.entries(LOOK_NAMES).map(([k, n]) => `<option value="${k}" ${e.look === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="edEven" ${e.even ? 'checked' : ''}> Match the clips to each other</label>
-            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="edBars" ${e.bars ? 'checked' : ''}> Cinema bars (2.39:1)</label></div>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="edBars" ${e.bars ? 'checked' : ''}> Cinema bars (2.39:1)</label>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="Sets the video’s title on the shot playing where the song opens up, beside the subject or in the middle of a wide shot. Skipped when a shot already carries a title. Colour and font come from the Automatic videos bar on the Studio screen."><input type="checkbox" id="edTitleAuto" ${e.title_auto ? 'checked' : ''}> Add the title where the song opens up</label>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="When and where it was shot and the music credits, over the last shot"><input type="checkbox" id="edOutro" ${e.outro ? 'checked' : ''}> Outro: dates and music credits</label></div>
           <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select></div>
           <div class="field"><label for="edSync">Cuts and the beat</label><select class="input" id="edSync" ${e.track_id ? '' : 'disabled'}>${Object.entries(SYNC_NAMES).map(([k, n]) => `<option value="${k}" ${e.sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <span class="dim" style="font-size:11.5px">Anything but “Ignore the beat” moves your cut points onto the song’s beats, so lengths may shift a little.</span></div>
@@ -421,6 +423,8 @@ export function install(ctx) {
     $('#edLook').onchange = (ev) => (e.look = ev.target.value);
     $('#edEven').onchange = (ev) => (e.even = ev.target.checked);
     $('#edBars').onchange = (ev) => (e.bars = ev.target.checked);
+    $('#edTitleAuto').onchange = (ev) => (e.title_auto = ev.target.checked);
+    $('#edOutro').onchange = (ev) => (e.outro = ev.target.checked);
     $('#edTouch').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a touch-up is made from the saved one'); window.touchDialog(s.id, s.title, { look: e.look, bars: e.bars, even: e.even }); } catch (err) { toast(err.message); } };
     window.songFinder($('#edSong'));
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); };
@@ -448,7 +452,7 @@ export function install(ctx) {
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
-        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text) })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, bars: !!e.bars, even: !!e.even, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text) })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
         toast('Rendering the new version. It appears on the Stories screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }

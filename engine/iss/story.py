@@ -1439,6 +1439,7 @@ def apply_speed(scenes: list[dict], clips: dict[int, dict], hi: float, notes: li
 
 
 RECUTS_MAX = 3     # extra cuts one clip can give
+RECUTS_ASKED = 6   # ...and when a length was asked for that the best moments alone do not reach
 RECUT_GOOD = 0.75  # an extra moment must be at least this good next to the clip's best one
 
 
@@ -1477,7 +1478,7 @@ def more_moments(c: dict, seg: dict, want: int = RECUTS_MAX) -> list[dict]:
     taken = [(a0, b0)]
     out = []
     for a in sorted(range(0, len(q) - w + 1), key=lambda a: -mean(a)):
-        if len(out) >= min(want, RECUTS_MAX) or mean(a) < RECUT_GOOD * main:
+        if len(out) >= want or mean(a) < RECUT_GOOD * main:
             break
         t0, t1 = a * per, min(dur, a * per + length)
         if t1 - t0 < length - 0.05 or any(t0 < y + gap and t1 > x - gap for x, y in taken):
@@ -1487,7 +1488,7 @@ def more_moments(c: dict, seg: dict, want: int = RECUTS_MAX) -> list[dict]:
     return sorted(out, key=lambda s: s["win"][0])
 
 
-def add_recuts(scenes: list[dict], clips: dict[int, dict], need: float, notes: list[str] | None = None) -> int:
+def add_recuts(scenes: list[dict], clips: dict[int, dict], need: float, notes: list[str] | None = None, most: int | None = None) -> int:
     """Fill a story that would run short with further moments of its long clips. The cuts of one clip stay in the
     order they were filmed, with another shot between them where the scene has one."""
     added = 0
@@ -1499,7 +1500,7 @@ def add_recuts(scenes: list[dict], clips: dict[int, dict], need: float, notes: l
         c = clips.get(s["clip_id"])
         if not c:
             continue
-        extra = more_moments(c, s, min(RECUTS_MAX, int(-(-need // s["length"]))))
+        extra = more_moments(c, s, min(most or RECUTS_MAX, int(-(-need // s["length"]))))
         if not extra:
             continue
         segs = sc["segments"]
@@ -1758,6 +1759,12 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} story.")
     if mix is not None or not clip_ids:  # a hand-picked selection is used as picked, unless a mix was asked for
         usable = apply_mix(usable, mix if mix is not None else cfg.get("story_mix"), notes)
+    if shape in (None, ""):
+        n_shape = shapes_of(usable)
+        if n_shape["tall"] and n_shape["wide"]:     # both here: the video takes the shape most of the film has
+            shape = "wide" if n_shape["wide"] >= n_shape["tall"] else "tall"
+        elif n_shape["tall"]:
+            shape = "tall"
     usable = apply_shape(usable, shape, notes)
     if shape == "tall":
         d.setdefault("aspect", "9:16")
@@ -1782,7 +1789,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if cfg.get("story_recuts", True):
         have = sum(s["length"] for sc in scenes for s in sc["segments"])
         if have < target * 0.9:
-            add_recuts(scenes, {c["id"]: c for c in usable}, target - have, notes)
+            add_recuts(scenes, {c["id"]: c for c in usable}, target - have, notes, most=RECUTS_ASKED if picked_length and not mine else RECUTS_MAX)
     if picked_length and not mine:   # a length was asked for: when the best moments fall short of it, the shots run longer
         # (cutting in your own style keeps the shot lengths learned from your videos)
         have = sum(s["length"] for sc in scenes for s in sc["segments"])
@@ -2320,7 +2327,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                 group_shapes: list[str | None] = [one_shape]
                 if not one_shape and made_from != "photos":     # horizontal film together, vertical film together, never mixed
                     count = shapes_of([c for c in clips if c["id"] in set(ids)])
-                    group_shapes = [k for k in ("wide", "tall") if count[k] >= 2] or [None]
+                    group_shapes = [k for k in ("wide", "tall") if count[k] >= 2] or [None]   # None: the planner keeps to one shape
                 made_here = 0
                 for shp in group_shapes:
                     try:
@@ -2370,6 +2377,8 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                     n = shapes_of(vids)
                     if n["tall"] >= 2 or n["wide"] >= 2:    # each shape on its own, never mixed
                         shapes = [k for k in ("wide", "tall") if n[k] >= 2]
+                    elif n["tall"] and n["wide"]:
+                        shapes = ["wide" if n["wide"] >= n["tall"] else "tall"]
                 plan = None
                 how = style_how
                 if how == "vary":   # a different amount of music from one story to the next
@@ -3318,6 +3327,11 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     look = edit.get("look") if edit.get("look") in LOOKS else None
     title = " ".join(str(edit.get("title") or src["title"]).split())[:120] or src["title"]
     camera_sound = edit.get("camera_sound", True) is not False
+    every = [s for sc in scenes for s in sc["segments"]]
+    if edit.get("title_auto") and not any(w.get("role", "title") == "title" for s in every for w in s.get("words") or []):
+        add_words(scenes, clips, title, "title", {**track, "offset": tracks[0].get("offset", 0)} if track and tracks else None, notes)
+    if edit.get("outro"):
+        add_outro(scenes, clips, tracks, notes)
     effects = _effects(scenes, clips, camera_sound, track, bool(edit.get("sfx_auto")), edit.get("sfx"), notes)
     return {"shoot_id": src["shoot_id"], "title": title, "started_at": old.get("started_at"),
             "duration": round(t, 2), "scenes": scenes,

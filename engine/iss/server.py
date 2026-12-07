@@ -896,7 +896,7 @@ def find_story(body: FindStoryIn):
         body = body.model_copy(update={"style": None, "amount": body.amount or how, **({"music": False, "amount": "none"} if how == "none" else {})})
     if body.shape not in (None, "split", *story.SHAPES):
         raise HTTPException(400, f"shape must be one of split, {', '.join(story.SHAPES)}")
-    if body.shape == "split":   # a wide video from the horizontal film and a vertical one from the vertical film
+    if body.shape in (None, "split"):   # a wide video from the horizontal film and a vertical one from the vertical film
         with db.session() as con:
             vids = []
             for i in range(0, len(body.ids), 500):
@@ -1531,6 +1531,8 @@ class StoryEditIn(BaseModel):
     sfx_auto: bool = False         # also add the automatic ones
     shutter: bool | None = None    # a camera shutter sound as each photo comes in; None = as the story had it
     music: list[dict] | None = None  # the music laid out by hand: [{start, end, track_id, offset}]; gaps play the camera's sound
+    title_auto: bool = False       # set the title where the song opens up, when no shot carries a title yet
+    outro: bool = False            # set the dates and the music credits over the last shot
 
 
 class RecutIn(BaseModel):
