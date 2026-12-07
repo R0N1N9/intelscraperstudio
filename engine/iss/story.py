@@ -1783,7 +1783,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         have = sum(s["length"] for sc in scenes for s in sc["segments"])
         if have < target * 0.9:
             add_recuts(scenes, {c["id"]: c for c in usable}, target - have, notes)
-    if picked_length:   # a length was asked for: when the best moments fall short of it, the shots run longer
+    if picked_length and not mine:   # a length was asked for: when the best moments fall short of it, the shots run longer
+        # (cutting in your own style keeps the shot lengths learned from your videos)
         have = sum(s["length"] for sc in scenes for s in sc["segments"])
         if have < target * 0.9:
             stretch(scenes, {c["id"]: c for c in usable}, target - have, notes)
