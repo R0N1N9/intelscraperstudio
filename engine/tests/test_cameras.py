@@ -94,3 +94,27 @@ def test_index_correct_and_recheck(dji_cards, home, tmp_path):
     with db.session() as con:
         after = sorted(r["camera"] for r in con.execute("SELECT camera FROM clips"))
     assert after == ["DJI Mavic 3"] + ["DJI Osmo Action 3"] * 4
+
+
+
+def test_damaged_jpeg_is_flagged(home, tmp_path):
+    from iss import photo
+    d = tmp_path / "card"
+    d.mkdir()
+    whole = d / "IMG_0001.JPG"
+    ff(["-f", "lavfi", "-i", "testsrc2=s=1600x1200", "-frames:v", "1", "-q:v", "2", str(whole)])
+    data = whole.read_bytes()
+    (d / "IMG_0002.JPG").write_bytes(data[: len(data) * 2 // 3])          # stopped part-way through writing
+    (d / "IMG_0003.JPG").write_bytes(data + b"\\x00\\x00ftypmp42 a motion clip a phone adds after the picture")
+    assert not media.jpeg_cut_short(whole) and not media.jpeg_cut_short(d / "IMG_0003.JPG")
+    assert media.jpeg_cut_short(d / "IMG_0002.JPG") and not media.jpeg_cut_short(d / "missing.jpg")
+    res = ingest.index_source(d)
+    for cid in res["clip_ids"]:
+        photo.analyze_photo(cid)
+    with db.session() as con:
+        got = {r["src_name"]: r for r in db.rows(con.execute("SELECT * FROM clips"))}
+    bad = got["IMG_0002.JPG"]
+    assert bad["status"] == "analyzed" and bad["verdict"] == "reject" and bad["score"] <= 20
+    assert bad["metrics"]["damaged"] is True and bad["reasons"][0] == photo.DAMAGED
+    for ok in ("IMG_0001.JPG", "IMG_0003.JPG"):
+        assert not got[ok]["metrics"].get("damaged") and photo.DAMAGED not in got[ok]["reasons"]

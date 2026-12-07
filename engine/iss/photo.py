@@ -91,6 +91,9 @@ def judge(m: dict) -> tuple[int, str, list[str]]:
     return score, verdict, reasons[:3] or ["Nothing stands out either way"]
 
 
+DAMAGED = "Damaged file: the picture is cut short, so part of it is missing"
+
+
 def analyze_photo(clip_id: int) -> dict:
     with db.session() as con:
         c = db.row(con.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone())
@@ -110,6 +113,11 @@ def analyze_photo(clip_id: int) -> dict:
         score, verdict, reasons = judge(m)
         if not m["blocked"]:
             reasons = compose.add_to(m, reasons, compose.measure(img))  # shown and used to pick between similar shots
+        if Path(c["path"]).suffix.lower() in (".jpg", ".jpeg") and media.jpeg_cut_short(c["path"]):
+            # what could be read was scored, but part of the picture is not in the file
+            m["damaged"] = True
+            score, verdict = min(score, 20), "reject"
+            reasons = [DAMAGED] + [r for r in reasons if r != DAMAGED][:2]
         thumb = config.cache_dir("thumbs") / f"{clip_id}.jpg"
         s = 640 / max(w, h)
         cv2.imwrite(str(thumb), cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA),

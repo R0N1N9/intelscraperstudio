@@ -258,6 +258,37 @@ def _tiff(buf: bytes) -> dict:
     return out
 
 
+def jpeg_cut_short(path: Path) -> bool:
+    """Whether a JPEG stops before its picture is complete (a file that did not finish writing or copying).
+
+    The picture's data must close with an end mark. Anything after that (a phone's motion clip, a second
+    preview) is fine; a small preview inside the file's details does not count as the picture.
+    """
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return False
+    if data[:2] != b"\xff\xd8":
+        return False
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            return True  # the file's structure breaks off before any picture data
+        marker = data[i + 1]
+        if marker == 0xFF:  # padding between parts
+            i += 1
+            continue
+        if marker == 0xDA:  # the picture data starts here
+            return data.find(b"\xff\xd9", i) < 0
+        if marker == 0xD9:
+            return True  # ended with no picture in it
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            i += 2
+            continue
+        i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    return True
+
+
 def read_exif(path: Path) -> dict:
     """Camera, lens, exposure, time taken and GPS from a photo. Empty when there is none."""
     try:

@@ -440,3 +440,5 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
 #curtain .panel{max-width:440px;gap:10px}
 .linkish{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
 .linkish:hover{color:var(--accent)}
+
+.badge.b-bad{background:var(--bad);color:#fff}
