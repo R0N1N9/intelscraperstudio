@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, config, db, find, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, speech, story, style, timeline, vision
+from . import __version__, analyze, cleanup, config, db, find, ingest, jobs, media, music, narrate, photo, places, posts, prompt, publish, site, sorting, speech, story, style, timeline, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -1140,9 +1140,54 @@ def photo_reveal(cid: int):
     return {"ok": True}
 
 
+# ---- clean-up: move weak photos to a To delete folder, then delete them for good
+
+class IdsIn(BaseModel):
+    ids: list[int]
+    confirm: str = ""
+
+
+@app.get("/api/cleanup")
+def cleanup_overview(shoot: int | None = None):
+    return cleanup.overview(shoot)
+
+
+@app.post("/api/cleanup/hold")
+def cleanup_hold(body: IdsIn):
+    """Move the chosen weak photos into the To delete folder on their drive. Reversible."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one photo")
+    return jobs.submit("cleanup", f"Moving {len(body.ids)} photos to the To delete folder", lambda p: cleanup.hold(body.ids, p))
+
+
+@app.post("/api/cleanup/restore")
+def cleanup_restore(body: IdsIn):
+    return cleanup.restore(body.ids)
+
+
+@app.post("/api/cleanup/delete")
+def cleanup_delete(body: IdsIn):
+    """Delete photos in the To delete folder for good. Needs the confirmation word."""
+    if body.confirm != cleanup.CONFIRM:
+        raise HTTPException(400, f"Type {cleanup.CONFIRM} to delete these photos for good")
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one photo")
+    return jobs.submit("cleanup", f"Deleting {len(body.ids)} photos for good", lambda p: cleanup.purge(body.ids, body.confirm, p))
+
+
+@app.post("/api/cleanup/reveal")
+def cleanup_reveal():
+    held = cleanup.overview()["held"]
+    there = next((h for h in held if h["there"]), None)
+    if not there:
+        raise HTTPException(404, "The To delete folder is empty, or its drive is not connected")
+    _reveal(Path(there["path"]))
+    return {"ok": True}
+
+
 PHOTO_FIELDS = ("id, shoot_id, src_name, kind, camera, recorded_at, width, height, score, verdict, user_verdict, reasons, "
                 "metrics, status, error, thumb, similar_to, edit, exported, lat, lon, genre, genre_score, user_genre, "
-                "aesthetic, set_id, place, place_kind, place_from, meta")
+                "aesthetic, set_id, place, place_kind, place_from, meta, trashed_at")
 
 
 def _photo_rows(where: str, args: tuple) -> list[dict]:

@@ -168,3 +168,5 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   tested with a simulated microphone, not a real one. A take that runs past its line is sped up by at most 12%.
 - **Cut marks** are taken at the moment the tap reaches the browser, with no correction for reaction time or
   audio output delay (Bluetooth speakers can add a noticeable one). Snap to beat or half speed helps.
+- **Clean up** handles photos only (not video clips), and each file on its own: the raw and JPEG of one shot are
+  judged separately, and sidecar files (.xmp) are not moved with their photo.

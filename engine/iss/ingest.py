@@ -24,7 +24,8 @@ from typing import Callable
 from . import config, db, media
 
 CHUNK = 8 * 1024 * 1024
-SKIP_DIRS = {"SUB", "THMBNL", "$RECYCLE.BIN", "SYSTEM VOLUME INFORMATION", "MISC", "AVF_INFO"}
+SKIP_DIRS = {"SUB", "THMBNL", "$RECYCLE.BIN", "SYSTEM VOLUME INFORMATION", "MISC", "AVF_INFO",
+             "TO DELETE - INTELSCRAPERSTUDIO"}  # the last one: photos waiting to be deleted (cleanup.HOLD)
 
 Progress = Callable[[int, int, str], None]
 

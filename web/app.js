@@ -1,6 +1,7 @@
 // intelscraperstudio UI: talks to the local engine at /api.
 import { install as installPosting } from './posting.js';
 import { install as installFind } from './find.js';
+import { install as installCleanup } from './cleanup.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -37,7 +38,7 @@ const pct = (v) => `${Math.max(0, Math.min(100, v))}%`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'find', 'review', 'photos', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'find', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
@@ -46,7 +47,7 @@ function route() {
   if (view === 'music') state.vibe = VIBES[arg] ? arg : 'all';   // the plain Music link lists everything
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   setTimeout(drawJobs, 0);  // the tray and inline bars follow you to the new screen
-  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view)));
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view === 'cleanup' ? 'photos' : view)));
   render[view](arg);
   $('#main').scrollTop = 0;
 }
@@ -322,6 +323,7 @@ function summary(j) {
   const r = j.result || {};
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
+  if (j.kind === 'cleanup') return r.deleted != null ? `${plural(r.deleted, 'photo')} deleted for good` : `${plural(r.moved || 0, 'photo')} moved to the To delete folder`;
   if (j.kind === 'vision') return 'Content search is ready';
   if (j.kind === 'speech') return 'Speech is ready';
   if (j.kind === 'listen') return `Listened to ${plural(r.listened, 'clip')} · ${r.a} A-roll · ${r.b} B-roll${r.missing?.length ? ` · ${r.missing.length} not found` : ''}`;
@@ -513,6 +515,7 @@ render.photos = async () => {
         <select class="input" id="pShoot" aria-label="Shoot" style="width:auto"><option value="all" ${all ? 'selected' : ''}>All photos</option>${shoots.map((s) => `<option value="${s.id}" ${!all && s.id === shoot.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
         <button class="btn" id="pTouchAll" ${n('keep') ? '' : 'disabled'} title="Automatic touch-up for every kept photo you have not edited yourself. Originals are not changed.">Touch up ${plural(n('keep'), 'keeper')}</button>
+        <a class="btn" href="#cleanup/${all ? 'all' : shoot.id}" title="Review the rejected photos and the weaker frames of each set, move them to a To delete folder, and delete them when you are sure">Clean up weak photos…</a>
         ${all ? '' : `<button class="btn" id="pExportAll" ${n('keep') ? '' : 'disabled'}>Export ${plural(n('keep'), 'keeper')}</button>`}
       </div>
     </div>
@@ -1254,6 +1257,7 @@ function drawTopo() {
   m.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
 }
 
+installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS });
 

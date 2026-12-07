@@ -1,5 +1,6 @@
 """Finding by date, subject and device; a story from any selection; job control; photo touch-up."""
 import os
+from pathlib import Path
 import time
 from datetime import date, datetime
 
@@ -408,3 +409,58 @@ def test_file_types_can_be_left_out(home, tmp_path):
         assert ingest.describe_source(src)["files"] == 2
         assert client.put("/api/config", json={"skip_types": []}).status_code == 200
     assert len(names()) == 5 and len(music.scan_folder(src)) == 2 and config.load()["skip_types"] == []
+
+
+def test_weak_photos_go_to_a_folder_first_and_are_deleted_only_when_confirmed(library, tmp_path):
+    from iss import cleanup, ingest
+    ssd = tmp_path / "SSD"
+    best, dup, weak, kept = (library[n] for n in ("beach_01.JPG", "beach_02.JPG", "city_01.JPG", "sea_tilt.JPG"))
+    with db.session() as con:
+        con.execute("UPDATE clips SET similar_to=?, set_id=?, verdict='review' WHERE id=?", (best["id"], best["id"], dup["id"]))
+        con.execute("UPDATE clips SET set_id=?, verdict='keep' WHERE id=?", (best["id"], best["id"]))
+        con.execute("UPDATE clips SET verdict='reject', reasons=? WHERE id=?", (db.dumps(["Out of focus"]), weak["id"]))
+        con.execute("UPDATE clips SET verdict='reject', user_verdict='keep' WHERE id=?", (kept["id"],))
+    o = cleanup.overview()
+    assert {(r["name"], r["group"]) for r in o["candidates"]} == {("beach_02.JPG", "similar"), ("city_01.JPG", "weak")}
+    assert o["spared"]["kept"] == 1 and o["held"] == [] and o["bytes"] > 0
+    assert next(r for r in o["candidates"] if r["group"] == "similar")["pick_name"] == "beach_01.JPG"
+    assert next(r for r in o["candidates"] if r["group"] == "weak")["why"] == "Out of focus"
+
+    # step 1: a move, never a delete. Photos you kept or that are not weak cannot be moved even if asked.
+    r = cleanup.hold([dup["id"], weak["id"], kept["id"], best["id"]])
+    assert r == {"moved": 2, "failed": [], "skipped": 2}
+    hold = ssd / cleanup.HOLD
+    assert sorted(p.name for p in hold.rglob("*.JPG")) == ["beach_02.JPG", "city_01.JPG"]
+    assert (hold / "photos" / "city_01.JPG").read_bytes() and not Path(weak["path"]).exists()
+    assert Path(best["path"]).exists() and Path(kept["path"]).exists()
+    assert sorted(f.name for f in ingest.scan_media(ssd)) == ["beach_01.JPG", "sea_tilt.JPG"]  # not indexed again
+    o = cleanup.overview()
+    assert o["candidates"] == [] and len(o["held"]) == 2 and o["folders"] == [str(hold)]
+    assert all(h["from"] and h["there"] for h in o["held"])
+    assert {h["why"] for h in o["held"]} == {"Out of focus", "Similar to a better shot"}  # still says why it was weak
+
+    # put one back: same place, same verdict as before
+    assert cleanup.restore([weak["id"]]) == {"restored": 1, "failed": []}
+    with db.session() as con:
+        back = db.row(con.execute("SELECT path, user_verdict, trashed_at FROM clips WHERE id=?", (weak["id"],)).fetchone())
+    assert back == {"path": weak["path"], "user_verdict": None, "trashed_at": None} and Path(weak["path"]).exists()
+
+    # step 2: for good, only with the word, only what is in the folder
+    with pytest.raises(ValueError):
+        cleanup.purge([dup["id"]], "yes")
+    with TestClient(server.app) as client:
+        assert client.post("/api/cleanup/delete", json={"ids": [dup["id"]], "confirm": "delete"}).status_code == 400
+        assert client.post("/api/cleanup/hold", json={"ids": []}).status_code == 400
+        assert len(client.get("/api/cleanup").json()["held"]) == 1
+    r = cleanup.purge([dup["id"], best["id"], weak["id"]], cleanup.CONFIRM)
+    assert r["deleted"] == 1 and r["bytes"] > 0 and r["failed"] == []
+    assert not hold.exists()  # emptied, so the folder itself is tidied away
+    assert Path(best["path"]).exists() and Path(weak["path"]).exists() and not Path(dup["path"]).exists()
+    with db.session() as con:
+        assert {r["id"] for r in con.execute("SELECT id FROM clips")} == {best["id"], weak["id"], kept["id"]}
+    # a held photo whose drive is unplugged is not forgotten
+    cleanup.hold([weak["id"]])
+    moved = next(hold.rglob("city_01.JPG"))
+    moved.rename(tmp_path / "elsewhere.JPG")
+    r = cleanup.purge([weak["id"]], cleanup.CONFIRM)
+    assert r["deleted"] == 0 and "drive" in r["failed"][0]["error"] and len(cleanup.overview()["held"]) == 1
