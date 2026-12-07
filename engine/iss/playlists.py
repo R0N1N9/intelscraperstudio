@@ -30,7 +30,7 @@ def _table() -> None:
     with db.session() as con:
         con.execute(SCHEMA)
         have = {r[1] for r in con.execute("PRAGMA table_info(playlist_songs)")}
-        for col in ("added_at", "file"):    # the exact time of the add and the audio file, when Soundify gives them
+        for col in ("added_at", "file", "matched_by"):    # the exact time of the add and the audio file, when Soundify gives them
             if col not in have:
                 con.execute(f"ALTER TABLE playlist_songs ADD COLUMN {col} TEXT")
 
@@ -62,7 +62,8 @@ def _rows(data) -> list[dict]:
                 continue    # podcast episodes and local files are left out
             out.append({"playlist": name, "title": str(t["trackName"])[:300], "artist": str(t.get("artistName") or "")[:300],
                         "album": str(t.get("albumName") or "")[:300], "uri": t.get("trackUri"),
-                        "added_on": _day(it.get("addedDate")) or _day(pl.get("lastModifiedDate"))})
+                        "added_on": _day(it.get("addedDate")),      # no date given: no date, never the playlist's own
+                        "_was": None if _day(it.get("addedDate")) else _day(pl.get("lastModifiedDate"))})
     return out
 
 
@@ -162,38 +163,106 @@ def read_export(path: str | Path) -> list[dict]:
     return rows
 
 
+def _artists(v: str | None) -> list[str]:
+    return [a for a in (norm(x) for x in re.split(r",|;|&| x | and ", str(v or ""), flags=re.I)) if a]
+
+
+def _agree(lib: str, song: list[str]) -> bool:
+    """The library file's artist and one of the playlist song's artists are the same name."""
+    return any(a == lib or f" {a} " in f" {lib} " or f" {lib} " in f" {a} " for a in song)
+
+
+def _names(t: dict) -> list[tuple[str, str]]:
+    """What a library file may be called, as (title, artist) pairs: from its tags, and from "Artist - Title" in its name."""
+    tags = t.get("tags") if isinstance(t.get("tags"), dict) else {}
+    out = []
+    if norm(tags.get("title")):
+        out.append((norm(tags.get("title")), norm(tags.get("artist"))))
+    stem = Path(t["path"]).stem
+    parts = [x.strip() for x in re.split(r"\s+[-\u2013\u2014]\s+", stem) if x.strip()]
+    if len(parts) >= 2:
+        out += [(norm(" - ".join(parts[1:])), norm(parts[0])), (norm(parts[0]), norm(" - ".join(parts[1:])))]
+    if not out or not any(a for _, a in out):
+        out.append((norm(stem), ""))
+    return [(n, a) for n, a in dict.fromkeys(out) if n]
+
+
+def library_duplicates() -> dict[int, int]:
+    """Songs that are in the music library twice (the same title and artist, the same length to within two
+    seconds): each extra copy's id, and the id of the copy that is used. The first one imported is the one used."""
+    with db.session() as con:
+        tracks = db.rows(con.execute("SELECT id, title, path, tags, duration FROM tracks ORDER BY id"))
+    seen: dict[tuple[str, str], list[dict]] = {}
+    out: dict[int, int] = {}
+    for t in tracks:
+        keys = [k for k in _names(t) if k[1]] or [k for k in _names(t)]
+        hit = None
+        for k in keys:
+            for o in seen.get(k, []):
+                if abs(float(o["duration"] or 0) - float(t["duration"] or 0)) <= 2.0:
+                    hit = o["id"]
+                    break
+            if hit:
+                break
+        if hit:
+            out[t["id"]] = hit
+        else:
+            for k in keys:
+                seen.setdefault(k, []).append(t)
+    return out
+
+
 def match() -> int:
-    """Tie each playlist song to the same song in the music library, by title and (when the file says) artist."""
+    """Tie each playlist song to the same song in the music library: the very file Soundify saved, else a file whose
+    title and artist both agree. A file that carries no artist is taken on its title alone only when nothing else
+    in the playlists or the library has that title. A copy of a song is tied to the copy that is used."""
     _table()
     with db.session() as con:
-        tracks = db.rows(con.execute("SELECT id, title, path, tags FROM tracks"))
-        songs = db.rows(con.execute("SELECT id, title, artist FROM playlist_songs"))
-    by_title: dict[str, list[dict]] = {}
+        tracks = db.rows(con.execute("SELECT id, title, path, tags, duration FROM tracks"))
+        songs = db.rows(con.execute("SELECT id, title, artist, file FROM playlist_songs"))
+    dup = library_duplicates()
+    by_path = {str(Path(t["path"])): t["id"] for t in tracks}
+    strong: dict[str, list[tuple[str, int]]] = {}
+    weak: dict[str, set[int]] = {}
     for t in tracks:
-        tags = t.get("tags") if isinstance(t.get("tags"), dict) else {}
-        names = {norm(tags.get("title")), norm(t["title"]), norm(Path(t["path"]).stem)}
-        stem = norm(Path(t["path"]).stem)
-        for n in names - {""}:
-            by_title.setdefault(n, []).append({"id": t["id"], "artist": norm(tags.get("artist")), "stem": stem})
+        for n, a in _names(t):
+            if a:
+                strong.setdefault(n, []).append((a, t["id"]))
+            else:
+                weak.setdefault(n, set()).add(dup.get(t["id"], t["id"]))
+    who: dict[str, set[str]] = {}      # every artist the playlists give for a title
+    for s in songs:
+        who.setdefault(norm(s["title"]), set()).add((_artists(s["artist"]) or [""])[0])
     found, updates = 0, []
     for s in songs:
-        title, artist = norm(s["title"]), norm(s["artist"])
-        first = norm((s["artist"] or "").split(",")[0])
-        got = None
-        for c in by_title.get(title, []):
-            if not c["artist"] or not artist or c["artist"] in artist or first in c["artist"]:
-                got = c["id"]
-                break
-        if got is None and title and first:   # a file named "Artist - Title"
-            for n, cs in by_title.items():
-                if title in n and first in n:
-                    got = cs[0]["id"]
-                    break
+        title, artists = norm(s["title"]), _artists(s["artist"])
+        got, how = (by_path.get(str(Path(s["file"]))), "file") if s.get("file") else (None, None)
+        if got is None and title:
+            got = next((tid for a, tid in strong.get(title, []) if artists and _agree(a, artists)), None)
+            how = "artist" if got is not None else None
+        if got is None and title and title not in strong and len(weak.get(title, ())) == 1 and len(who.get(title, ())) == 1:
+            got, how = next(iter(weak[title])), "title"
+        got = dup.get(got, got)
         found += got is not None
-        updates.append((got, s["id"]))
+        updates.append((got, how, s["id"]))
     with db.session() as con:
-        con.executemany("UPDATE playlist_songs SET track_id=? WHERE id=?", updates)
+        con.executemany("UPDATE playlist_songs SET track_id=?, matched_by=? WHERE id=?", updates)
     return found
+
+
+def _firsts(rows: list[dict]) -> list[dict]:
+    """One row a song: the first time it was added to any playlist. The later adds ride along as `also`."""
+    groups: dict = {}
+    for r in rows:
+        if not r.get("added_on"):
+            continue
+        key = ("t", r["track_id"]) if r.get("track_id") else ("u", r["uri"]) if r.get("uri") else ("n", norm(r["title"]), (_artists(r["artist"]) or [""])[0])
+        groups.setdefault(key, []).append(r)
+    out = []
+    for g in groups.values():
+        g.sort(key=lambda r: (_added(r)[0], r["id"]))
+        out.append({**g[0], "also": [{"playlist": r["playlist"], "added_on": r["added_on"]} for r in g[1:]]})
+    return out
 
 
 def import_export(path: str | Path) -> dict:
@@ -201,6 +270,9 @@ def import_export(path: str | Path) -> dict:
     rows = read_export(path)
     _table()
     with db.session() as con:
+        # earlier versions dated a song with no date by when its playlist was last changed; those dates were wrong
+        con.executemany("DELETE FROM playlist_songs WHERE playlist=? AND title=? AND artist=? AND added_on=? AND added_at IS NULL",
+                        [(r["playlist"], r["title"], r["artist"], r["_was"]) for r in rows if r.get("_was")])
         before = con.execute("SELECT COUNT(*) FROM playlist_songs").fetchone()[0]
         # a song with no date is not caught by the table's own rule against repeats, so it is checked here
         con.executemany("INSERT OR IGNORE INTO playlist_songs (playlist, title, artist, album, uri, added_on) "
@@ -229,7 +301,8 @@ def clear() -> int:
 
 
 def _ts(day: str) -> float:
-    return datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    """The start of that day on this computer's clock, which is the clock the footage's times are read on."""
+    return datetime.strptime(day, "%Y-%m-%d").timestamp()
 
 
 def _added(r: dict) -> tuple[float, float]:
@@ -251,10 +324,9 @@ def around(start: float, end: float, days: int = DAYS) -> list[dict]:
     with db.session() as con:
         rows = db.rows(con.execute("SELECT * FROM playlist_songs WHERE added_on IS NOT NULL"))
     out = []
-    for r in rows:
+    for r in _firsts(rows):
         a, b = _added(r)
-        t = (a + b) / 2
-        gap = max(0.0, start - t, t - end) / 86400
+        gap = max(0.0, start - b, a - end) / 86400      # from the nearest end of the footage to the day (or moment) of the add
         if gap <= days:
             out.append({**r, "days_away": round(gap, 1), "link": link(r["uri"])})
     return sorted(out, key=lambda r: (r["days_away"], r["title"]))
@@ -312,13 +384,14 @@ def footage(days: int = FOOTAGE_DAYS) -> list[dict]:
     clips.sort()
     at = [c[0] for c in clips]
     out = []
-    for s in songs:
+    for s in sorted(_firsts(songs), key=lambda r: (r["added_on"], -r["id"]), reverse=True):
         a, b = _window(s, days)
         got = clips[bisect_left(at, a):bisect_right(at, b)]
         if not got:
             continue
         out.append({"id": s["id"], "title": s["title"], "artist": s["artist"], "playlist": s["playlist"], "added_on": s["added_on"],
-                    "track_id": s["track_id"], "link": link(s["uri"]),
+                    "track_id": s["track_id"], "link": link(s["uri"]), "exact": bool(s.get("added_at")), "also": s["also"],
+                    "matched_by": s.get("matched_by"),
                     "videos": sum(1 for g in got if g[1] == "video"), "photos": sum(1 for g in got if g[1] == "photo"),
                     "first": got[0][2], "last": got[-1][2]})
     return out
@@ -375,7 +448,7 @@ def for_track(track_id: int, days: int = FOOTAGE_DAYS) -> list[dict]:
     for c in clips:
         c["t"] = ingest.to_dt(c["recorded_at"]).timestamp()
     out = []
-    for s in songs:
+    for s in _firsts(songs):
         a, b = _window(s, days)
         got = sorted((c for c in clips if a <= c["t"] <= b), key=lambda c: c["t"])
         shoots: dict = {}
@@ -383,6 +456,7 @@ def for_track(track_id: int, days: int = FOOTAGE_DAYS) -> list[dict]:
             sh = shoots.setdefault(c["shoot_id"], {"id": c["shoot_id"], "name": c["shoot"] or "Footage", "videos": 0, "photos": 0, "first": c["recorded_at"]})
             sh["videos" if c["kind"] == "video" else "photos"] += 1
         out.append({"id": s["id"], "playlist": s["playlist"], "added_on": s["added_on"], "exact": bool(s.get("added_at")),
+                    "also": s["also"], "matched_by": s.get("matched_by"), "file": s.get("file"),
                     "videos": sum(1 for c in got if c["kind"] == "video"), "photos": sum(1 for c in got if c["kind"] == "photo"),
                     "first": got[0]["recorded_at"] if got else None, "last": got[-1]["recorded_at"] if got else None,
                     "shoots": list(shoots.values())})
@@ -398,10 +472,50 @@ def summary() -> dict:
     for r in rows:
         p = lists.setdefault(r["playlist"], {"name": r["playlist"], "songs": [], "first": r["added_on"], "last": r["added_on"], "in_library": 0})
         p["songs"].append({"title": r["title"], "artist": r["artist"], "album": r["album"], "added_on": r["added_on"],
-                           "track_id": r["track_id"], "link": link(r["uri"])})
+                           "track_id": r["track_id"], "matched_by": r.get("matched_by"), "link": link(r["uri"])})
         p["in_library"] += r["track_id"] is not None
         if r["added_on"]:
             p["first"] = min(p["first"] or r["added_on"], r["added_on"])
             p["last"] = max(p["last"] or r["added_on"], r["added_on"])
     return {"playlists": sorted(lists.values(), key=lambda p: p["last"] or "", reverse=True), "songs": len(rows),
             "in_library": sum(1 for r in rows if r["track_id"] is not None)}
+
+
+def duplicate_report() -> dict:
+    """Every song the music library holds more than once: the copy that is used, the extra copies, and the first
+    time the song was added to a playlist."""
+    match()
+    dup = library_duplicates()
+    with db.session() as con:
+        tracks = {t["id"]: t for t in db.rows(con.execute("SELECT id, title, path, duration FROM tracks"))}
+        adds = db.rows(con.execute("SELECT * FROM playlist_songs WHERE track_id IS NOT NULL AND added_on IS NOT NULL"))
+    first = {r["track_id"]: r for r in _firsts(adds)}
+    groups: dict[int, dict] = {}
+    for extra, keep in sorted(dup.items()):
+        g = groups.setdefault(keep, {"id": keep, "title": tracks[keep]["title"], "kept": tracks[keep]["path"], "copies": [],
+                                     "first_added": (first.get(keep) or {}).get("added_at") or (first.get(keep) or {}).get("added_on"),
+                                     "first_playlist": (first.get(keep) or {}).get("playlist"),
+                                     "also_added": (first.get(keep) or {}).get("also", [])})
+        g["copies"].append({"id": extra, "path": tracks[extra]["path"]})
+    return {"songs": list(groups.values()), "copies": len(dup)}
+
+
+def write_duplicates(folder: str | Path) -> dict:
+    """Write the list of doubled songs into a "duplicates" folder there (duplicates.json and a duplicates.txt to
+    read). Information only: no song file is moved, renamed or deleted."""
+    root = Path(folder)
+    if not root.is_dir():
+        raise ValueError("That folder was not found")
+    rep = duplicate_report()
+    out = root / "duplicates"
+    out.mkdir(exist_ok=True)
+    (out / "duplicates.json").write_text(json.dumps({"format": "intelscraperstudio-duplicates", "written": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                                     **rep}, indent=2), encoding="utf-8")
+    lines = ["Songs held more than once. Nothing was moved or deleted; this is a list to go by.", ""]
+    for g in rep["songs"]:
+        lines += [g["title"], f"  used:  {g['kept']}"] + [f"  copy:  {c['path']}" for c in g["copies"]]
+        if g["first_added"]:
+            lines.append(f"  first added to a playlist: {g['first_added']} ({g['first_playlist']})")
+        lines += [f"  also added: {a['added_on']} ({a['playlist']})" for a in g["also_added"]] + [""]
+    (out / "duplicates.txt").write_text("\n".join(lines), encoding="utf-8")
+    return {**rep, "folder": str(out)}

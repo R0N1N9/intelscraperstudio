@@ -2,6 +2,7 @@
 import { install as installPosting } from './posting.js';
 import { install as installFind } from './find.js';
 import { install as installPlan } from './plan.js';
+import { install as installTribute } from './tribute.js';
 import { install as installCleanup } from './cleanup.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -76,7 +77,7 @@ function navCount(view, total, what = 'item') {
 window.navCount = navCount;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'plan', 'find', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
@@ -241,17 +242,45 @@ function mixWire(id, onChange = () => {}) {
 // What one automatic video is made from, and how long it is. Kept in Settings; every automatic video goes by it.
 const SPAN_OPTS = [[0, 'each shoot on its own'], [1, 'footage within a day'], [3, 'footage within 3 days'], [7, 'footage within a week'], [14, 'footage within 2 weeks'], [30, 'footage within a month']];
 const USE_OPTS = [['video', 'video clips only'], ['both', 'video with photos between the clips'], ['photos', 'photos only'], ['asis', 'film and photos in the order shot']];
+// A search box over a song menu: type part of a name, and the songs that match are listed to pick from.
+function songFinder(sel) {
+  if (!sel || sel.dataset.finder) return;
+  sel.dataset.finder = '1';
+  const box = document.createElement('div');
+  box.className = 'song-find';
+  box.innerHTML = '<input class="input sm" type="search" placeholder="Search your songs by name…" aria-label="Search your songs by name"><div class="song-hits" hidden></div>';
+  sel.parentNode.insertBefore(box, sel);
+  const q = box.firstChild, hits = box.lastChild;
+  const draw = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) { hits.hidden = true; hits.innerHTML = ''; return; }
+    const seen = new Set();
+    const found = [...sel.options].filter((o) => o.value && o.value !== '0' && !seen.has(o.value) && words.every((w) => o.textContent.toLowerCase().includes(w)) && seen.add(o.value));
+    hits.hidden = false;
+    hits.innerHTML = found.length ? found.slice(0, 12).map((o) => `<button type="button" class="chip" data-v="${esc(o.value)}">${esc(o.textContent)}</button>`).join('') + (found.length > 12 ? `<span class="dim" style="font-size:12px">and ${found.length - 12} more: keep typing</span>` : '')
+      : '<span class="dim" style="font-size:12.5px">No song in your library has that in its name.</span>';
+    $$('[data-v]', hits).forEach((b) => (b.onclick = () => { sel.value = b.dataset.v; sel.dispatchEvent(new Event('change', { bubbles: true })); q.value = ''; draw(); }));
+  };
+  q.oninput = draw;
+  q.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('[data-v]', hits)?.click(); } };
+}
+window.songFinder = songFinder;
+const SHAPE_OPTS = [['both', 'horizontal, and vertical reels too'], ['wide', 'horizontal only'], ['tall', 'vertical reels only']];
+const STYLE_OPTS = [['cinematic', 'cinematic music video'], ['vlog', 'vlog (camera sound, little music)'], ['raw', 'raw (no music)']];
 const LEN_OPTS = [[0, 'as long as the footage makes it'], [15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes']];
 function autoHtml(c, id) {
   const span = +(c.story_span_days || 0), secs = +(c.story_seconds || 0);
   const use = c.index_story_use || 'video';
   return `<span class="auto-opts" id="${id}"><label>Made from <select class="input sm" data-use style="width:auto">${USE_OPTS.map(([v, l]) => `<option value="${v}" ${v === use ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label>One video from <select class="input sm" data-span style="width:auto">${SPAN_OPTS.map(([v, l]) => `<option value="${v}" ${v === span ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label>Length <select class="input sm" data-secs style="width:auto">${LEN_OPTS.map(([v, l]) => `<option value="${v}" ${v === secs ? 'selected' : ''}>${l}</option>`).join('')}${LEN_OPTS.some(([v]) => v === secs) ? '' : `<option value="${secs}" selected>${fmtDur(secs)}</option>`}</select></label></span>`;
+    <label>Length <select class="input sm" data-secs style="width:auto">${LEN_OPTS.map(([v, l]) => `<option value="${v}" ${v === secs ? 'selected' : ''}>${l}</option>`).join('')}${LEN_OPTS.some(([v]) => v === secs) ? '' : `<option value="${secs}" selected>${fmtDur(secs)}</option>`}</select></label>
+    <label title="Horizontal film makes a widescreen video. Vertical film makes its own 9:16 reel.">Shape <select class="input sm" data-shapes style="width:auto">${SHAPE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_shapes || 'both') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label title="Cinematic: the song carries the video. Vlog: the camera’s own sound carries it, with music at the opening and the close. Raw: only what the camera heard.">Style <select class="input sm" data-style style="width:auto">${STYLE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_style || 'cinematic') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label style="display:inline-flex;gap:5px;align-items:center" title="Atmosphere under silent shots, a whoosh between scenes"><input type="checkbox" data-sfx ${c.story_sfx ? 'checked' : ''}> sound effects where they fit</label></span>`;
 }
-function autoRead(id) { const el = $('#' + id); return el ? { story_span_days: +$('[data-span]', el).value, story_seconds: +$('[data-secs]', el).value, index_story_use: $('[data-use]', el).value } : {}; }
+function autoRead(id) { const el = $('#' + id); return el ? { story_span_days: +$('[data-span]', el).value, story_seconds: +$('[data-secs]', el).value, index_story_use: $('[data-use]', el).value, story_shapes: $('[data-shapes]', el).value, story_style: $('[data-style]', el).value, story_sfx: $('[data-sfx]', el).checked } : {}; }
 function autoWire(id) {
   const el = $('#' + id);
-  if (el) $$('select', el).forEach((x) => (x.onchange = async () => { try { await api('/config', { method: 'PUT', body: autoRead(id) }); if (state.status?.config) Object.assign(state.status.config, autoRead(id)); toast('Automatic videos will go by that from now on.'); } catch (e) { toast(e.message); } }));
+  if (el) $$('select, input', el).forEach((x) => (x.onchange = async () => { try { await api('/config', { method: 'PUT', body: autoRead(id) }); if (state.status?.config) Object.assign(state.status.config, autoRead(id)); toast('Automatic videos will go by that from now on.'); } catch (e) { toast(e.message); } }));
 }
 const DEVICE_KINDS = [['camera', 'Cameras', 'Sony, Canon, Fujifilm and other cameras'], ['phone', 'Phones and tablets', 'iPhone, Pixel, Galaxy and other phones'], ['drone', 'Drones', 'Mavic, Mini, Air and other drones'], ['action', 'Action cameras', 'GoPro, Osmo Action, Insta360'], ['unknown', 'Unknown devices', 'files that do not say what made them']];
 // Before indexing: which sorts of device to take in. Resolves to a list, null for everything, or false if cancelled.
@@ -435,7 +464,7 @@ function jobRow(j, slim = false) {
   const over = !['running', 'queued'].includes(j.status);
   const right = j.paused && !over && !j.stopping ? (j.held ? 'paused' : 'pausing') : j.status === 'running' ? (j.stopping ? 'stopping' : busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : j.status === 'cancelled' ? 'cancelled' : 'done';
   const act = over ? (slim ? '' : `<button class="jx" data-jdel="${j.id}" title="Remove from this list. Nothing it made is deleted." aria-label="Remove ${esc(j.title)} from the list">×</button>`)
-    : j.stopping ? '' : `<button class="jx word" data-jpause="${j.id}" data-on="${j.paused ? 0 : 1}" title="${j.paused ? 'Carry on from where it stopped' : 'Waits at the next step and keeps its place. Tasks queued behind it wait too.'}">${j.paused ? 'Resume' : 'Pause'}</button><button class="jx word" data-jcancel="${j.id}" title="${j.status === 'queued' ? 'Take it out of the queue' : 'Stops at the next step. What is already finished is kept.'}">${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>`;
+    : j.stopping ? '' : `<button class="jx word" data-jpause="${j.id}" data-on="${j.paused ? 0 : 1}" title="${j.paused ? 'Carry on from where it stopped' : 'Waits at the next step. Tasks queued behind it run meanwhile; it takes its turn back when resumed.'}">${j.paused ? 'Resume' : 'Pause'}</button><button class="jx word" data-jcancel="${j.id}" title="${j.status === 'queued' ? 'Take it out of the queue' : 'Stops at the next step. What is already finished is kept.'}">${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>`;
   const text = j.status === 'done' ? summary(j) : j.paused && !over && !j.stopping ? (j.held ? `Paused${j.total ? ` at ${j.done} of ${j.total}` : ''}. Press Resume to carry on.` : j.status === 'queued' ? 'Will wait when its turn comes' : 'Pausing after the current step') : j.status === 'queued' ? (j.stopping ? 'Cancelling' : 'Waiting for the task before it to finish') : j.stopping ? 'Stopping after the current step' : j.message;
   return `<div class="job ${j.status}" role="status">${slim ? '' : `<div class="row"><b style="font-weight:500">${esc(j.title)}</b><span class="jr"><span class="mono dim" style="font-size:11.5px">${right}</span>${act}</span></div>`}
     <span class="dim" style="font-size:12px">${esc(text)}${slim && j.status === 'running' && !busy ? ` · ${pct}%` : ''}${left && !j.stopping ? ` · ${left}` : ''}${elapsed(j) && !j.stopping ? ` · ${elapsed(j)}` : ''}${slim ? ' ' + act : ''}</span>
@@ -1508,6 +1537,7 @@ async function recutPanel(v, id) {
     <div class="row-sw"><span>${track ? '<button class="btn sm" data-rt>Tap the cuts on this song…</button>' : ''}</span><span style="display:flex;gap:6px"><button class="btn sm ghost" data-rx>Close</button><button class="btn sm primary" data-rg>Render new version</button></span></div>
     <span class="dim" style="font-size:12px">Same clips, order and song. The new version is saved as a new story; this one is kept.</span>`;
   $('[data-rs]', box).onchange = (ev) => (t.sync = ev.target.value);
+  if (songs.length) songFinder($('[data-rk]', box));
   $('[data-rk]', box).onchange = (ev) => { t.song = ev.target.value; if ($('[data-rt]', box)) $('[data-rt]', box).disabled = t.song !== ''; };
   if ($('[data-rh]', box)) $('[data-rh]', box).onchange = (ev) => (t.shutter = ev.target.checked);
   $('[data-rx]', box).onclick = () => (box.hidden = true);
@@ -1831,6 +1861,7 @@ async function drawPlaylists() {
     <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="plImport">${ICON.folder}Choose the Spotify data or Soundify folder…</button><a class="btn" href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">Spotify privacy page ↗</a>${d.songs ? '<button class="btn ghost" id="plClear">Forget these playlists</button>' : ''}</div>
     ${d.songs ? `<div class="stack" id="plFoot" style="gap:8px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-weight:500">Songs added while you were filming</b><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">footage within <select class="input sm" id="plDays" style="width:auto">${[[0, 'the same day'], [1, 'a day'], [3, '3 days'], [7, 'a week'], [14, '2 weeks'], [30, 'a month']].map(([v, l]) => `<option value="${v}" ${+(state.plDays ?? 3) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="plPhotos" ${state.plPhotos === false ? '' : 'checked'}> photos too</label></div><div id="plFootList" class="pl-songs"><span class="dim" style="font-size:12.5px">Looking…</span></div></div>` : ''}
     ${d.songs ? '<div class="stack" id="plWant" style="gap:6px" hidden></div>' : ''}
+    <div class="stack" id="plDup" style="gap:6px" hidden></div>
     ${d.playlists.map((p) => `<details class="pl"><summary><b style="font-weight:500">${esc(p.name)}</b> <span class="dim">${plural(p.songs.length, 'song')} · ${p.in_library} in your library${p.first ? ` · added ${esc(p.first)}${p.last !== p.first ? ' to ' + esc(p.last) : ''}` : ''}</span></summary>
       <div class="pl-songs">${p.songs.map((s) => `<div class="pl-song"><span class="mono dim">${esc(s.added_on || '')}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)}</span></span>${s.track_id ? '<span class="chip good">in your library</span>' : s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : '<span class="dim">not in your library</span>'}</div>`).join('')}</div></details>`).join('')}`;
   $('#plImport').onclick = async () => { const p = await pickFolder('Spotify data', 'Choose the folder Spotify\'s data export unpacked to (it holds Playlist1.json), or type the path of the .zip.'); if (!p) return; try { const r = await api('/playlists/import', { method: 'POST', body: { path: p } }); if (r.audio_files && confirm(`Soundify saved ${plural(r.audio_files, 'song file')} in that folder. Add them to the music library too? They are listened to for tempo and mood; nothing in that folder is changed.`)) startMusic(r.audio_folder); toast(`${plural(r.playlists, 'playlist')}, ${plural(r.songs, 'song')}: ${r.in_library} in your music library, ${r.dated} with the day they were added.`); drawPlaylists(); } catch (e) { toast(e.message); } };
@@ -1840,7 +1871,7 @@ async function drawPlaylists() {
       let r;
       try { r = await api('/playlists/footage?days=' + (state.plDays ?? 3)); } catch (e) { box.textContent = e.message; return; }
       const songs = state.tracks.filter((t) => t.status === 'analyzed');
-      box.innerHTML = r.songs.length ? r.songs.map((s) => `<div class="pl-song pl-foot"><span class="mono dim">${esc(s.added_on)}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)} · ${esc(s.playlist)}</span><small class="dim" style="display:block">${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(s.first)}${fmtDate(s.last) !== fmtDate(s.first) ? ' to ' + fmtDate(s.last) : ''}</small></span>
+      box.innerHTML = r.songs.length ? r.songs.map((s) => `<div class="pl-song pl-foot"><span class="mono dim">${esc(s.added_on)}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)} · ${esc(s.playlist)}${s.also.length ? ` · first of ${s.also.length + 1} adds` : ''}${s.matched_by === 'title' ? ' · tied by title only' : ''}</span><small class="dim" style="display:block">${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(s.first)}${fmtDate(s.last) !== fmtDate(s.first) ? ' to ' + fmtDate(s.last) : ''}</small></span>
         <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${s.track_id ? `<button class="btn sm key" data-plmake="${s.id}">Make a video with this song</button>` : `${s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ''}${songs.length ? `<select class="input sm" data-plsong="${s.id}" style="width:auto;max-width:180px" aria-label="A song from your library to use instead"><option value="">A song that suits it</option>${songs.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}</select>` : ''}<button class="btn sm" data-plmake="${s.id}" title="This song is not in your music library, so the video uses the song you pick here, or one that suits the footage">Make a video of that time</button>`}</span></div>`).join('')
         : '<span class="dim" style="font-size:12.5px">No song was added to a playlist that close to anything in the library. Try a wider time.</span>';
       $$('[data-plmake]', box).forEach((b) => (b.onclick = async () => {
@@ -1862,6 +1893,15 @@ async function drawPlaylists() {
         ${r.playlists.slice(0, 12).map((p) => `<div class="pl-song"><span><b style="font-weight:500">${esc(p.name)}</b><small class="dim" style="display:block">${plural(p.missing_while_filming, 'song')} missing that you added while filming (${esc(p.first)}${p.last !== p.first ? ' to ' + esc(p.last) : ''}) · up to ${[p.videos ? plural(p.videos, 'video') : '', p.photos ? plural(p.photos, 'photo') : ''].filter(Boolean).join(', ')} shot near one of them · ${p.missing} of ${plural(p.songs, 'song')} missing in all</small></span><span class="dim" style="font-size:12px;text-align:right">${p.examples.map((x) => x.link ? `<a class="lnk" href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)} ↗</a>` : esc(x.title)).join(' · ')}</span></div>`).join('')}`;
     }).catch(() => {});
   }
+  api('/music/duplicates').then((r) => {
+    const box = $('#plDup');
+    if (!box || !r.songs.length) return;
+    box.hidden = false;
+    box.innerHTML = `<b style="font-weight:500">Songs you have twice</b><span class="dim" style="font-size:12.5px">${plural(r.copies, 'extra copy', 'extra copies')} of ${plural(r.songs.length, 'song')}. Each counts as one song: automatic videos use the first copy, and its date is the first time you added it to any playlist. No file is moved or deleted.</span>
+      ${r.songs.slice(0, 30).map((g) => `<div class="pl-song"><span><b style="font-weight:500">${esc(g.title)}</b><small class="dim" style="display:block">used: ${esc(g.kept)}</small>${g.copies.map((c) => `<small class="dim" style="display:block">copy: ${esc(c.path)}</small>`).join('')}</span><span class="dim" style="font-size:12px;text-align:right">${g.first_added ? `first added ${esc(String(g.first_added).slice(0, 10))}<br>${esc(g.first_playlist || '')}` : 'not on an imported playlist'}</span></div>`).join('')}
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" id="plDupWrite" ${r.folder ? '' : 'disabled'}>Write this list into the Soundify folder</button><span class="dim" style="font-size:12px">${r.folder ? `Makes a “duplicates” folder in ${esc(r.folder)} holding duplicates.txt and duplicates.json. A list only.` : 'Read your Soundify folder above once, and the list can be written into it.'}</span></div>`;
+    $('#plDupWrite').onclick = async () => { try { const w = await api('/music/duplicates/write', { method: 'POST', body: {} }); toast(`List written to ${w.folder}`); } catch (e) { toast(e.message); } };
+  }).catch(() => {});
   if ($('#plClear')) $('#plClear').onclick = async () => { try { await api('/playlists', { method: 'DELETE' }); drawPlaylists(); } catch (e) { toast(e.message); } };
 }
 // Under a song: what was filmed around each time you added it to a playlist, and a button to make a video of it.
@@ -1875,7 +1915,7 @@ async function drawTrackFoot(tid) {
   const pick = `<label class="dim" style="font-size:12.5px;display:inline-flex;gap:6px;align-items:center">Footage from within <select class="input sm" data-footdays style="width:auto">${[[0, 'the same day'], [1, 'a day'], [3, '3 days'], [5, '5 days'], [7, 'a week'], [14, '2 weeks'], [30, 'a month']].map(([v, l]) => `<option value="${v}" ${v === days ? 'selected' : ''}>${l}</option>`).join('')}</select> of the day you added it</label>`;
   box.innerHTML = !r.adds.length
     ? '<span class="dim" style="font-size:12.5px">This song is not on a playlist you have imported, so the app does not know when you added it. Import your playlists under “Playlists from Spotify” above, or pick footage for it in Find &amp; build.</span>'
-    : `${pick}${r.adds.map((a) => `<div class="tu-row"><span class="tu-nm"><b>${esc(a.playlist)} · added ${esc(a.added_on)}</b><small class="dim">${a.videos || a.photos ? `${[a.videos ? plural(a.videos, 'video') : '', a.photos ? plural(a.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(a.first)}${fmtDate(a.last) !== fmtDate(a.first) ? ' to ' + fmtDate(a.last) : ''}` : 'Nothing in the library was shot that close to it. Try a wider time.'}</small>
+    : `${pick}${r.adds.map((a) => `<div class="tu-row"><span class="tu-nm"><b>${esc(a.playlist)} · first added ${esc(a.added_on)}</b><small class="dim">${a.exact ? 'Soundify recorded the exact time of this.' : 'Known to the day.'}${a.also.length ? ` Added again later (not counted): ${a.also.map((x) => `${esc(x.added_on)} to ${esc(x.playlist)}`).join(', ')}.` : ''} ${a.matched_by === 'file' ? 'This is the very file Soundify saved for it.' : a.matched_by === 'title' ? '<b style="font-weight:500;color:var(--warn,#d9a13b)">Tied to this file by its title alone, since the file carries no artist. Check it is the same song.</b>' : 'Tied to this file by title and artist.'}</small><small class="dim">${a.videos || a.photos ? `${[a.videos ? plural(a.videos, 'video') : '', a.photos ? plural(a.photos, 'photo') : ''].filter(Boolean).join(', ')} shot ${fmtDate(a.first)}${fmtDate(a.last) !== fmtDate(a.first) ? ' to ' + fmtDate(a.last) : ''}` : 'Nothing in the library was shot that close to it. Try a wider time.'}</small>
         ${a.shoots.length ? `<small class="dim">${a.shoots.map((s) => `<a class="lnk" href="#${s.videos ? 'review' : 'photos'}/${s.id}">${esc(s.name)}</a> (${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')})`).join(' · ')}</small>` : ''}</span>
         <span class="tu-btns">${a.videos || a.photos ? `<label class="dim" style="font-size:12px;display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-footph="${a.id}" ${a.photos ? 'checked' : 'disabled'}> photos too</label><button class="btn sm key" data-footmake="${a.id}">Generate a video</button>` : ''}</span></div>`).join('')}`;
   if ($('[data-footdays]', box)) $('[data-footdays]', box).onchange = (e) => { state.footDays = +e.target.value; drawTrackFoot(tid); };
@@ -1919,7 +1959,7 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}${usedPanel(t)}${t.status === 'analyzed' ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use.</span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
   $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
   if (state.trackFoot && $(`[data-footbox="${state.trackFoot}"]`, el)) drawTrackFoot(state.trackFoot);
   wireTap(el);
@@ -2349,6 +2389,7 @@ function drawTopo() {
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
 installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES });
+installTribute({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, songFinder });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked });
 

@@ -38,6 +38,8 @@ def _defaults() -> dict:
         "story_arc": True,          # scenes open wide, kinds of shot alternate, the video ends on people leaving
         "story_words": "none",      # none | title | stamps | both: words set on the picture of automatic stories
         "music_amount": "breaks",   # breaks | full | little | vary: how much of a story the music covers
+        "story_shapes": "both",      # both | wide | tall: which shapes automatic videos are made in
+        "story_style": "cinematic",  # cinematic | vlog | raw: how much the music carries an automatic video
         "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other
@@ -86,6 +88,7 @@ def _defaults() -> dict:
         "story_sfx": False,
         "story_speed": False,   # slow motion and speed-ups where a shot suits them, in automatic cuts
         "sfx_root": "",
+        "soundify_folder": "",  # the Soundify folder last read, so the list of doubled songs can be written there
         # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
         "scene_gap_minutes": 20,
         # "recommended" = the tool's own cut. "mine" = follow the style learned from your finished videos.

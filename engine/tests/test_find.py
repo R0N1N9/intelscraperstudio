@@ -384,7 +384,8 @@ def test_jobs_can_be_paused_and_resumed(home):
         held = wait(a["id"], lambda j: j["held"])
         at = len(seen)
         time.sleep(0.4)
-        assert len(seen) == at and held["status"] == "running" and jobs.get(b["id"])["status"] == "queued"  # nothing moves
+        assert len(seen) == at and held["status"] == "running"      # the paused job stands still
+        assert wait(b["id"], lambda j: j["status"] == "done")["result"] == {"ok": 1}   # and the one behind it runs meanwhile
         assert client.post("/api/jobs/nope/pause").status_code == 404 and client.post("/api/jobs/nope/resume").status_code == 404
         assert client.post(f"/api/jobs/{a['id']}/resume").json()["paused"] is False
     done = wait(a["id"], lambda j: j["status"] == "done")
@@ -393,9 +394,11 @@ def test_jobs_can_be_paused_and_resumed(home):
     # a paused job can still be stopped, and a waiting job paused before its turn holds until resumed
     c = jobs.submit("demo", "Again", count, pool="music")
     d = jobs.submit("demo", "Waits", lambda p: {"ok": 2}, pool="music")
+    e = jobs.submit("demo", "Last", lambda p: {"ok": 3}, pool="music")
     jobs.pause(d["id"])
     jobs.pause(c["id"])
     wait(c["id"], lambda j: j["held"])
+    assert wait(e["id"], lambda j: j["status"] == "done")["result"] == {"ok": 3}   # both ahead of it are paused, so it goes
     jobs.cancel(c["id"])
     assert wait(c["id"], lambda j: j["status"] == "cancelled")["held"] is False
     assert wait(d["id"], lambda j: j["held"])["result"] is None

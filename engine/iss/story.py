@@ -183,6 +183,12 @@ def pick_track(duration: float, track_id: int | None = None, vibe: str | None = 
         ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
     from . import music
+    try:    # a song downloaded twice is one song: the extra copy is never picked on its own
+        from . import playlists as _pl
+        extra = _pl.library_duplicates()
+        ts = [t for t in ts if t["id"] not in extra] or ts
+    except Exception:  # noqa: BLE001
+        pass
     ts = [t for t in ts if vibe in music.categories(t)] or ts  # a song counts for every category it is filed under
     if marked:  # cutting on your marks: a song you marked, when there is one
         ts = [t for t in ts if t.get("marks")] or ts
@@ -2071,6 +2077,23 @@ def span_groups(shoot_ids: list[int], days: float) -> list[list[int]]:
 
 
 STORY_USES = ("video", "both", "photos", "asis")     # what an automatic video is cut from
+STORY_SHAPES = {"both": "A horizontal video, and a vertical reel where there is vertical film",
+                "wide": "Horizontal videos only", "tall": "Vertical reels only"}
+STYLES = {"cinematic": "A music video: the song carries it and steps back for moments worth hearing",
+          "vlog": "A vlog: the camera's own sound carries it, with music only at the opening and the close",
+          "raw": "Raw: the camera's own sound and nothing added"}
+
+
+def style_amount(style: str | None, cfg: dict | None = None) -> str | None:
+    """How much music a style means, as one of MUSIC_AMOUNTS (or "vary"). None = no style asked for."""
+    if style is None:
+        return None
+    if style not in STYLES:
+        raise ValueError(f"style must be one of {', '.join(STYLES)}")
+    if style == "cinematic":
+        how = (cfg if cfg is not None else config.load()).get("music_amount", "breaks")
+        return how if how in ("breaks", "full", "vary") else "breaks"
+    return "little" if style == "vlog" else "none"
 
 
 def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop, span_days: float | None = None,
@@ -2087,6 +2110,11 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
         order = [r[0] for r in con.execute("SELECT id FROM shoots ORDER BY started_at")]
         filmed = {r[0] for r in con.execute("SELECT DISTINCT shoot_id FROM clips WHERE kind='video'")}
     todo = [s for s in order if s in touched]
+    cfg0 = config.load()
+    want = cfg0.get("story_shapes", "both")
+    want = want if want in STORY_SHAPES else "both"
+    style_how = style_amount(cfg0.get("story_style", "cinematic") if cfg0.get("story_style") in STYLES else "cinematic", cfg0)
+    one_shape = None if want == "both" else want    # only horizontal, or only vertical (9:16 reels)
     made_from = use or config.load().get("index_story_use", "video")   # film only, unless Settings says otherwise
     if made_from not in STORY_USES:
         raise ValueError(f"use must be one of {', '.join(STORY_USES)}")
@@ -2113,7 +2141,8 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
             try:
                 if len(ids) < 2:
                     raise ValueError(f"{title}: not enough usable clips for a video")
-                plan = plan_story(None, target, clip_ids=ids, title=title)
+                plan = plan_story(None, target, clip_ids=ids, title=title, shape=one_shape if made_from != "photos" else None,
+                                  amount="breaks" if style_how == "vary" else style_how)
                 plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
                 res["stories"].append(render_story(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
                 todo = [s for s in todo if s not in g]
@@ -2128,14 +2157,22 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
             elif sid not in filmed:
                 plan = plan_story(sid)          # a photo compilation, when those are switched on
             elif made_from == "both":
+                amt = "breaks" if style_how == "vary" else style_how
                 try:
-                    plan = plan_story(sid, use="both")
+                    plan = plan_story(sid, target, use="both", shape=one_shape, amount=amt)
                 except ValueError:              # no photos in this shoot to set between the clips
-                    plan = plan_story(sid, use="video")
+                    plan = plan_story(sid, target, use="video", shape=one_shape, amount=amt)
             else:
                 use = "video" if made_from == "video" else None
                 shapes: list[str | None] = [None]
-                if config.load().get("story_split_shapes", True):
+                if one_shape:
+                    with db.session() as con:
+                        vids = [c for c in db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? AND kind='video'", (sid,))) if _usable(c)]
+                    if shapes_of(vids)[one_shape] < 2:
+                        res["story_notes"].append(f"Shoot {sid}: not enough {'vertical' if one_shape == 'tall' else 'horizontal'} film for a video")
+                        continue
+                    shapes = [one_shape]
+                elif config.load().get("story_split_shapes", True):
                     # film shot upright makes its own vertical video; horizontal film makes the wide one
                     with db.session() as con:
                         vids = [c for c in db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? AND kind='video'", (sid,))) if _usable(c)]
@@ -2145,7 +2182,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                     elif n["tall"] >= 2 and not n["wide"]:
                         shapes = ["tall"]
                 plan = None
-                how = config.load().get("music_amount", "breaks")
+                how = style_how
                 if how == "vary":   # a different amount of music from one story to the next
                     with db.session() as con:
                         how = VARY[con.execute("SELECT COUNT(*) FROM stories").fetchone()[0] % len(VARY)]

@@ -372,6 +372,7 @@ export function install(ctx) {
     $('#edEven').onchange = (ev) => (e.even = ev.target.checked);
     $('#edBars').onchange = (ev) => (e.bars = ev.target.checked);
     $('#edTouch').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a touch-up is made from the saved one'); window.touchDialog(s.id, s.title, { look: e.look, bars: e.bars, even: e.even }); } catch (err) { toast(err.message); } };
+    window.songFinder($('#edSong'));
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); };
     cutWire(e);
     $('#edSync').onchange = (ev) => (e.sync = ev.target.value);

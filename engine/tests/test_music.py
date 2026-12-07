@@ -310,3 +310,71 @@ def test_playlists_from_soundify(tmp_path, home):
         from iss import config
         assert config.load()["music_sync"] == "tight" and config.load()["sync_default"] == 2
 
+
+
+def test_song_dates_are_the_first_add_and_copies_count_once(tmp_path, home):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from iss import playlists, server, story
+
+    root = tmp_path / "Soundify"
+    one, two = root / "Summer", root / "Favourites"
+    one.mkdir(parents=True)
+    two.mkdir()
+    synth_song(one / "Someone - Morning Drive.wav", bpm=120, seconds=30)
+    synth_song(two / "Someone - Morning Drive.wav", bpm=120, seconds=30)      # the same song, saved again for a second playlist
+    synth_song(two / "Home.wav", bpm=100, seconds=30)                         # a file that carries no artist
+
+    def song(title, artists, at, f=None):
+        return {"file": f, "status": "downloaded" if f else "not_downloaded", "title": title, "artists": artists, "added_at": at, "spotify_id": title.replace(" ", "")}
+
+    (one / "soundify_playlist.json").write_text(json.dumps({"format": "soundify-playlist", "playlist": {"name": "Summer", "added_at_precision": "second"},
+        "tracks": [song("Morning Drive", ["Someone"], "2024-06-01T10:00:00Z", "Someone - Morning Drive.wav")]}))
+    (two / "soundify_playlist.json").write_text(json.dumps({"format": "soundify-playlist", "playlist": {"name": "Favourites", "added_at_precision": "second"},
+        "tracks": [song("Morning Drive", ["Someone"], "2025-09-09T10:00:00Z", "Someone - Morning Drive.wav"),
+                   song("Morning Drive", ["Another Band"], "2025-09-10T10:00:00Z"),      # same title, a different song
+                   song("Home", ["First"], "2025-09-11T10:00:00Z"), song("Home", ["Second"], "2025-09-12T10:00:00Z")]}))
+    music.import_folder(one)
+    music.import_folder(two)
+    playlists.import_export(root)
+    with db.session() as con:
+        ids = {r["path"]: r["id"] for r in con.execute("SELECT id, path FROM tracks")}
+        rows = {(r["playlist"], r["title"], r["artist"]): dict(r) for r in con.execute("SELECT * FROM playlist_songs")}
+        con.execute("INSERT INTO clips (hash, path, kind, recorded_at) VALUES ('a', '/nowhere/a', 'video', '2025-09-09T12:00:00+00:00')")
+        con.execute("INSERT INTO clips (hash, path, kind, recorded_at) VALUES ('b', '/nowhere/b', 'video', '2024-06-01T12:00:00+00:00')")
+    first, copy = ids[str(one / "Someone - Morning Drive.wav")], ids[str(two / "Someone - Morning Drive.wav")]
+    assert playlists.library_duplicates() == {copy: first}
+    # both adds are tied to the copy that is used; another band's song of the same name is tied to nothing
+    assert rows[("Summer", "Morning Drive", "Someone")]["track_id"] == first and rows[("Favourites", "Morning Drive", "Someone")]["track_id"] == first
+    assert rows[("Favourites", "Morning Drive", "Another Band")]["track_id"] is None
+    assert rows[("Favourites", "Home", "First")]["track_id"] is None and rows[("Favourites", "Home", "Second")]["track_id"] is None  # two songs called Home: no guess
+    adds = playlists.for_track(first, 0)
+    assert len(adds) == 1 and adds[0]["added_on"] == "2024-06-01" and adds[0]["playlist"] == "Summer" and adds[0]["videos"] == 1
+    assert adds[0]["also"] == [{"playlist": "Favourites", "added_on": "2025-09-09"}] and adds[0]["matched_by"] == "file"
+    assert playlists.for_track(copy, 0) == []
+    foot = [s for s in playlists.footage(0) if s["title"] == "Morning Drive" and s["artist"] == "Someone"]
+    assert len(foot) == 1 and foot[0]["added_on"] == "2024-06-01"       # the later add is not a second date for the song
+    sept = playlists._ts("2025-09-09")
+    assert all(r["track_id"] != first for r in playlists.around(sept, sept + 86400, 3))
+    assert story.pick_track(20)["id"] != copy
+    with TestClient(server.app) as c:
+        rep = c.get("/api/music/duplicates").json()
+        assert rep["copies"] == 1 and rep["songs"][0]["first_added"] == "2024-06-01T10:00:00Z" and rep["folder"] == ""
+        assert c.post("/api/music/duplicates/write", json={}).status_code == 400
+        assert c.post("/api/playlists/import", json={"path": str(root)}).json()["new"] == 0
+        wrote = c.post("/api/music/duplicates/write", json={}).json()
+        assert wrote["folder"] == str(root / "duplicates") and "copy:" in (root / "duplicates" / "duplicates.txt").read_text()
+        assert json.loads((root / "duplicates" / "duplicates.json").read_text())["copies"] == 1
+        assert (two / "Someone - Morning Drive.wav").exists()       # nothing moved
+        assert {t["id"]: t["dup_of"] for t in c.get("/api/music").json()}[copy] == first
+    # a Spotify export item with no date gets no date, and a date an older version made up is taken back
+    exp = tmp_path / "Playlist1.json"
+    exp.write_text(json.dumps({"playlists": [{"name": "Old", "lastModifiedDate": "2025-09-09", "items": [
+        {"track": {"trackName": "Undated", "artistName": "X", "trackUri": "spotify:track:u1"}, "addedDate": None}]}]}))
+    with db.session() as con:
+        con.execute("INSERT INTO playlist_songs (playlist, title, artist, added_on) VALUES ('Old', 'Undated', 'X', '2025-09-09')")
+    playlists.import_export(exp)
+    with db.session() as con:
+        assert [r[0] for r in con.execute("SELECT added_on FROM playlist_songs WHERE title='Undated'")] == [None]

@@ -661,3 +661,15 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .auto-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
 .pl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
 .pl-pick{display:flex;flex-direction:column;gap:3px;max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 8px;margin-top:6px;font-size:12.5px}
+
+.song-find { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.song-hits { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.tb-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
+.tb-person { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 8px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: center; }
+.tb-person.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.tb-person img { width: 84px; height: 84px; border-radius: 50%; object-fit: cover; background: var(--line); }
+.tb-person small { font-size: 12px; }
+.tb-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.tb-days .chip.on { border-color: var(--accent); color: var(--accent); }
+.tb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; align-items: start; }

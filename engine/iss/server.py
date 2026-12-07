@@ -156,6 +156,8 @@ class Settings(BaseModel):
     story_arc: bool | None = None           # shape the cut: open wide, alternate kinds of shot, end on people leaving
     story_words: str | None = None          # none | title | stamps | both
     music_amount: str | None = None         # breaks | full | little | vary
+    story_shapes: str | None = None         # both | wide | tall: the shapes automatic videos are made in
+    story_style: str | None = None          # cinematic | vlog | raw
     story_split_shapes: bool | None = None  # vertical film gets its own vertical video when stories are made automatically
     story_moves: bool | None = None     # cut on matching camera moves in an automatic cut
     story_variety: bool | None = None   # keep look-alike shots and two drone shots apart in an automatic cut
@@ -200,6 +202,10 @@ def put_config(s: Settings):
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
     _span(s.story_span_days, s.story_seconds)
+    if s.story_shapes not in (None, *story.STORY_SHAPES):
+        raise HTTPException(400, f"story_shapes must be one of {', '.join(story.STORY_SHAPES)}")
+    if s.story_style not in (None, *story.STYLES):
+        raise HTTPException(400, f"story_style must be one of {', '.join(story.STYLES)}")
     if s.story_words is not None and s.story_words not in story.WORDS:
         raise HTTPException(400, f"story_words must be one of {', '.join(story.WORDS)}")
     if s.music_amount is not None and s.music_amount not in ("breaks", "full", "little", "vary"):
@@ -431,6 +437,102 @@ def start_index(body: IndexIn):
     return start_drive_job(src, body.stories, body.kinds, body.since, body.until, body.steps, body.span_days, body.seconds, body.use)
 
 
+class TributeIn(BaseModel):
+    person: int
+    kind: str = "video"             # video | gallery (photos only)
+    since: str | None = None        # YYYY-MM-DD, both days included
+    until: str | None = None
+    track_id: int | None = None     # the song; left out, one from around those days is picked
+    seconds: float | None = None
+    photos: bool = False            # a video: set their photos between the clips too
+    style: str | None = None
+
+
+class PersonIn(BaseModel):
+    name: str | None = None
+    hidden: bool | None = None
+    same_as: int | None = None      # this is the same person as that one: join them
+
+
+@app.get("/api/tribute")
+def tribute_list(hidden: bool = False):
+    """Who is in the footage, most often seen first. Found on this PC; nothing is sent anywhere."""
+    from . import people
+    return {"status": people.status(), "people": people.people(hidden=hidden)}
+
+
+@app.post("/api/tribute/setup")
+def tribute_setup():
+    from . import people
+    return jobs.submit("people", "Setting up people", people.download, pool="music")
+
+
+@app.post("/api/tribute/scan")
+def tribute_scan():
+    from . import people
+    if not people.ready():
+        raise HTTPException(400, "Set up people first: the two small face models are downloaded once.")
+    return jobs.submit("people", "Looking for people in your footage", people.scan)
+
+
+@app.delete("/api/tribute")
+def tribute_forget():
+    """Forget everything found about people. Footage is not touched."""
+    from . import people
+    return {"faces": people.forget()}
+
+
+@app.get("/api/tribute/people/{pid}")
+def tribute_person(pid: int):
+    from . import people
+    try:
+        return people.person(pid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/tribute/people/{pid}/face")
+def tribute_face(pid: int):
+    from . import people
+    f = people.face_dir() / f"{pid}.jpg"
+    if not f.exists():
+        raise HTTPException(404, "No picture of this person")
+    return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "max-age=600"})
+
+
+@app.put("/api/tribute/people/{pid}")
+def tribute_edit(pid: int, body: PersonIn):
+    from . import people
+    try:
+        if body.same_as is not None:
+            return people.merge(pid, body.same_as)
+        return people.rename(pid, body.name, body.hidden)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+
+
+@app.post("/api/tribute/video")
+def tribute_video(body: TributeIn):
+    """A video (or a photo gallery) of one person, from the days chosen, in the order it was shot."""
+    from . import people
+    if body.kind not in ("video", "gallery"):
+        raise HTTPException(400, "kind must be video or gallery")
+    try:
+        who = people.person(body.person)
+        if body.kind == "gallery":
+            ids = people.clip_ids(body.person, body.since, body.until, "photo")
+        else:
+            ids = people.clip_ids(body.person, body.since, body.until, None if body.photos else "video")
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    if len(ids) < 2:
+        what = "photos" if body.kind == "gallery" else "videos"
+        raise HTTPException(400, f"Fewer than two {what} of {who['label']} in those days. Widen the dates{'' if body.kind == 'gallery' else ', or tick photos too'}.")
+    title = f"{who['label']} · {'photos' if body.kind == 'gallery' else 'a tribute'}"
+    return find_story(FindStoryIn(ids=ids, title=title, seconds=body.seconds, music=True, track_id=body.track_id, style=body.style,
+                                  amount="full" if body.kind == "gallery" and not body.style else None))
+
+
 @app.get("/api/playlists")
 def playlists_list():
     """The playlists read from a Spotify data export, with which songs are in the music library."""
@@ -444,7 +546,35 @@ def playlists_import(body: PathIn):
     """Read the Playlist files of a Spotify data export (a folder or the .zip). Nothing is sent to Spotify."""
     from . import playlists
     try:
-        return playlists.import_export(body.path)
+        res = playlists.import_export(body.path)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+    if res.get("source") == "soundify":
+        p = Path(body.path)
+        config.save({"soundify_folder": str(p if p.is_dir() else p.parent)})
+    return res
+
+
+class FolderIn(BaseModel):
+    path: str | None = None
+
+
+@app.get("/api/music/duplicates")
+def music_duplicates():
+    """Songs the music library holds more than once, with the copy that is used and the first playlist add."""
+    from . import playlists
+    return {**playlists.duplicate_report(), "folder": config.load().get("soundify_folder") or ""}
+
+
+@app.post("/api/music/duplicates/write")
+def music_duplicates_write(body: FolderIn):
+    """Write that list into a "duplicates" folder inside the Soundify folder. No song file is touched."""
+    from . import playlists
+    folder = body.path or config.load().get("soundify_folder")
+    if not folder:
+        raise HTTPException(400, "Read the Soundify folder once first, so the app knows where it is.")
+    try:
+        return playlists.write_duplicates(folder)
     except (ValueError, OSError) as e:
         raise HTTPException(400, str(e))
 
@@ -673,6 +803,7 @@ class FindStoryIn(BaseModel):
     types: dict | None = None           # how often each sort of shot shows up, 0-100: {landscape: 50, still: 0, ...}
     shape: str | None = None            # split (a wide video and a vertical one) | mix | wide | tall; None = mix
     amount: str | None = None           # how much music: breaks | full | little | none; None = as set in Settings
+    style: str | None = None            # cinematic | vlog | raw: sets how much music when `amount` is left out
     words: str | None = None            # words on the picture: none | title | stamps | both; None = as set in Settings
     group: str | None = None            # "place": one video for each place and time the selection was shot at
     since: str | None = None            # YYYY-MM-DD: leave out anything in the selection shot before this day
@@ -730,6 +861,13 @@ def find_story(body: FindStoryIn):
         raise HTTPException(400, f"words must be one of {', '.join(story.WORDS)}")
     if body.amount not in (None, *story.MUSIC_AMOUNTS):
         raise HTTPException(400, f"amount must be one of {', '.join(story.MUSIC_AMOUNTS)}")
+    if body.style is not None:
+        try:
+            how = story.style_amount(body.style)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        how = "breaks" if how == "vary" else how
+        body = body.model_copy(update={"style": None, "amount": body.amount or how, **({"music": False, "amount": "none"} if how == "none" else {})})
     if body.shape not in (None, "split", *story.SHAPES):
         raise HTTPException(400, f"shape must be one of split, {', '.join(story.SHAPES)}")
     if body.shape == "split":   # a wide video from the horizontal film and a vertical one from the vertical film
@@ -2343,7 +2481,13 @@ def list_tracks():
                                                  "end": round(start + max(0.0, b - a), 2), "seconds": round(total, 1),
                                                  # the same cuts, placed on the song
                                                  "cuts": [round(start + c - a, 2) for c in cuts[:-1] if a < c < b]})
+    try:
+        from . import playlists
+        dup = playlists.library_duplicates()
+    except Exception:  # noqa: BLE001
+        dup = {}
     for t in ts:
+        t["dup_of"] = dup.get(t["id"])
         t["categories"] = music.categories(t)
         t["tags"] = t["tags"] or {}
         t["marks"] = t["marks"] or []

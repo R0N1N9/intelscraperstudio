@@ -112,7 +112,7 @@ The song starts on its first beat so the opening frame lines up with it, and eac
 
 **File types.** On the Studio screen, *File types to bring in* lists every video, photo and music type the app reads, with a checkbox each. Untick a type (say `.tif` or `.dng`) and Import, Index a drive and Import music skip it from then on. Files already in the library are not removed.
 
-**Jobs.** A waiting job can be cancelled and a running one stopped (it stops at its next step and keeps what it already finished). Any job can be paused and resumed: it waits at its next step and carries on from there, and jobs queued behind it wait too. A pause lasts only while the app is running; closing the app ends the job, with what it finished kept. Every job shows the time it has spent working so far (pauses left out), and how long it took once it is done. Finished jobs can be removed from the list one by one or all at once; that deletes nothing they made.
+**Jobs.** A waiting job can be cancelled and a running one stopped (it stops at its next step and keeps what it already finished). Any job can be paused and resumed: it waits at its next step and carries on from there, and while it waits the jobs queued behind it run; resumed, it takes the next turn. A pause lasts only while the app is running; closing the app ends the job, with what it finished kept. Every job shows the time it has spent working so far (pauses left out), and how long it took once it is done. Finished jobs can be removed from the list one by one or all at once; that deletes nothing they made.
 
 **Photo reels.** On the Find screen, find the photos you want (a month, a subject, a device), press *Photos only* or click the ones to use, and *Make the video* stitches them into a short video. Choose how long each photo stays, tick *Camera shutter sound* for a click as each photo comes in, and photos you edited or touched up appear with their edit. The same options work when clips and photos are mixed.
 
@@ -441,6 +441,22 @@ it before you paste it if that matters.
 - **Touch up** (on a story and in the editor) makes a new version of the same cut with a mood (Polished, Golden
   hour, Moody, Cinema, Faded, Dreamy, Crisp and more: light colour grades), the clips matched to each other in
   colour and contrast, and optional 2.39:1 cinema bars. The default stays natural, as it came out of the camera.
+- **Tribute**: a video or a photo gallery of one person. *Set up people* downloads two small open face models
+  once (YuNet and SFace from OpenCV's model zoo, about 37 MB); *Look for people* goes through the analyzed
+  footage on this PC and groups faces that look like the same person. Nothing is sent anywhere and no file is
+  changed. Pick a person to see every day they appear, choose a range of days, a song (or let the app pick one
+  from playlists around those days) and a length, then make it. Groups have no name until you type one; two
+  groups of the same person can be joined, a group can be hidden, and *Forget everyone* clears it all.
+- **Song dates.** A playlist song is tied to a library file only when it is the very file Soundify saved, or
+  title and artist both agree (a file with no artist is tied by title only when that title is unique, and the
+  screen says so). A song has one date: the first time it was added to any playlist; later adds are listed but
+  not counted. A song in the library twice counts once (*Songs you have twice* in the Music library), and that
+  list can be written into a `duplicates` folder inside the Soundify folder. No file is moved or deleted.
+- **Song search.** Wherever a video's song is chosen (Quick recut, the editor, Tribute), type part of a name
+  and pick from the matches.
+- **Shape, style and sound effects** for automatic videos sit in the same bar: horizontal and vertical reels
+  (default), horizontal only or vertical 9:16 reels only; cinematic music video, vlog (camera sound, music at
+  the opening and close) or raw (no music); and sound effects where they fit. Find & build has the same Style.
 - **Automatic videos** (Studio, top of the Music library, and in the index and import dialogs): *One video from* each
   shoot, or footage within a day, 3 days, a week, 2 weeks or a month, a *Length*, and *Made from*: video
   clips only, video with photos, photos only, or everything in the order shot. The same bar is on the Studio

@@ -592,4 +592,16 @@ def test_automatic_videos_over_several_shoots_and_at_a_length(home, cards, tmp_p
     assert story.stories_for_shoots({first}, {}, span_days=0, use="video")["stories"]
     with pytest.raises(ValueError):
         story.stories_for_shoots({first}, {}, use="paintings")
+    # shape and style of automatic videos
+    assert c.put("/api/config", json={"story_shapes": "round"}).status_code == 400 and c.put("/api/config", json={"story_style": "opera"}).status_code == 400
+    assert story.style_amount("vlog") == "little" and story.style_amount("raw") == "none" and story.style_amount("cinematic") in ("breaks", "full", "vary")
+    assert c.put("/api/config", json={"story_shapes": "tall", "story_style": "raw", "index_story_use": "video"}).status_code == 200
+    upright = story.stories_for_shoots({first}, {}, span_days=0)       # only vertical reels, and this shoot has no vertical film
+    assert not upright["stories"] and "vertical" in upright["story_notes"][0]
+    assert c.put("/api/config", json={"story_shapes": "wide"}).status_code == 200
+    raw = story.stories_for_shoots({first}, {}, span_days=0)["stories"]
+    with db.session() as con:
+        made = db.row(con.execute("SELECT track_id, plan FROM stories WHERE id=?", (raw[0]["id"],)).fetchone())
+    assert made["track_id"] is None and made["plan"]["render"]["music_amount"] == "none"
+    assert c.put("/api/config", json={"story_shapes": "both", "story_style": "cinematic"}).status_code == 200
 
