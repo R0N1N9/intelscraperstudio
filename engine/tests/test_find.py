@@ -464,3 +464,79 @@ def test_weak_photos_go_to_a_folder_first_and_are_deleted_only_when_confirmed(li
     moved.rename(tmp_path / "elsewhere.JPG")
     r = cleanup.purge([weak["id"]], cleanup.CONFIRM)
     assert r["deleted"] == 0 and "drive" in r["failed"][0]["error"] and len(cleanup.overview()["held"]) == 1
+
+
+def test_story_in_the_order_given(cards, home, tmp_path):
+    """Another program plans the video: its clips play in the order it gives, each from where it says."""
+    import shutil
+    from iss import analyze, ingest, music
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "DRONE")
+    analyze.analyze_many(ingest.index_source(drive)["clip_ids"])
+    with db.session() as con:
+        by = {c["src_name"]: c for c in db.rows(con.execute("SELECT * FROM clips"))}
+    steady, take, aerial, pan = (by[n]["id"] for n in ("C0001.MP4", "C0005.MP4", "DJI_0001.MP4", "DJI_0002.MP4"))
+    shots = lambda plan: [s for sc in plan["scenes"] for s in sc["segments"]]  # noqa: E731
+    used = lambda plan: [s["clip_id"] for s in shots(plan)]  # noqa: E731
+
+    # without `ordered`, nothing changes: the selection is arranged by when it was shot, whatever order it came in
+    was = story.plan_story(None, music=False, clip_ids=[pan, steady, aerial])
+    assert was == story.plan_story(None, music=False, clip_ids=[aerial, pan, steady], ordered=False)
+    assert used(was) != [pan, steady, aerial] and sorted(used(was)) == sorted([pan, steady, aerial])
+    both_takes = story.plan_story(None, music=False, clip_ids=[steady, take])
+    assert len(used(both_takes)) == 1  # the weaker duplicate take is left out
+
+    # in the order given: no aerial opener, no strongest clip last, one scene
+    plan = story.plan_story(None, music=False, clip_ids=[pan, steady, aerial], ordered=True, title="Plan")
+    assert used(plan) == [pan, steady, aerial] and len(plan["scenes"]) == 1
+    best = {s["clip_id"]: (s["start"], s["length"]) for s in shots(plan)}
+    assert all(by_id["best_start"] <= best[by_id["id"]][0] <= by_id["best_end"] for by_id in by.values() if by_id["id"] in best)
+    # a shot may come back, and both takes of a shot can be used
+    again = story.plan_story(None, music=False, clip_ids=[steady, pan, steady, take], ordered=True)
+    assert used(again) == [steady, pan, steady, take]
+    # a set length does not reorder or drop anything
+    assert used(story.plan_story(None, 3, False, clip_ids=[pan, steady, aerial], ordered=True)) == [pan, steady, aerial]
+
+    # a start and a length per clip, clamped to the clip like the editor's in and out points
+    long = float(by["DJI_0001.MP4"]["duration"])
+    cut = story.plan_story(None, music=False, clip_ids=[pan, steady, aerial, steady], ordered=True, cuts=[
+        {"id": steady, "start": 1.0, "seconds": 2.0}, {"id": aerial, "start": 99, "seconds": 99},
+        {"id": steady, "start": -3, "seconds": 0.1}])
+    got = [(s["start"], s["length"]) for s in shots(cut)]
+    assert got[0] == best[pan]                                   # no cut given: its best moment
+    assert got[1] == (1.0, 2.0)
+    assert got[2] == (round(long - 0.5, 3), 0.5)                 # past the end: the last half second
+    assert got[3] == (0.0, 0.5)                                  # the second time the clip comes, its second cut
+    only_len = shots(story.plan_story(None, music=False, clip_ids=[steady, pan], ordered=True,
+                                      cuts=[{"id": steady, "seconds": 4.5, "start": None}]))[0]
+    assert only_len["length"] == 4.5 and 0 <= only_len["start"] <= float(by["C0001.MP4"]["duration"]) - 4.5 + 1e-6
+    loose = story.plan_story(None, music=False, clip_ids=[pan, steady, aerial], cuts=[{"id": steady, "start": 1.0, "seconds": 2.0}])
+    assert used(loose) == used(was)  # cuts without `ordered`: arranged as always, with that clip cut as asked
+    assert [(s["start"], s["length"]) for s in shots(loose) if s["clip_id"] == steady] == [(1.0, 2.0)]
+    with pytest.raises(ValueError, match="not in ids"):
+        story.plan_story(None, music=False, clip_ids=[steady], ordered=True, cuts=[{"id": pan, "start": 0, "seconds": 1}])
+
+    # beat sync still moves the cuts: a given length lands on a beat near it, and the given start stays
+    song = music.generate("chill", 30)
+    cuts = [{"id": i, "start": 0.5, "seconds": 1.3} for i in (pan, steady, aerial)]
+    on = story.plan_story(None, music=True, track_id=song["id"], clip_ids=[pan, steady, aerial], ordered=True, cuts=cuts, sync="tight")
+    assert used(on) == [pan, steady, aerial] and all(s["start"] == 0.5 for s in shots(on))
+    assert any("2 of 2 cuts landed on a beat" in n for n in on["notes"])
+    assert all(0.6 < s["length"] < 2.0 and s["length"] != 1.3 for s in shots(on)[:2])
+    off = story.plan_story(None, music=True, track_id=song["id"], clip_ids=[pan, steady, aerial], ordered=True, cuts=cuts, sync="off")
+    assert [s["length"] for s in shots(off)] == [1.3, 1.3, 1.3]
+
+    with TestClient(server.app) as client:
+        body = {"ids": [pan, steady, aerial], "ordered": True, "music": False, "title": "From a plan",
+                "cuts": [{"id": steady, "start": 1.0, "seconds": 2.0}]}
+        job = client.post("/api/find/story", json=body).json()
+        for _ in range(600):
+            j = client.get(f"/api/jobs/{job['id']}").json()
+            if j["status"] in jobs.FINISHED:
+                break
+            time.sleep(0.2)
+        assert j["status"] == "done", j["error"]
+        made = client.get(f"/api/stories/{j['result']['id']}/plan").json()["plan"]
+        assert used(made) == [pan, steady, aerial] and (shots(made)[1]["start"], shots(made)[1]["length"]) == (1.0, 2.0)
+        assert client.post("/api/find/story", json={"ids": [steady], "cuts": [{"id": pan}]}).status_code == 400

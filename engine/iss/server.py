@@ -449,6 +449,12 @@ def find_index():
     return jobs.submit("lookover", "Looking at your library for content search", find.index, pool="music")
 
 
+class CutIn(BaseModel):
+    id: int
+    start: float | None = None    # where in the clip the shot starts; None = at its best moment
+    seconds: float | None = None  # how long it is on screen; None = the usual hold
+
+
 class FindStoryIn(BaseModel):
     ids: list[int]
     title: str = ""
@@ -466,11 +472,15 @@ class FindStoryIn(BaseModel):
     music_out: str | None = None
     sfx: bool | None = None             # atmosphere and transition sounds where they fit
     mix: dict | None = None             # which devices the film comes from: {mode, weights}; None = use the selection as picked
+    ordered: bool = False               # keep ids in the order given (a clip may come more than once): for another program's plan
+    cuts: list[CutIn] | None = None     # a start and a length per clip, clamped to the clip; None = each clip's best moment
 
 
 @app.post("/api/find/story")
 def find_story(body: FindStoryIn):
-    """Cut one story from any set of clips and photos: a month, a subject, a camera."""
+    """Cut one story from any set of clips and photos: a month, a subject, a camera.
+
+    With `ordered`, the clips play in the order of `ids`, and `cuts` can give each a start and a length."""
     if not body.ids:
         raise HTTPException(400, "Choose at least one clip or photo")
     title = body.title.strip()[:120] or "Selection"
@@ -484,10 +494,13 @@ def find_story(body: FindStoryIn):
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
 
+    cuts = [c.model_dump() for c in body.cuts] if body.cuts else None
+
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
-                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix)
+                                songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
+                                ordered=body.ordered, cuts=cuts)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
