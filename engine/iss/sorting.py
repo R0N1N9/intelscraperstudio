@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analyze, compose, db, ingest, places, vision
+from . import analyze, compose, db, ingest, media, places, vision
 
 GENRES = {
     "landscape": ["a landscape photograph", "a scenic photo of mountains and a valley", "a photo of a lake surrounded by mountains",
@@ -49,7 +49,7 @@ BURST_BITS, BURST_GAP_S = 6, 20
 
 
 def _drone(c: dict) -> bool:
-    return "dji" in (c.get("camera") or "").lower()
+    return media.is_drone(c.get("camera"))
 
 
 def _genre_vectors() -> dict[str, np.ndarray]:

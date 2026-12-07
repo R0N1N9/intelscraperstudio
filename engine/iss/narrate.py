@@ -89,7 +89,7 @@ def _slot_facts(slot: dict) -> dict:
     when = ingest.to_dt(clips[0]["recorded_at"]).astimezone() if clips else None
     h = when.hour if when else None
     part = None if h is None else "morning" if 5 <= h < 12 else "afternoon" if 12 <= h < 16 else "evening" if 16 <= h < 21 else "night"
-    return {"place": place, "time_of_day": part, "aerial": any("dji" in (c["camera"] or "").lower() for c in clips),
+    return {"place": place, "time_of_day": part, "aerial": any(media.is_drone(c["camera"]) for c in clips),
             "shows": [t.lstrip("#") for t in publish.picture_tags(ids, 3)],
             "photos": all(c["kind"] == "photo" for c in clips) if clips else False}
 

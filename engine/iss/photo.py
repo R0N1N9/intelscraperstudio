@@ -443,7 +443,7 @@ def _words(c: dict, out: Path) -> dict:
     f = {"title": Path(c["src_name"]).stem, "date": f"{day:%B} {day.day}, {day.year}",
          "time_of_day": "morning" if 5 <= h < 12 else "afternoon" if 12 <= h < 16 else "evening" if 16 <= h < 21 else "night",
          "cameras": [c["camera"]] if c.get("camera") and "Unknown" not in c["camera"] else [],
-         "aerial": "dji" in (c.get("camera") or "").lower(), "aspect": "photo", "seconds": 0, "request": None,
+         "aerial": media.is_drone(c.get("camera")), "aspect": "photo", "seconds": 0, "request": None,
          "tags": publish.picture_tags([c["id"]])}
     w = publish.words({**f, "title": "Shoot · "})  # no working title for a single photo
     tags = [t for t in publish.hashtags(f) if t not in ("#filmmaking", "#videography")] + ["#photography"]

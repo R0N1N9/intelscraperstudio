@@ -323,6 +323,72 @@ def read_exif(path: Path) -> dict:
     return out
 
 
+# ---- which DJI device made a file. They all name files DJI_0001, so the name alone says nothing.
+
+# Camera codes DJI writes into photos and videos instead of the product name.
+DJI_CODES = {"L2D-20C": "DJI Mavic 3", "FC3411": "DJI Air 2S", "FC3582": "DJI Mini 3 Pro", "FC7303": "DJI Mini 2",
+             "FC3170": "DJI Mavic Air 2", "FC220": "DJI Mavic Pro", "FC6310": "DJI Phantom 4 Pro"}
+DJI_DRONE, DJI_OTHER = "DJI drone", "DJI camera"  # what is known when the model is not
+_DRONE_WORDS = re.compile(r"\b(drone|mavic|avata|fpv|phantom|inspire|matrice)\b|\bdji (mini|air|neo|flip)\b|\bfc\d{3,4}\b|\bl\dd-", re.I)
+
+
+def is_drone(camera: str | None) -> bool:
+    """Whether a camera name is a drone's. An action camera or a gimbal camera from the same maker is not."""
+    return bool(_DRONE_WORDS.search(camera or ""))
+
+
+def dji_model(text: str) -> str | None:
+    """The DJI product named in a file's own details, or None when they do not say."""
+    up = (text or "").upper()
+    for code, name in DJI_CODES.items():
+        if code in up:
+            return name
+    t = re.sub(r"[\s_\-]+", "", up)
+    m = re.search(r"ACTION(\d)?(PRO)?", t)
+    if m and ("OSMO" in t or "DJI" in t):
+        return "DJI Osmo Action" + (f" {m.group(1)}" if m.group(1) else "") + (" Pro" if m.group(2) else "")
+    m = re.search(r"POCKET(\d)?", t)
+    if m and ("OSMO" in t or "DJI" in t):
+        return "DJI Osmo Pocket" + (f" {m.group(1)}" if m.group(1) else "")
+    m = re.search(r"MAVIC(AIR|MINI)?(\d)?(PRO|CINE|CLASSIC|ZOOM|ENTERPRISE)?", t)
+    if m:
+        return "DJI Mavic" + "".join(f" {p if p.isdigit() else p.title()}" for p in m.groups() if p)
+    if "DJI" in t:
+        m = re.search(r"DJI(MINI|AIR|AVATA|NEO|FLIP|PHANTOM|INSPIRE)(\d)?(SE|S)?(PRO)?", t)
+        if m:
+            kind, num, s, pro = m.groups()
+            return f"DJI {kind.title()}" + (f" {num}" if num else "") + {"S": "S", "SE": " SE"}.get(s or "", "") + (" Pro" if pro else "")
+        if "DJIFPV" in t:
+            return "DJI FPV"
+    return None
+
+
+def settle_dji(found: list[tuple[Path, dict]]) -> None:
+    """Files in one folder come from one device. Where some of them say which, the rest follow.
+
+    A drone records no sound, so a folder where any DJI video has a sound track is not a drone's,
+    even though that device's timelapses have none.
+    """
+    by_dir: dict[Path, list[dict]] = {}
+    for path, info in found:
+        if str(info.get("camera") or "").startswith("DJI"):
+            by_dir.setdefault(Path(path).parent, []).append(info)
+    for infos in by_dir.values():
+        sure = {i["camera"] for i in infos if i["camera"] not in (DJI_DRONE, DJI_OTHER)}
+        if len(sure) == 1:
+            name = sure.pop()
+        elif not sure and any(i["camera"] == DJI_OTHER and i["kind"] == "video" for i in infos) \
+                and not any((i.get("meta") or {}).get("altitude_m") is not None for i in infos):
+            name = DJI_OTHER
+        else:
+            continue
+        for i in infos:
+            if i["camera"] in (DJI_DRONE, DJI_OTHER) and i["camera"] != name:
+                i["camera"] = name
+                if not is_drone(name) and i.get("color_profile") == "D-Log M (likely)":
+                    i["color_profile"] = "Standard"
+
+
 def inspect(path: Path) -> dict:
     """Everything we can learn about a media file without decoding it."""
     path = Path(path)
@@ -355,10 +421,16 @@ def inspect(path: Path) -> dict:
     info["recorded_at"] = _parse_time(tags.get("creation_time") or stream_tags.get("creation_time"))
 
     name = path.name.upper()
-    tag_text = " ".join(str(v) for v in tags.values()).upper()
+    streams = probe.get("streams", [])
+    tag_text = " ".join([str(v) for v in tags.values()] +
+                        [str(v) for s in streams for v in (s.get("tags") or {}).values()]).upper()
     if name.startswith("DJI_") or "DJI" in tag_text:
-        info["camera"] = "DJI Mavic 3" if ("MAVIC" in tag_text or "M3" in tag_text or name.startswith("DJI_")) else "DJI"
         srt = dji_sidecar(path)
+        has_sound = any(s.get("codec_type") == "audio" for s in streams)
+        # The file's own details name the device when they can. Otherwise: a flight log beside the file, or a
+        # video with no sound track, points to a drone; a video with sound cannot be one.
+        info["camera"] = dji_model(tag_text) or (
+            DJI_DRONE if srt or (info["kind"] == "video" and vs and not has_sound) else DJI_OTHER)
         if srt:
             info["sidecars"] = [srt]
             d = parse_dji_srt(srt)
@@ -366,7 +438,7 @@ def inspect(path: Path) -> dict:
                 if d.get(k) is not None:
                     info[k] = d[k]
             info["meta"].update({k: d[k] for k in ("iso", "shutter", "aperture", "altitude_m") if k in d})
-        if not info.get("color_profile") and info.get("bit_depth") == 10:
+        if not info.get("color_profile") and info.get("bit_depth") == 10 and is_drone(info["camera"]):
             info["color_profile"] = "D-Log M (likely)"
     else:
         xml = sony_sidecar(path)
@@ -383,8 +455,10 @@ def inspect(path: Path) -> dict:
     if info["kind"] == "photo":
         ex = read_exif(path)
         for k in ("camera", "recorded_at", "lat", "lon"):
-            if ex.get(k) is not None and (k != "camera" or not info.get("camera") or info["camera"] in ("DJI", "Sony camera")):
+            if ex.get(k) is not None and (k != "camera" or not info.get("camera") or info["camera"] in (DJI_DRONE, DJI_OTHER, "Sony camera")):
                 info[k] = ex[k]
+        if str(info.get("camera") or "").upper().startswith("DJI"):
+            info["camera"] = dji_model(info["camera"]) or info["camera"]  # "DJI L2D-20c" is a Mavic 3
         info["meta"].update(ex.get("meta", {}))
     if not info.get("camera"):
         info["camera"] = device_name(tags.get("com.apple.quicktime.make") or tags.get("com.android.manufacturer") or tags.get("make"),
@@ -395,7 +469,7 @@ def inspect(path: Path) -> dict:
     return info
 
 
-_NAME_HINTS = (("PXL_", "Google Pixel"), ("GOPR", "GoPro"), ("GH0", "GoPro"), ("GX0", "GoPro"), ("DJI_", "DJI Mavic 3"))
+_NAME_HINTS = (("PXL_", "Google Pixel"), ("GOPR", "GoPro"), ("GH0", "GoPro"), ("GX0", "GoPro"), ("DJI_", DJI_OTHER))
 
 
 def device_name(make: str | None, model: str | None, file_name: str = "") -> str:

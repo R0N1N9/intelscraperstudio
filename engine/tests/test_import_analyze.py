@@ -15,7 +15,7 @@ def test_metadata_from_sidecars(cards):
     assert abs(sony["lat"] - 36.371) < 0.001 and abs(sony["lon"] + 121.902) < 0.001
     assert sony["recorded_at"].startswith("2026-11-14T18:10")
     dji = media.inspect(cards["dji"] / "DCIM/100MEDIA/DJI_0001.MP4")
-    assert dji["camera"] == "DJI Mavic 3"
+    assert dji["camera"] == "DJI drone"  # a flight log beside it, but nothing names the model
     assert dji["color_profile"] == "D-Log M"
     assert dji["lat"] == 36.371234  # zero coordinates before GPS fix are skipped
     assert dji["meta"]["iso"] == "100" and dji["meta"]["aperture"] == "f/2.8"

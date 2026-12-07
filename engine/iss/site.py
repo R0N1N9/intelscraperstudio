@@ -17,7 +17,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import config, db, ingest, posts, prompt
+from . import config, db, ingest, media, posts, prompt
 
 MARKER = ".intelscraperstudio-site"
 BLOG_SYSTEM = """You write a short, plain blog post about a photo or video from a few facts.
@@ -69,7 +69,7 @@ def _facts(p: dict) -> dict:
     day = ingest.to_dt(c["recorded_at"]).astimezone()
     return {"kind": "photo", "date": f"{day:%B} {day.day}, {day.year}",
             "cameras": [c["camera"]] if c.get("camera") and "Unknown" not in c["camera"] else [],
-            "aerial": "dji" in (c.get("camera") or "").lower(), "tags": [], "scenes": []}
+            "aerial": media.is_drone(c.get("camera")), "tags": [], "scenes": []}
 
 
 def draft(p: dict) -> dict:

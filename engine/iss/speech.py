@@ -121,7 +121,7 @@ def judge(speech: dict, duration: float, drone: bool = False) -> tuple[str, floa
 
 
 def _is_drone(c: dict) -> bool:
-    return any(k in (c.get("camera") or "").lower() for k in ("dji", "mavic", "drone"))
+    return media.is_drone(c.get("camera"))
 
 
 def listen_clip(c: dict) -> dict:

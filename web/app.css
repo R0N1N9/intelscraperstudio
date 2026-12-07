@@ -438,3 +438,5 @@ button.chip.drop{border-color:var(--accent);background:var(--accent-soft);color:
 .app-btns{display:flex;gap:6px;margin-top:8px}.app-btns .btn{flex:1;justify-content:center}
 #curtain{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;background:color-mix(in srgb,var(--bg) 92%,transparent);padding:24px}
 #curtain .panel{max-width:440px;gap:10px}
+.linkish{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.linkish:hover{color:var(--accent)}

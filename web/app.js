@@ -419,7 +419,7 @@ function drawDetail() {
   const exposure = [meta.iso && `ISO ${meta.iso}`, meta.shutter, meta.aperture].filter(Boolean).join(' · ');
   el.innerHTML = `
     <div class="frame vf"><video id="vid" preload="metadata" playsinline controls poster="${c.thumb ? `/api/clips/${c.id}/thumb` : ''}" src="/api/clips/${c.id}/video"></video><span class="badge b-tl">${esc(c.color_profile || '')}</span></div>
-    <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px">${esc(c.camera)} · ${fmtTime(c.recorded_at)}</span>${c.lat != null ? `<span class="coord">${coord(c.lat, c.lon)}${meta.altitude_m ? ` · ${Math.round(meta.altitude_m)} m up` : ''}</span>` : ''}</div>
+    <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px"><button class="linkish" data-camfix="${c.id}" data-cam="${esc(c.camera)}" title="Wrong camera? Click to correct it">${esc(c.camera)}</button> · ${fmtTime(c.recorded_at)}</span>${c.lat != null ? `<span class="coord">${coord(c.lat, c.lon)}${meta.altitude_m ? ` · ${Math.round(meta.altitude_m)} m up` : ''}</span>` : ''}</div>
       ${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}.</p>` : ''}
     ${c.best_end ? `<div class="stack" style="gap:6px"><div class="row-sw"><span class="eyebrow">Best moment · ${fmtDur(c.best_start)}–${fmtDur(c.best_end)}</span><button class="btn sm" id="playBest">▶ Play it</button></div>
@@ -572,7 +572,7 @@ function drawPhotoDetail() {
     <div class="photo-view"><img id="pImg" alt="${esc(c.src_name)}" src="/api/photos/${c.id}/preview?t=${Date.now()}"><button class="btn sm" id="pCompare" title="Hold to see the original">Hold for original</button></div>
     <div style="display:flex;gap:8px"><button class="btn primary" style="flex:1;justify-content:center" id="pTouch" title="Works out white balance, tone, a level horizon, grain reduction and sharpening for this photo">${ICON.spark} Auto touch-up</button><button class="btn" style="flex:1;justify-content:center" id="pSide">Before and after</button></div>
     <div id="pDid"></div>
-    <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px">${esc(c.camera)} · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
+    <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px"><button class="linkish" data-camfix="${c.id}" data-cam="${esc(c.camera)}" title="Wrong camera? Click to correct it">${esc(c.camera)}</button> · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}</p>` : ''}
     <div class="photo-facts">
       <label>Genre<select class="input" id="pGenre">${Object.entries(state.psum?.genre_names || {}).map(([k, l]) => `<option value="${k}" ${c.genre_final === k ? 'selected' : ''}>${esc(l)}${!c.user_genre && c.genre === k && c.genre_score != null ? ` (auto, ${Math.round(c.genre_score * 100)}%)` : ''}</option>`).join('')}${c.genre_final ? '' : '<option selected disabled>Not sorted yet</option>'}</select>${c.user_genre ? '<button class="btn ghost sm" id="pGenreAuto" title="Go back to the automatic genre">Auto</button>' : ''}</label>
@@ -1260,6 +1260,8 @@ render.settings = () => {
       ${sw('swVerify', c.verify_copies, 'Verify every copy', 'Re-reads each copied file and compares it with the card. Slower, but you can trust the backup.')}
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available. Turning this off makes analysis much faster; clips then play from the original files while reviewing.')}
       <div class="field"><label for="anWorkers">Files analyzed at the same time</label><select class="input" id="anWorkers" style="max-width:260px">${[[0, 'Automatic (from this computer’s processor)'], [1, '1 (slowest, lightest on the PC)'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8']].map(([k, n]) => `<option value="${k}" ${(c.analyze_workers || 0) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="row-sw"><span><b style="font-weight:500">Camera names</b><br><span class="dim" style="font-size:12px">Looks again at which DJI device made each file (drone, action camera…), for drives that are connected. Names you corrected yourself are kept.</span></span><button class="btn sm" id="camRecheck">Check cameras again</button></div>
+      <div data-jobs="cameras" hidden></div>
       <div class="field"><label for="gap">Start a new shoot after a break of (hours)</label><input class="input" id="gap" type="number" min="1" max="72" step="1" value="${c.shoot_gap_hours ?? 6}" style="max-width:120px"></div>
       <div class="sep"></div>
       <h2>Drives and stories</h2>
@@ -1322,6 +1324,24 @@ async function stopApp(restart) {
   };
   setTimeout(tick, 1500);
 }
+// Correct which camera made a clip (the name is a button beside the file name).
+document.addEventListener('click', async (ev) => {
+  if (ev.target.id === 'camRecheck') {
+    try { await api('/cameras/recheck', { method: 'POST' }); toast('Checking cameras. Progress shows in the corner.'); pollJobs(true); } catch (e) { toast(e.message); }
+    return;
+  }
+  const b = ev.target.closest('[data-camfix]');
+  if (!b) return;
+  const was = b.dataset.cam;
+  const name = prompt('Which camera made this?\n\nType its name, for example DJI Osmo Action 3, DJI Mavic 3 or Sony A7C. A name with “drone”, Mavic, Avata, or DJI Mini / Air in it is treated as a drone; anything else is not.', was);
+  if (!name || !name.trim() || name.trim() === was) return;
+  const folder = confirm(`Also change every other “${was}” file in the same folder?\n\nOK = the whole folder (one card is usually one camera)\nCancel = only this file`);
+  try {
+    const r = await api(`/clips/${b.dataset.camfix}/camera`, { method: 'POST', body: { camera: name, folder } });
+    toast(`${plural(r.changed, 'file')} now ${r.camera}${r.drone ? ' (a drone)' : ''}`);
+    await refreshShoots(); route();
+  } catch (e) { toast(e.message); }
+});
 $('#appQuit').onclick = () => stopApp(false);
 $('#appRestart').onclick = () => stopApp(true);
 

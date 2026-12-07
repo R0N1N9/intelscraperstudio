@@ -266,7 +266,51 @@ def _inspect_many(paths: list[Path], progress: Progress = _noop) -> list[dict]:
                 progress(i + 1, len(paths), f"Reading {paths[i].name} ({i + 1} of {len(paths)})")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
+    media.settle_dji(list(zip(paths, out)))  # files in one folder come from one device
     return out
+
+
+def set_camera(clip_id: int, camera: str, folder: bool = False) -> dict:
+    """Correct which camera made a clip, or every clip that sits in the same folder. Your word then stands."""
+    camera = " ".join((camera or "").split())[:60]
+    if len(camera) < 2:
+        raise ValueError("Type the camera's name")
+    with db.session() as con:
+        c = db.row(con.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone())
+        if not c:
+            raise ValueError("No such clip")
+        rows = [c]
+        if folder:
+            parent = str(Path(c["path"]).parent)
+            rows = [r for r in db.rows(con.execute("SELECT * FROM clips WHERE camera IS ?", (c["camera"],)))
+                    if str(Path(r["path"]).parent) == parent]
+        for r in rows:
+            meta = dict(r.get("meta") or {})
+            meta["camera_set_by"] = "you"
+            con.execute("UPDATE clips SET camera=?, meta=? WHERE id=?", (camera, db.dumps(meta), r["id"]))
+    return {"camera": camera, "changed": len(rows), "drone": media.is_drone(camera)}
+
+
+def recheck_cameras(progress: Progress = _noop) -> dict:
+    """Look again at which device made each DJI file, for files that can be reached now.
+
+    Earlier versions called every DJI file a Mavic 3. Names you set yourself are left alone.
+    """
+    with db.session() as con:
+        rows = [r for r in db.rows(con.execute("SELECT id, path, camera, meta, color_profile FROM clips WHERE camera LIKE 'DJI%'"))
+                if not (r.get("meta") or {}).get("camera_set_by")]
+    there = [r for r in rows if Path(r["path"]).exists()]
+    looked = _inspect_many([Path(r["path"]) for r in there], progress)
+    changed: dict[str, int] = {}
+    with db.session() as con:
+        for r, info in zip(there, looked):
+            if info.get("camera") and info["camera"] != r["camera"]:
+                profile = info.get("color_profile") if r["color_profile"] == "D-Log M (likely)" else r["color_profile"]
+                con.execute("UPDATE clips SET camera=?, color_profile=? WHERE id=?", (info["camera"], profile, r["id"]))
+                key = f"{r['camera']} → {info['camera']}"
+                changed[key] = changed.get(key, 0) + 1
+    progress(len(there), len(there), "Cameras checked")
+    return {"checked": len(there), "unreachable": len(rows) - len(there), "changed": changed}
 
 
 def import_source(source: str | Path, progress: Progress = _noop) -> dict:

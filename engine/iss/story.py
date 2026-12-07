@@ -84,7 +84,7 @@ def _aerial(c: dict) -> bool:
         high = float((c.get("meta") or {}).get("altitude_m") or 0) > 10
     except (TypeError, ValueError):
         high = False
-    return c["kind"] == "video" and ("dji" in (c.get("camera") or "").lower() or high)
+    return c["kind"] == "video" and (media.is_drone(c.get("camera")) or high)
 
 
 def _usable(c: dict) -> bool:

@@ -654,6 +654,25 @@ def story_thumbnail(story_id: int):
     return FileResponse(t, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
 
 
+class CameraIn(BaseModel):
+    camera: str
+    folder: bool = False  # also every clip from the same camera in the same folder
+
+
+@app.post("/api/clips/{cid}/camera")
+def set_clip_camera(cid: int, body: CameraIn):
+    try:
+        return ingest.set_camera(cid, body.camera, body.folder)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+
+
+@app.post("/api/cameras/recheck")
+def recheck_cameras():
+    """Look again at which DJI device made each file (drone, action camera...)."""
+    return jobs.submit("cameras", "Checking which camera made each file", ingest.recheck_cameras)
+
+
 @app.get("/api/app")
 def app_state():
     """Whether the app can be quit or restarted from its window, and when this run started."""
