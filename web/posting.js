@@ -55,7 +55,7 @@ export function install(ctx) {
       segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), label: sc.label }))),
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', sync: plan.sync || 'off',
-      camera_sound: plan.render?.camera_sound !== false, sel: 0,
+      camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
       music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
     };
@@ -103,6 +103,7 @@ export function install(ctx) {
           <div class="field"><label for="edIn2">The music comes in</label><select class="input" id="edIn2" ${e.track_id ? '' : 'disabled'}>${MUSIC_IN.map(([k, n]) => `<option value="${k}" ${e.music_in === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="edOut2">The music goes out</label><select class="input" id="edOut2" ${e.track_id ? '' : 'disabled'}>${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${e.music_out === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="row-sw"><span>Keep the camera sound</span><button class="switch" role="switch" id="edCam" aria-checked="${e.camera_sound}" aria-label="Keep the camera sound"></button></div>
+          <div class="row-sw"><span>Shutter sound as each photo comes in</span><button class="switch" role="switch" id="edShutter" aria-checked="${e.shutter}" aria-label="Shutter sound as each photo comes in"></button></div>
           <div class="sep"></div>
           <div class="stack" style="gap:8px"><b style="font-weight:500">Sound effects</b>
             ${e.sfx.map((x, i) => { const s = e.lib.find((l) => l.key === x.key); return `<div class="ed-fx" data-fx="${i}">
@@ -166,10 +167,11 @@ export function install(ctx) {
       $('[data-hear]', row).onclick = () => { const a = new Audio(`/api/sfx/audio?key=${encodeURIComponent(x.key)}`); a.volume = Math.min(1, x.volume || 0.5); a.play().catch(() => {}); };
     });
     $('#edCam').onclick = (ev) => { e.camera_sound = !e.camera_sound; ev.target.setAttribute('aria-checked', e.camera_sound); };
+    $('#edShutter').onclick = (ev) => { e.shutter = !e.shutter; ev.target.setAttribute('aria-checked', e.shutter); };
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
-        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length }) => ({ clip_id, start, length })), track_id: e.track_id || null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length }) => ({ clip_id, start, length })), track_id: e.track_id || null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
         toast('Rendering the new version. It appears on the Stories screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }

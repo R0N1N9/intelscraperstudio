@@ -156,3 +156,61 @@ def test_shaky_clip_with_a_steady_moment(home, tmp_path):
         assert con.execute("SELECT score FROM clips").fetchone()[0] == strict[0]
     vids = c2.get("/api/clips/videos").json()
     assert len(vids) == 1 and vids[0]["shoot_name"] and vids[0]["final"] == "reject"
+
+
+def test_film_first_then_photo_compilations_and_recut(cards, home, tmp_path):
+    from iss import config, jobs, music, story
+    drive = tmp_path / "SSD"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "Mavic")
+    pics = drive / "Phone"
+    pics.mkdir()
+    for i in range(4):  # a photo-only shoot, months earlier
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=1600x1200,hue=h={i * 70}", "-frames:v", "1", "-q:v", "2", str(pics / f"IMG_000{i}.JPG")])
+        import os
+        os.utime(pics / f"IMG_000{i}.JPG", (1750000000 + i * 60, 1750000000 + i * 60))
+    song = tmp_path / "music" / "song.wav"
+    song.parent.mkdir()
+    ff(["-f", "lavfi", "-i", "sine=f=220:d=40", "-af", "volume=0.5*(1+0.9*sin(2*PI*2*t)):eval=frame", str(song)])
+    music.import_folder(song.parent)
+
+    res = story.drive_pipeline(drive)
+    assert len(res["stories"]) == 1 and res["photo_shoots_waiting"] == 1  # film first: the photo shoot waits
+    c = TestClient(server.app)
+    assert c.get("/api/stories/photo-reels").json() == {"waiting": 1}
+    made = story.photo_reels()
+    assert len(made["stories"]) == 1 and c.get("/api/stories/photo-reels").json() == {"waiting": 0}
+    with db.session() as con:
+        reel = db.row(con.execute("SELECT * FROM stories ORDER BY id DESC").fetchone())
+        tid = con.execute("SELECT id FROM tracks").fetchone()[0]
+    assert all(s["kind"] == "photo" for sc in reel["plan"]["scenes"] for s in sc["segments"])
+    assert not reel["plan"]["render"].get("shutter")
+
+    def wait(job):
+        for _ in range(600):
+            j = jobs.get(job["id"])
+            if j["status"] in jobs.FINISHED:
+                return j
+            __import__("time").sleep(0.2)
+
+    # the same reel again, with the shutter sound and a cut on every bar
+    assert c.post(f"/api/stories/{reel['id']}/recut", json={"sync": "sideways"}).status_code == 400
+    assert c.post(f"/api/stories/{reel['id']}/recut", json={"sync": "marks"}).status_code == 400  # no marks tapped yet
+    assert c.post("/api/stories/9999/recut", json={}).status_code == 404
+    j = wait(c.post(f"/api/stories/{reel['id']}/recut", json={"sync": "bar", "shutter": True}).json())
+    assert j["status"] == "done", j
+    with db.session() as con:
+        again = db.row(con.execute("SELECT * FROM stories ORDER BY id DESC").fetchone())
+    p = again["plan"]
+    assert again["id"] != reel["id"] and p["render"]["shutter"] is True and p["sync"] == "bar" and p["edited_from"] == reel["id"]
+    same = lambda pl: [s["clip_id"] for sc in pl["scenes"] for s in sc["segments"]]
+    assert same(p) == same(reel["plan"])
+    # on marks you tapped
+    music.set_marks(tid, [2.0, 4.5, 6.0, 9.0])
+    j = wait(c.post(f"/api/stories/{again['id']}/recut", json={"sync": "marks"}).json())
+    assert j["status"] == "done", j
+    with db.session() as con:
+        marked = db.row(con.execute("SELECT * FROM stories ORDER BY id DESC").fetchone())
+    assert marked["plan"]["sync"] == "marks" and marked["plan"]["render"]["shutter"] is True  # kept from before
+    cuts = [round(sum(s["length"] for s in [x for sc in marked["plan"]["scenes"] for x in sc["segments"]][:k]), 2) for k in (1, 2, 3)]
+    assert cuts == [2.0, 4.5, 6.0], cuts

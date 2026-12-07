@@ -123,6 +123,8 @@ class Settings(BaseModel):
     make_proxies: bool | None = None
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
+    index_photo_stories: bool | None = None
+    photo_shutter: bool | None = None
     shoot_gap_hours: float | None = None
     stories_root: str | None = None
     photos_root: str | None = None
@@ -886,6 +888,44 @@ class StoryEditIn(BaseModel):
     music_out: str | None = None
     sfx: list[dict] | None = None  # effects you placed: {key, at, length, volume}
     sfx_auto: bool = False         # also add the automatic ones
+    shutter: bool | None = None    # a camera shutter sound as each photo comes in; None = as the story had it
+
+
+class RecutIn(BaseModel):
+    sync: str | None = None      # how cuts follow the music; None = as it was
+    shutter: bool | None = None  # the shutter sound on photos; None = as it was
+
+
+@app.post("/api/stories/{story_id}/recut")
+def recut_story(story_id: int, body: RecutIn):
+    """Make the same story again with the cuts following the music differently. The original is kept."""
+    try:
+        plan = story.plan_from_edit(story_id, story.recut_edit(story_id, body.sync, body.shutter))
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (recut)", lambda p: story.render_story(plan, p))
+
+
+@app.get("/api/stories/photo-reels")
+def photo_reels_waiting():
+    with db.session() as con:
+        n = con.execute(
+            "SELECT COUNT(*) FROM shoots s WHERE s.id NOT IN (SELECT shoot_id FROM stories WHERE shoot_id IS NOT NULL) "
+            "AND EXISTS (SELECT 1 FROM clips c WHERE c.shoot_id=s.id AND c.kind='photo') "
+            "AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.shoot_id=s.id AND c.kind='video')").fetchone()[0]
+    return {"waiting": n}
+
+
+class ReelsIn(BaseModel):
+    shutter: bool | None = None
+
+
+@app.post("/api/stories/photo-reels")
+def make_photo_reels(body: ReelsIn | None = None):
+    """A compilation for every photo-only shoot that has none yet."""
+    if body and body.shutter is not None:
+        config.save({"photo_shutter": body.shutter})
+    return jobs.submit("story", "Photo compilations", story.photo_reels)
 
 
 @app.get("/api/stories/{story_id}/plan")

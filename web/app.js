@@ -824,6 +824,37 @@ async function thumbMaker(el, id, title) {
   draw();
 }
 
+// Make a story again with its cuts following the music differently, or on marks you tap.
+async function recutPanel(v, id) {
+  const box = $(`[data-recutbox="${id}"]`, v);
+  if (!box.hidden) { box.hidden = true; return; }
+  box.hidden = false; box.innerHTML = '<span class="dim">Loading…</span>';
+  let plan;
+  try { plan = (await api(`/stories/${id}/plan`)).plan; } catch (e) { box.innerHTML = `<span class="dim">${esc(e.message)}</span>`; return; }
+  const s = state.stories.find((x) => x.id === id);
+  const track = plan.track;
+  const photos = plan.scenes.some((sc) => sc.segments.some((g) => g.kind === 'photo'));
+  const t = { sync: plan.sync || 'off', shutter: !!plan.render?.shutter };
+  box.innerHTML = `
+    <div class="th-row">
+      <div class="field" style="flex:1;min-width:220px"><label>How the cuts follow the music${track ? ` (♪ ${esc(track.title)})` : ''}</label><select class="input" data-rs ${track ? '' : 'disabled'}>${SYNCS.map(([k, n, d]) => `<option value="${k}" ${t.sync === k ? 'selected' : ''}>${n}: ${d}</option>`).join('')}</select></div>
+      ${photos ? `<label class="fd-check"><input type="checkbox" data-rh ${t.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in</label>` : ''}
+    </div>
+    ${track ? '' : '<span class="dim" style="font-size:12.5px">This video has no song, so there is no beat to follow. Choose a song in <b>Edit</b> first.</span>'}
+    <div class="row-sw"><span>${track ? '<button class="btn sm" data-rt>Tap the cuts on this song…</button>' : ''}</span><span style="display:flex;gap:6px"><button class="btn sm ghost" data-rx>Close</button><button class="btn sm primary" data-rg>Render new version</button></span></div>
+    <span class="dim" style="font-size:12px">Same clips, order and song. The new version is saved as a new story; this one is kept.</span>`;
+  $('[data-rs]', box).onchange = (ev) => (t.sync = ev.target.value);
+  if ($('[data-rh]', box)) $('[data-rh]', box).onchange = (ev) => (t.shutter = ev.target.checked);
+  $('[data-rx]', box).onclick = () => (box.hidden = true);
+  if ($('[data-rt]', box)) $('[data-rt]', box).onclick = () => { closeTap(); state.tapping = track.id; state.tapReturn = { id, title: s?.title || plan.title, shutter: photos ? t.shutter : null }; state.vibe = 'all'; location.hash = '#music'; };
+  $('[data-rg]', box).onclick = (ev) => recut(id, track ? t.sync : null, photos ? t.shutter : null, ev.target);
+}
+async function recut(id, sync, shutter, btn) {
+  if (btn) btn.disabled = true;
+  try { await api(`/stories/${id}/recut`, { method: 'POST', body: { sync, shutter } }); toast('Rendering the new version. It appears on the Stories screen when it is done.'); pollJobs(true); return true; }
+  catch (e) { toast(e.message); if (btn) btn.disabled = false; return false; }
+}
+
 function stylePanel() {
   const st = state.style;
   if (!st) return '';
@@ -854,7 +885,8 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+        <div class="th-make" data-recutbox="${s.id}" hidden></div>
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with the cuts following the music differently, or tap the cuts yourself">Recut to music</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
@@ -873,7 +905,7 @@ render.stories = () => {
     <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
     <div class="head"><div class="t"><span class="eyebrow">${plural(made.length, 'story', 'stories')}</span><h1>Stories</h1></div>
-      <span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></div>
+      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end"><button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
@@ -908,6 +940,13 @@ render.stories = () => {
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
   $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
   $$('[data-resolve]', v).forEach((b) => (b.onclick = async () => { try { const r = await api(`/stories/${b.dataset.resolve}/timeline`, { method: 'POST' }); toast(r.missing.length ? `Timeline saved, but ${plural(r.missing.length, 'source file')} can’t be found right now. Plug the drive in before opening it in Resolve.` : 'Timeline saved beside the video. In Resolve: File → Import → Timeline, and choose the .xml file.'); } catch (e) { toast(e.message); } }));
+  $$('[data-recut]', v).forEach((b) => (b.onclick = () => recutPanel(v, +b.dataset.recut)));
+  if ($('#photoReels')) $('#photoReels').onclick = async (ev) => {
+    const shutter = confirm('Add a camera shutter sound as each photo comes in?\n\nOK = with the shutter sound\nCancel = without it');
+    ev.target.disabled = true;
+    try { await api('/stories/photo-reels', { method: 'POST', body: { shutter } }); toast('Making the photo compilations. They appear here as each one is done.'); pollJobs(true); } catch (e) { toast(e.message); ev.target.disabled = false; }
+  };
+  api('/stories/photo-reels').then((r) => { const b = $('#photoReels'); if (b && r.waiting) { b.hidden = false; b.textContent = `Make photo compilations (${plural(r.waiting, 'photo shoot')})`; } }).catch(() => {});
   $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in your Stories folder.'); }));
   $$('[data-pack]', v).forEach((el) => {
     const id = el.dataset.pack;
@@ -1159,6 +1198,7 @@ function tapPanel(t) {
       <label class="fd-check"><input type="checkbox" id="tapSnap" ${state.tapSnap ? 'checked' : ''}> Snap my taps to the nearest beat</label>
       <select class="input" id="tapFill" aria-label="Start from a preset"><option value="">Start from a preset…</option>${[['beat', 'A mark on every beat'], ['beat2', 'A mark every 2 beats'], ['bar', 'A mark every bar (4 beats)'], ['bar2', 'A mark every 2 bars'], ['sections', 'A mark where each section starts']].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
       <button class="btn sm" id="tapDone">Done</button>
+      ${state.tapReturn ? `<button class="btn sm primary" id="tapRecut">Recut “${esc(state.tapReturn.title)}” on these marks</button>` : ''}
     </div>
     <span class="dim" style="font-size:12.5px">To cut a video on these marks, choose <b style="font-weight:500">On my marks</b> under “How cuts follow the music” when you make it (Find &amp; build, the editor, or Settings for every story).</span>
   </div>`;
@@ -1233,7 +1273,11 @@ function wireTap(el) {
   // after any control here is used, Enter goes back to tapping
   ['tapPlay', 'tapStart', 'tapUndo', 'tapClear'].forEach((k) => $('#' + k).addEventListener('click', () => $('#tapHit')?.focus()));
   ['tapRate', 'tapSnap', 'tapFill'].forEach((k) => $('#' + k).addEventListener('change', () => $('#tapHit')?.focus()));
-  $('#tapDone').onclick = () => { const n = (t.marks || []).length; closeTap(); drawTracks(); toast(n ? `${plural(n, 'cut mark')} saved for this song` : 'No marks on this song'); };
+  if ($('#tapRecut')) $('#tapRecut').onclick = async (ev) => {
+    const back = state.tapReturn;
+    if (await recut(back.id, 'marks', back.shutter, ev.target)) { state.tapReturn = null; audio.pause(); closeTap(); location.hash = '#stories'; }
+  };
+  $('#tapDone').onclick = () => { const n = (t.marks || []).length; state.tapReturn = null; closeTap(); drawTracks(); toast(n ? `${plural(n, 'cut mark')} saved for this song` : 'No marks on this song'); };
 }
 document.addEventListener('keydown', (e) => {
   if (!state.tapping || (e.key !== 'Enter' && e.key !== 'Backspace') || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1272,6 +1316,7 @@ render.settings = () => {
       ${sw('swVerify', c.verify_copies, 'Verify every copy', 'Re-reads each copied file and compares it with the card. Slower, but you can trust the backup.')}
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available. Turning this off makes analysis much faster; clips then play from the original files while reviewing.')}
       <div class="field"><label for="anWorkers">Files analyzed at the same time</label><select class="input" id="anWorkers" style="max-width:260px">${[[0, 'Automatic (from this computer’s processor)'], [1, '1 (slowest, lightest on the PC)'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8']].map(([k, n]) => `<option value="${k}" ${(c.analyze_workers || 0) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      ${sw('swPhotoStories', c.index_photo_stories, 'Make photo compilations while indexing', 'Off: indexing makes stories from film only, and shoots that hold only photos wait for the “Make photo compilations” button on the Stories screen.')}
       <div class="field"><label for="shakeRule">Judge shake in video clips by</label><select class="input" id="shakeRule" style="max-width:420px"><option value="best" ${(c.shake_rule || 'best') === 'best' ? 'selected' : ''}>The best moment only (run-and-gun: move, settle, stop)</option><option value="whole" ${c.shake_rule === 'whole' ? 'selected' : ''}>The whole clip</option></select><span class="dim" style="font-size:12px">With “best moment”, a clip that shakes on the way in is kept if it settles for a couple of seconds, and that settled part is what stories use. Changing this re-scores every clip in a few seconds; your own Keep and Reject calls stay.</span></div>
       <div class="row-sw"><span><b style="font-weight:500">Camera names</b><br><span class="dim" style="font-size:12px">Looks again at which DJI device made each file (drone, action camera…), for drives that are connected. Names you corrected yourself are kept.</span></span><button class="btn sm" id="camRecheck">Check cameras again</button></div>
       <div data-jobs="cameras" hidden></div>
@@ -1306,7 +1351,7 @@ render.settings = () => {
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };

@@ -803,7 +803,13 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
             "SELECT DISTINCT shoot_id FROM clips WHERE linked=1 AND source_root=? "
             "AND shoot_id NOT IN (SELECT shoot_id FROM stories)", (str(root),))}
         order = [r[0] for r in con.execute("SELECT id FROM shoots ORDER BY started_at")]
+        filmed = {r[0] for r in con.execute("SELECT DISTINCT shoot_id FROM clips WHERE kind='video'")}
     todo = [s for s in order if s in touched]
+    if not config.load().get("index_photo_stories", False):
+        # Film first: shoots that hold only photos wait for "Make photo compilations".
+        waiting = [s for s in todo if s not in filmed]
+        todo = [s for s in todo if s in filmed]
+        res["photo_shoots_waiting"] = len(waiting)
     for i, sid in enumerate(todo):
         def sub(done: int, total: int, msg: str, i=i) -> None:
             progress(done, total, f"Story {i + 1} of {len(todo)} · {msg}")
@@ -822,6 +828,60 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
 # ---------------------------------------------------------------- hand edits
 
 MAX_SEGMENTS = 200
+
+
+def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = None) -> dict:
+    """The edit that re-makes a story as it is, with a different way of cutting to the music and/or the
+    shutter sound switched. Same clips, order, song, shape and effects."""
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not src or not src.get("plan"):
+        raise ValueError("No such story")
+    old = src["plan"]
+    r = old.get("render") or {}
+    if sync is not None and sync not in SYNCS:
+        raise ValueError(f"sync must be one of {', '.join(SYNCS)}")
+    track = old.get("track") or {}
+    if sync not in (None, "off") and not track.get("id"):
+        raise ValueError("This story has no song. Choose one in the editor first.")
+    if sync == "marks":
+        with db.session() as con:
+            t = db.row(con.execute("SELECT marks FROM tracks WHERE id=?", (track["id"],)).fetchone())
+        if not t or not t.get("marks"):
+            raise ValueError("This song has no marks yet. Tap them first.")
+    return {"title": src["title"],
+            "segments": [{"clip_id": s["clip_id"], "start": s["start"], "length": s["length"]}
+                         for sc in old.get("scenes", []) for s in sc["segments"]],
+            "track_id": track.get("id"), "aspect": r.get("aspect"), "look": r.get("look"),
+            "sync": sync if sync is not None else (old.get("sync") or "off"),
+            "camera_sound": r.get("camera_sound", True), "shutter": shutter,
+            "songs": "several" if len(old.get("tracks") or []) > 1 and sync != "marks" else "one",
+            "music_in": r.get("music_in"), "music_out": r.get("music_out"),
+            "sfx": old.get("sfx") or [], "sfx_auto": False}
+
+
+def photo_reels(progress: Progress = _noop) -> dict:
+    """A compilation for every shoot that holds only photos and has no story yet. Indexing leaves these
+    for later so that film comes first."""
+    with db.session() as con:
+        todo = [r[0] for r in con.execute(
+            "SELECT s.id FROM shoots s WHERE s.id NOT IN (SELECT shoot_id FROM stories WHERE shoot_id IS NOT NULL) "
+            "AND EXISTS (SELECT 1 FROM clips c WHERE c.shoot_id=s.id AND c.kind='photo') "
+            "AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.shoot_id=s.id AND c.kind='video') ORDER BY s.started_at")]
+    out = {"stories": [], "story_notes": []}
+    for i, sid in enumerate(todo):
+        def sub(done: int, total: int, msg: str, i=i) -> None:
+            progress(done, total, f"Photo compilation {i + 1} of {len(todo)} · {msg}")
+        try:
+            plan = plan_story(sid, shutter=bool(config.load().get("photo_shutter", False)))
+            if sum(len(sc["segments"]) for sc in plan["scenes"]) < 2:
+                out["story_notes"].append(f"{plan['title']}: only one usable photo, nothing made")
+                continue
+            out["stories"].append(render_story(plan, sub))
+        except ValueError as e:
+            out["story_notes"].append(str(e))
+    progress(1, 1, f"Made {len(out['stories'])} photo compilations")
+    return out
 
 
 def plan_from_edit(story_id: int, edit: dict) -> dict:
@@ -919,6 +979,7 @@ def plan_from_edit(story_id: int, edit: dict) -> dict:
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
             "tracks": tracks, "sfx": effects,
             "render": {"aspect": aspect, "look": look, "camera_sound": camera_sound,
+                       "shutter": bool(old_render.get("shutter")) if edit.get("shutter") is None else bool(edit["shutter"]),
                        "music_in": music_in, "music_out": music_out},
             "mode": old.get("mode", "recommended"), "sync": sync if track else None, "edited_from": story_id,
             "prompt": None, "understood": [], "reader": None, "notes": ["Edited by hand", *notes]}

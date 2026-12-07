@@ -28,6 +28,11 @@ def _defaults() -> dict:
         "make_proxies": True,
         # How many files are analyzed at the same time. 0 = the app chooses from this computer's processor.
         "analyze_workers": 0,
+        # Indexing a drive makes stories from film. Photo-only shoots wait for "Make photo compilations"
+        # unless this is on.
+        "index_photo_stories": False,
+        # A camera shutter sound as each photo comes in, for photo compilations made in bulk.
+        "photo_shutter": False,
         # Let speech listening and content search use the graphics card when they can (they fall back by themselves).
         "use_gpu": True,
         # How shake counts against a video clip: "best" = only in its best moment (the part an edit uses),
