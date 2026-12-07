@@ -894,13 +894,14 @@ class StoryEditIn(BaseModel):
 class RecutIn(BaseModel):
     sync: str | None = None      # how cuts follow the music; None = as it was
     shutter: bool | None = None  # the shutter sound on photos; None = as it was
+    track_id: int | None = None  # a different song; 0 = another one that suits the cut; None = the same song
 
 
 @app.post("/api/stories/{story_id}/recut")
 def recut_story(story_id: int, body: RecutIn):
     """Make the same story again with the cuts following the music differently. The original is kept."""
     try:
-        plan = story.plan_from_edit(story_id, story.recut_edit(story_id, body.sync, body.shutter))
+        plan = story.plan_from_edit(story_id, story.recut_edit(story_id, body.sync, body.shutter, body.track_id))
     except ValueError as e:
         raise HTTPException(404 if "No such" in str(e) else 400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (recut)", lambda p: story.render_story(plan, p))

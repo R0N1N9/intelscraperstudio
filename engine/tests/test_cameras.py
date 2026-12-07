@@ -214,3 +214,52 @@ def test_film_first_then_photo_compilations_and_recut(cards, home, tmp_path):
     assert marked["plan"]["sync"] == "marks" and marked["plan"]["render"]["shutter"] is True  # kept from before
     cuts = [round(sum(s["length"] for s in [x for sc in marked["plan"]["scenes"] for x in sc["segments"]][:k]), 2) for k in (1, 2, 3)]
     assert cuts == [2.0, 4.5, 6.0], cuts
+
+
+def test_song_variety_and_change_song(cards, home, tmp_path):
+    from iss import jobs, music, story
+    # where in a song a video starts: the beginning, unless a later section is clearly livelier or the start is taken
+    quiet_then_loud = {"duration": 200, "energy": [0.2] * 60 + [0.9] * 80 + [0.3] * 60,
+                       "sections": [{"start": 0}, {"start": 60}, {"start": 140}]}
+    even = {"duration": 200, "energy": [0.5] * 200, "sections": [{"start": 0}, {"start": 60}, {"start": 140}]}
+    assert story.best_part(quiet_then_loud, 30) == 60
+    assert story.best_part(even, 30) == 0 and story.best_part(even, 30, used=[0.4]) in (60, 140)
+    assert story.best_part(even, 30, used=[0.4, 60.0]) == 140
+    assert story.best_part({"duration": 40, "energy": [0.1] * 20 + [0.9] * 20, "sections": [{"start": 20}]}, 30) == 0  # too short to move
+    assert story.tempo_for(1.5) > story.tempo_for(3.0) > story.tempo_for(6.0) and 70 <= story.tempo_for(30) and story.tempo_for(0.2) <= 160
+
+    drive = tmp_path / "SSD"
+    shutil.copytree(cards["sony"], drive / "A7C")
+    shutil.copytree(cards["dji"], drive / "Mavic")
+    songs = tmp_path / "music"
+    songs.mkdir()
+    for name, hz in (("slow.wav", 1.2), ("fast.wav", 2.2)):
+        ff(["-f", "lavfi", "-i", "sine=f=220:d=40", "-af", f"volume=0.5*(1+0.9*sin(2*PI*{hz}*t)):eval=frame", str(songs / name)])
+    music.import_folder(songs)
+    res = story.drive_pipeline(drive)
+    assert len(res["stories"]) == 1
+    with db.session() as con:
+        first = db.row(con.execute("SELECT * FROM stories").fetchone())
+        ids = [r[0] for r in con.execute("SELECT id FROM tracks")]
+    used = first["plan"]["track"]["id"]
+    assert len(ids) == 2 and story.song_uses() == {used: [first["plan"]["track"]["offset"]]}
+    # the next automatic story does not reach for the same song again
+    again = story.plan_story(first["shoot_id"])
+    assert again["track"]["id"] != used
+
+    c = TestClient(server.app)
+
+    def wait(job):
+        for _ in range(600):
+            j = jobs.get(job["id"])
+            if j["status"] in jobs.FINISHED:
+                return j
+            __import__("time").sleep(0.2)
+    j = wait(c.post(f"/api/stories/{first['id']}/recut", json={"track_id": 0}).json())  # "pick a different one for me"
+    assert j["status"] == "done", j
+    with db.session() as con:
+        new = db.row(con.execute("SELECT * FROM stories ORDER BY id DESC").fetchone())
+    assert new["plan"]["track"]["id"] != used and new["plan"]["edited_from"] == first["id"]
+    assert [s["clip_id"] for sc in new["plan"]["scenes"] for s in sc["segments"]] == [s["clip_id"] for sc in first["plan"]["scenes"] for s in sc["segments"]]
+    assert wait(c.post(f"/api/stories/{first['id']}/recut", json={"track_id": used}).json())["status"] == "done"
+    assert c.post(f"/api/stories/{first['id']}/recut", json={"track_id": 99999}).status_code == 400

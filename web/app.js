@@ -834,24 +834,28 @@ async function recutPanel(v, id) {
   const s = state.stories.find((x) => x.id === id);
   const track = plan.track;
   const photos = plan.scenes.some((sc) => sc.segments.some((g) => g.kind === 'photo'));
-  const t = { sync: plan.sync || 'off', shutter: !!plan.render?.shutter };
+  if (!state.tracks.length) { try { state.tracks = await api('/music'); } catch { /* the list stays empty */ } }
+  const songs = state.tracks.filter((x) => x.status === 'analyzed');
+  const t = { sync: plan.sync || 'off', shutter: !!plan.render?.shutter, song: '' };
   box.innerHTML = `
     <div class="th-row">
-      <div class="field" style="flex:1;min-width:220px"><label>How the cuts follow the music${track ? ` (♪ ${esc(track.title)})` : ''}</label><select class="input" data-rs ${track ? '' : 'disabled'}>${SYNCS.map(([k, n, d]) => `<option value="${k}" ${t.sync === k ? 'selected' : ''}>${n}: ${d}</option>`).join('')}</select></div>
+      <div class="field" style="flex:1;min-width:220px"><label>Song</label><select class="input" data-rk ${songs.length ? '' : 'disabled'}><option value="">${track ? `Keep “${esc(track.title)}”` : 'No song'}</option>${songs.length > (track ? 1 : 0) ? '<option value="0">Pick a different one for me</option>' : ''}${songs.filter((x) => x.id !== track?.id).map((x) => `<option value="${x.id}">${esc(x.tags?.title || x.title)}${x.bpm ? ` · ${Math.round(x.bpm)} bpm` : ''}</option>`).join('')}</select></div>
+      <div class="field" style="flex:1;min-width:220px"><label>How the cuts follow the music${track ? ` (♪ ${esc(track.title)})` : ''}</label><select class="input" data-rs ${track || songs.length ? '' : 'disabled'}>${SYNCS.map(([k, n, d]) => `<option value="${k}" ${t.sync === k ? 'selected' : ''}>${n}: ${d}</option>`).join('')}</select></div>
       ${photos ? `<label class="fd-check"><input type="checkbox" data-rh ${t.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in</label>` : ''}
     </div>
-    ${track ? '' : '<span class="dim" style="font-size:12.5px">This video has no song, so there is no beat to follow. Choose a song in <b>Edit</b> first.</span>'}
+    ${track || songs.length ? '' : '<span class="dim" style="font-size:12.5px">The music library is empty, so there is no beat to follow. Add songs on the Music screen first.</span>'}
     <div class="row-sw"><span>${track ? '<button class="btn sm" data-rt>Tap the cuts on this song…</button>' : ''}</span><span style="display:flex;gap:6px"><button class="btn sm ghost" data-rx>Close</button><button class="btn sm primary" data-rg>Render new version</button></span></div>
     <span class="dim" style="font-size:12px">Same clips, order and song. The new version is saved as a new story; this one is kept.</span>`;
   $('[data-rs]', box).onchange = (ev) => (t.sync = ev.target.value);
+  $('[data-rk]', box).onchange = (ev) => { t.song = ev.target.value; if ($('[data-rt]', box)) $('[data-rt]', box).disabled = t.song !== ''; };
   if ($('[data-rh]', box)) $('[data-rh]', box).onchange = (ev) => (t.shutter = ev.target.checked);
   $('[data-rx]', box).onclick = () => (box.hidden = true);
   if ($('[data-rt]', box)) $('[data-rt]', box).onclick = () => { closeTap(); state.tapping = track.id; state.tapReturn = { id, title: s?.title || plan.title, shutter: photos ? t.shutter : null }; state.vibe = 'all'; location.hash = '#music'; };
-  $('[data-rg]', box).onclick = (ev) => recut(id, track ? t.sync : null, photos ? t.shutter : null, ev.target);
+  $('[data-rg]', box).onclick = (ev) => recut(id, track || t.song !== '' ? t.sync : null, photos ? t.shutter : null, ev.target, t.song === '' ? null : +t.song);
 }
-async function recut(id, sync, shutter, btn) {
+async function recut(id, sync, shutter, btn, track_id = null) {
   if (btn) btn.disabled = true;
-  try { await api(`/stories/${id}/recut`, { method: 'POST', body: { sync, shutter } }); toast('Rendering the new version. It appears on the Stories screen when it is done.'); pollJobs(true); return true; }
+  try { await api(`/stories/${id}/recut`, { method: 'POST', body: { sync, shutter, track_id } }); toast('Rendering the new version. It appears on the Stories screen when it is done.'); pollJobs(true); return true; }
   catch (e) { toast(e.message); if (btn) btn.disabled = false; return false; }
 }
 
@@ -886,7 +890,7 @@ render.stories = () => {
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
-        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with the cuts following the music differently, or tap the cuts yourself">Recut to music</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
+        <div class="row-sw"><span class="mono dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(s.path)}</span><span style="display:flex;gap:6px;flex:none"><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, or tap the cuts yourself">Change song / recut</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Save a timeline file that opens in DaVinci Resolve with your original clips">Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></span></div>
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {

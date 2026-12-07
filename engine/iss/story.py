@@ -112,7 +112,51 @@ def _scene_label(scene: list[dict]) -> str:
 
 # ---------------------------------------------------------------- planning
 
-def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None, marked: bool = False) -> dict | None:
+def song_uses() -> dict[int, list[float]]:
+    """Which songs the stories made so far play, and from where in each song."""
+    with db.session() as con:
+        plans = [db.row(r)["plan"] for r in con.execute("SELECT plan FROM stories")]
+    out: dict[int, list[float]] = {}
+    for p in plans:
+        for x in ((p or {}).get("tracks") or ([p["track"]] if (p or {}).get("track") else [])):
+            if x and x.get("id"):
+                out.setdefault(int(x["id"]), []).append(float(x.get("offset") or 0))
+    return out
+
+
+def tempo_for(shot_seconds: float, movement: float = 0.0) -> float:
+    """The tempo that suits a cut: about four beats to a shot, a little quicker for footage that moves a lot."""
+    bpm = 240.0 / max(0.8, shot_seconds)
+    return float(min(160.0, max(70.0, bpm * (1 + 0.15 * min(1.0, movement / 6.0)))))
+
+
+def best_part(track: dict, total: float, used: list[float] | None = None) -> float:
+    """Where in a song a video of `total` seconds should start. The beginning, unless the song is long and
+    a later section is clearly livelier, or the beginning is already under another video."""
+    e = [float(x) for x in (track.get("energy") or [])]
+    dur = float(track.get("duration") or 0)
+    w = int(round(total))
+    if w < 5 or len(e) < w + 20 or dur < total + 20:
+        return 0.0
+    def mean(a: int) -> float:  # noqa: E306
+        part = e[a:a + w]
+        return sum(part) / len(part) if part else 0.0
+    starts = [float(s["start"] if isinstance(s, dict) else s) for s in (track.get("sections") or [])]
+    cands = [s for s in starts if 8 <= s and s + total + 4 <= dur]
+    if not cands:
+        return 0.0
+    taken = used or []
+    free = [s for s in cands if all(abs(s - u) > 10 for u in taken)] or cands
+    best = max(free, key=lambda s: (mean(int(s)), -s))
+    intro = mean(0)
+    intro_taken = any(u < 10 for u in taken)
+    if mean(int(best)) >= intro * 1.2 + 0.02 or (intro_taken and mean(int(best)) >= intro * 0.9):
+        return best
+    return 0.0
+
+
+def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None, marked: bool = False,
+               tempo: float | None = None, avoid: set[int] | None = None) -> dict | None:
     with db.session() as con:
         if track_id:
             return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, sections, vibe, also, marks FROM tracks WHERE id=?",
@@ -125,8 +169,19 @@ def pick_track(duration: float, track_id: int | None = None, vibe: str | None = 
         ts = [t for t in ts if t.get("marks")] or ts
     if not ts:
         return None
+    ts = [t for t in ts if t["id"] not in (avoid or set())] or ts
     long_enough = [t for t in ts if t["duration"] >= duration]
-    return min(long_enough, key=lambda t: t["duration"]) if long_enough else max(ts, key=lambda t: t["duration"])
+    if tempo is None:
+        return min(long_enough, key=lambda t: t["duration"]) if long_enough else max(ts, key=lambda t: t["duration"])
+    # A song for this footage: a tempo that suits how fast it is cut, and not the song the last videos used.
+    import math
+    uses = song_uses()
+
+    def cost(t: dict) -> tuple:
+        bpm = float(t.get("bpm") or 0) or 100.0
+        off = min(abs(math.log2(bpm / tempo)), abs(math.log2(bpm / tempo) - 1) + 0.35, abs(math.log2(bpm / tempo) + 1) + 0.35)
+        return (round(off + 0.3 * min(len(uses.get(t["id"], [])), 6), 3), t["id"])
+    return min(long_enough or ts, key=cost)
 
 
 SYNC_NOTES = {"loose": "cuts nudged onto nearby beats", "tight": "every cut on a beat",
@@ -172,8 +227,10 @@ def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, 
     beats = track.get("beats") or []
     # Start the song on its first beat, so the opening frame and the beat grid line up. With your own marks the
     # song plays from its very start, so every mark is where you tapped it.
-    track["offset"] = beats[0] if beats and beats[0] < 3 and sync in SYNC_NOTES else 0.0
-    track["beats"] = [round(b - track["offset"], 3) for b in beats]
+    base = 0.0 if sync == "marks" else float(track.get("from") or 0.0)  # where in the song the video starts
+    ahead = [b for b in beats if b >= base - 1e-6]
+    track["offset"] = ahead[0] if ahead and ahead[0] - base < 3 and sync in SYNC_NOTES else base
+    track["beats"] = [round(b - track["offset"], 3) for b in beats if b >= track["offset"] - 1e-6]
     track["energy"] = (track.get("energy") or [])[int(track["offset"]):]
     if len(segs) < 2:
         return note
@@ -437,6 +494,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if sync not in SYNCS:
         raise ValueError(f"sync must be one of {', '.join(SYNCS)}")
     songs = songs or cfg.get("music_songs", "one")
+    asked_in = music_in
     music_in, music_out = music_in or cfg.get("music_in", "quick"), music_out or cfg.get("music_out", "soft")
     if songs not in ("one", "several") or music_in not in MUSIC_IN or music_out not in MUSIC_OUT:
         raise ValueError("songs must be one or several; music_in and music_out must be quick, soft or slow")
@@ -548,7 +606,16 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     total = sum(s["length"] for s in flat())
     track = None
     if cfg["story_music"] if music is None else music:
-        track = pick_track(total, track_id, d.get("vibe"), marked=sync == "marks")
+        shots = flat()
+        moving = [float((c.get("metrics") or {}).get("movement_px") or 0) for c in usable if c["kind"] == "video"]
+        track = pick_track(total, track_id, d.get("vibe"), marked=sync == "marks",
+                           tempo=None if track_id else tempo_for(total / max(1, len(shots)), sum(moving) / len(moving) if moving else 0.0))
+        if track and not track_id and sync != "marks":
+            track["from"] = best_part(track, total, song_uses().get(track["id"]))
+            if track["from"] > 1:
+                if asked_in is None:
+                    music_in = "soft"  # starting inside a song: bring it in, do not drop it in
+                notes.append(f"Music: “{track['title']}” plays from {int(track['from'] // 60)}:{int(track['from'] % 60):02d}, its liveliest part for this length")
     if d.get("every"):  # "every 4 beats" only makes sense exactly on the grid
         sync = "tight"
     tracks: list[dict] = []
@@ -830,7 +897,7 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
 MAX_SEGMENTS = 200
 
 
-def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = None) -> dict:
+def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = None, track_id: int | None = None) -> dict:
     """The edit that re-makes a story as it is, with a different way of cutting to the music and/or the
     shutter sound switched. Same clips, order, song, shape and effects."""
     with db.session() as con:
@@ -841,7 +908,17 @@ def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = No
     r = old.get("render") or {}
     if sync is not None and sync not in SYNCS:
         raise ValueError(f"sync must be one of {', '.join(SYNCS)}")
-    track = old.get("track") or {}
+    track = dict(old.get("track") or {})
+    if track_id is not None:  # a different song: the one named, or 0 = another one that suits the cut
+        shots = [s for sc in old.get("scenes", []) for s in sc["segments"]]
+        total = sum(s["length"] for s in shots)
+        new = pick_track(total, int(track_id)) if track_id else pick_track(
+            total, None, tempo=tempo_for(total / max(1, len(shots))), avoid={track["id"]} if track.get("id") else None)
+        if not new or not Path(new["path"]).exists():
+            raise ValueError("That song is not in the music library" if track_id else "There is no other song in the music library")
+        track = {"id": new["id"]}
+        if sync is None and not old.get("sync"):
+            sync = config.load().get("music_sync", "loose")
     if sync not in (None, "off") and not track.get("id"):
         raise ValueError("This story has no song. Choose one in the editor first.")
     if sync == "marks":
