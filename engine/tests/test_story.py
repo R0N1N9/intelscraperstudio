@@ -409,6 +409,20 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
     assert "1 more shot added from around that time" in longer["notes"]
     much = story.resize(made["id"], 60)
     assert much["duration"] <= 18.5 and any("only enough footage" in n for n in much["notes"])
+    # footage from days away is only reached for when asked, and the note says so
+    room = story.length_room(made["id"])
+    assert [w["clips"] for w in room["within"]] == [1, 1, 1, 1, 1]
+    with db.session() as con:
+        con.execute("UPDATE clips SET recorded_at=datetime(recorded_at, '+2 days') WHERE id=?", (rows["A002.mp4"]["id"],))
+    assert [w["clips"] for w in story.length_room(made["id"])["within"]] == [0, 0, 1, 1, 1]
+    close = story.resize(made["id"], made["duration"] + 3, wider=False)
+    assert rows["A002.mp4"]["id"] not in [s["clip_id"] for sc in close["scenes"] for s in sc["segments"]]
+    far = story.resize(made["id"], made["duration"] + 3)
+    assert rows["A002.mp4"]["id"] in [s["clip_id"] for sc in far["scenes"] for s in sc["segments"]]
+    assert any("up to three days away" in n for n in far["notes"]), far["notes"]
+    assert rows["A002.mp4"]["id"] in [s["clip_id"] for sc in story.resize(made["id"], made["duration"] + 3, hours=72, wider=False)["scenes"] for s in sc["segments"]]
+    with db.session() as con:
+        con.execute("UPDATE clips SET recorded_at=? WHERE id=?", (rows["A002.mp4"]["recorded_at"], rows["A002.mp4"]["id"]))
     shorter = story.resize(made["id"], 5)
     assert abs(shorter["duration"] - 5) < 0.6 and shorter["notes"][0].startswith("Made shorter") and "Shots trimmed to fit" in shorter["notes"]
     # cuts tapped in the editor: five shots from a story of two clips, so the third clip is brought in
@@ -424,6 +438,7 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
         assert len(got["segments"]) == 2 and {x["id"] for x in got["clips"]} == {s["clip_id"] for s in got["segments"]} and not got["added"]
         assert c.post("/api/stories/9999/cuts", json={"cuts": []}).status_code == 404
         assert c.post("/api/stories/9999/length", json={"seconds": 30}).status_code == 404
+        assert c.get("/api/stories/9999/length").status_code == 404 and len(c.get(f"/api/stories/{made['id']}/length").json()["within"]) == 5
         j = c.post(f"/api/stories/{made['id']}/length", json={"seconds": 5}).json()
         for _ in range(240):
             j = c.get(f"/api/jobs/{j['id']}").json()
@@ -539,3 +554,112 @@ def test_vertical_and_horizontal_film_make_their_own_videos(tmp_path, home):
         assert len(new) == before + 2 and {s["title"] for s in new} >= {"Both ways", "Both ways (vertical)"}, j
         assert {i["name"]: i["shape"] for i in cl.get("/api/find").json()["items"]}["A003.mp4"] == "tall"
 
+
+
+
+def test_a_drone_moment_leaves_the_twitch_out_and_a_moment_follows_the_move():
+    from iss import story
+
+    still, glide = [0.0, 0.0], [0.2, 0.0]
+    # 24 s, 240 points: the drone is nudged at 1 s and again at 2 s, then glides without a hitch
+    moves = [still] * 10 + [[0.3, 0.1]] + [still] * 9 + [[-0.25, 0.0]] + [glide] * 219
+    q = [0.8] * 60
+    drone = {"id": 1, "kind": "video", "camera": "DJI Mavic 3", "duration": 24.0, "best_start": 0.5, "best_end": 6.5,
+             "metrics": {"moves": moves, "quality_curve": q}, "src_name": "D.mp4", "path": "/x", "score": 80, "color_profile": None}
+    assert story.smooth_device(drone) and not story.smooth_device({"camera": "Sony A7C"})
+    assert story.smooth_device({"camera": "DJI Osmo Pocket 3"})
+    a, b = story.best_window(drone)
+    assert a >= 2.3 and b - a >= 15 and b <= 24      # past both nudges, and the whole glide (up to 20 s) is kept
+    assert story._segment(drone)["win"] == [a, b] and story.clip_moments(drone)["best"] == [a, b]
+    assert all(m[0] >= 2.3 or m[1] <= 1.0 for m in story.auto_moments(drone))
+    # the same clip from a camera in the hand: that much shake is allowed, the moment stays and runs on with the move
+    wobble = [glide] * 10 + [[0.26, 0.03]] + [glide] * 229      # small enough for a hand
+    hand = {**drone, "camera": "Sony A7C", "metrics": {"moves": wobble, "quality_curve": q}}
+    a2, b2 = story.best_window(hand)
+    assert a2 <= 0.5 and b2 >= 14.0 and b2 - a2 <= story.FOLLOW_MAX + 0.01
+    # where the picture goes soft, the moment stops there
+    soft = {**hand, "metrics": {"moves": [glide] * 240, "quality_curve": [0.8] * 25 + [0.1] * 35}, "best_start": 2.0, "best_end": 6.0}
+    assert story.best_window(soft) == (0.0, 10.0)
+    # a real jolt in the hand ends it, and a clip never measured is left as it was
+    jolt = {**hand, "metrics": {"moves": [glide] * 80 + [[0.9, 0.4]] + [glide] * 159, "quality_curve": q}, "best_start": 2.0, "best_end": 6.0}
+    assert story.best_window(jolt)[1] <= 8.0
+    assert story.best_window({**hand, "metrics": {}}) == (0.5, 6.5)
+
+
+
+def test_words_on_the_picture(tmp_path, home):
+    import pytest
+    from conftest import ff
+
+    from iss import db, media, story
+
+    assert story.clean_words([{"text": "  Boise   Idaho ", "role": "big", "place": "moon", "hold": "2"}, {"text": ""}, "x"]) == [
+        {"text": "Boise Idaho", "role": "title", "place": "center", "at": 0.0, "hold": 2.0}]
+    ass = story._words_ass(story.clean_words([{"text": "A {long} title for the opening", "place": "left", "at": 0.5, "hold": 2},
+                                              {"text": "Boise · July 4, 2025", "role": "stamp"}]), 1920, 1080, 4.0)
+    assert "Dialogue: 0,0:00:00.50,0:00:02.50,title,,0,960,0,," in ass and "A (long) title" in ass and "\\an4" in ass
+    assert "Dialogue: 0,0:00:00.00,0:00:04.00,stamp,,0,0,0,,{\\an1" in ass
+    d = tmp_path / "CARD" / "DCIM"
+    d.mkdir(parents=True)
+    for i in range(1, 4):
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=640x360:r=30:d=6", "-vf", f"hue=h={i * 90}", "-pix_fmt", "yuv420p", str(d / f"A00{i}.mp4")])
+    story.drive_pipeline(d.parent, stories=False)
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep', place='Boise, Idaho'")
+        rows = db.rows(con.execute("SELECT * FROM clips ORDER BY id"))
+    ids = [r["id"] for r in rows]
+    assert story.stamp_text(rows[0]).startswith("Boise · ") and story.stamp_text({"recorded_at": None}) == ""
+    plain = story.plan_story(None, music=False, clip_ids=ids, title="Idaho")
+    assert not any(s.get("words") for sc in plain["scenes"] for s in sc["segments"])
+    p = story.plan_story(None, music=False, clip_ids=ids, title="Idaho", words="both")
+    first = p["scenes"][0]["segments"][0]["words"]
+    assert [w["role"] for w in first] == ["title", "stamp"] and first[0]["text"] == "Idaho" and first[1]["text"].startswith("Boise · ")
+    assert first[0]["place"] in ("center", "left", "right") and first[0]["hold"] <= p["scenes"][0]["segments"][0]["length"]
+    assert any(n.startswith("Words on the picture") for n in p["notes"])
+    with pytest.raises(ValueError, match="words must be"):
+        story.plan_story(None, clip_ids=ids, words="lots")
+    made = story.render_story(p)
+
+    def frame(path, at):
+        import numpy as np
+        raw = media.run([media.tool("ffmpeg"), "-v", "error", "-ss", str(at), "-i", path, "-frames:v", "1", "-vf", "scale=320:180,format=gray",
+                         "-f", "rawvideo", "-"], binary=True)
+        return np.frombuffer(raw, np.uint8).astype(int)
+    bare = story.render_story(plain)
+    import numpy as np
+    diff = np.abs(frame(made["path"], 1.0) - frame(bare["path"], 1.0))
+    assert (diff > 60).mean() > 0.005      # the title and the stamp are drawn on the opening shot
+    # the editor keeps words set by hand on any shot
+    edit = story.plan_from_edit(made["id"], {"title": "Idaho", "segments": [
+        {"clip_id": ids[0], "start": 1, "length": 3, "words": [{"text": "The end", "role": "title", "place": "right", "at": 0.5, "hold": 1.5}]},
+        {"clip_id": ids[1], "start": 1, "length": 2}]})
+    kept = [s.get("words") for sc in edit["scenes"] for s in sc["segments"]]
+    assert kept[0] == [{"text": "The end", "role": "title", "place": "right", "at": 0.5, "hold": 1.5}] and not kept[1]
+
+
+
+def test_a_video_is_shaped_as_a_story(monkeypatch):
+    from iss import story
+
+    kinds = {1: "people", 2: "people", 3: "people", 4: "landscape", 5: "detail", 6: "people", 7: "people", 8: "landscape"}
+    monkeypatch.setattr(story, "shot_types", lambda cs: {c["id"]: {"type": kinds[c["id"]], "moving": False} for c in cs})
+    monkeypatch.setattr(story, "leaving_scores", lambda cs: {6: 0.05, 7: 0.01})
+    clips = {i: {"id": i, "kind": "video", "recorded_at": f"2025-07-04T10:{i:02d}:00"} for i in kinds}
+    clips[8]["recorded_at"] = "2025-07-04T11:30:00"      # a wide shot, but filmed an hour and a half later
+
+    def seg(i, score=50):
+        return {"clip_id": i, "kind": "video", "score": score, "length": 3.0, "win": [0.0, 8.0]}
+    scenes = [{"label": "a", "segments": [seg(1), seg(2), seg(3), seg(4), seg(5)]}, {"label": "b", "segments": [seg(6), seg(7, 90), seg(8)]}]
+    notes: list[str] = []
+    assert story.shape_arc(scenes, clips, notes) >= 3
+    order = [[s["clip_id"] for s in sc["segments"]] for sc in scenes]
+    assert order[0][0] == 4                                   # the scene opens on its wide shot
+    assert order[0][1:4] != [1, 2, 3] and 5 in order[0][1:4]  # the close-up breaks up three people shots in a row
+    assert order[1][-1] == 6                                  # it ends on the people walking away
+    assert order[1][0] == 7                                   # the late wide shot was not pulled to the front: the light would not match
+    assert notes and notes[0].startswith("Shaped as a story") and "walking away" in notes[0]
+    # nothing known about the shots: nothing moves
+    monkeypatch.setattr(story, "shot_types", lambda cs: {c["id"]: {"type": "other", "moving": False} for c in cs})
+    monkeypatch.setattr(story, "leaving_scores", lambda cs: {})
+    plain = [{"label": "a", "segments": [seg(1), seg(2), seg(3), seg(4)]}]
+    assert story.shape_arc(plain, clips, []) == 0 and [s["clip_id"] for s in plain[0]["segments"]] == [1, 2, 3, 4]

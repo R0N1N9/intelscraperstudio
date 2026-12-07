@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import sys
 import uuid
@@ -423,6 +424,7 @@ def auto_moments(c: dict, limit: int = 6) -> list[list[float]]:
     per = dur / len(q)
     peak = max(q)
     bar = max(0.2, 0.6 * peak)
+    calm = calm_runs(c, True) if smooth_device(c) else None
     runs, i = [], 0
     while i < len(q):
         if q[i] >= bar:
@@ -430,8 +432,10 @@ def auto_moments(c: dict, limit: int = 6) -> list[list[float]]:
             while j + 1 < len(q) and q[j + 1] >= bar:
                 j += 1
             a, b = i * per, min(dur, (j + 1) * per)
-            if b - a >= MOMENT_MIN:
-                runs.append((sum(q[i:j + 1]) / (j + 1 - i), round(a, 2), round(b, 2)))
+            for x, y in (calm or [(a, b)]):     # a drone or gimbal moment never runs across a twitch
+                x, y = max(a, x), min(b, y)
+                if y - x >= MOMENT_MIN:
+                    runs.append((sum(q[i:j + 1]) / (j + 1 - i), round(x, 2), round(y, 2)))
             i = j + 1
         else:
             i += 1
@@ -464,10 +468,94 @@ def _moment_speed(m) -> float:
     return 1.0 if v <= 0 else max(0.25, min(4.0, round(v, 2)))
 
 
+_GIMBAL = re.compile(r"pocket|gimbal|ronin|osmo(?! action)", re.I)
+TWITCH_SMOOTH = 0.025   # a drone or gimbal: a change of move this sudden (picture-widths a second, sample to sample) is a twitch
+TWITCH_HAND = 0.12      # a camera in the hand may shake a good deal more before a moment is cut short
+TWITCH_PAD = 0.35       # seconds kept clear on each side of a twitch
+SMOOTH_MAX = 20.0       # the longest moment a smooth stretch may become
+FOLLOW_MAX = 15.0
+
+
+def smooth_device(c: dict) -> bool:
+    """A drone or a gimbal camera: footage that is meant to be perfectly smooth."""
+    cam = c.get("camera") or ""
+    return media.device_kind(cam) == "drone" or cam == getattr(media, "DJI_OTHER", None) or bool(_GIMBAL.search(cam))
+
+
+def calm_runs(c: dict, strict: bool) -> list[tuple[float, float]] | None:
+    """The stretches of a clip where the camera's move does not change suddenly, as (start, end) in seconds.
+    Read from the camera moves measured along the clip. None when they were never measured."""
+    mv = (c.get("metrics") or {}).get("moves") if isinstance(c.get("metrics"), dict) else None
+    dur = float(c.get("duration") or 0)
+    if not mv or len(mv) < 6 or dur <= 0:
+        return None
+    per = dur / len(mv)
+    jerk = [0.0] + [math.hypot(mv[i][0] - mv[i - 1][0], mv[i][1] - mv[i - 1][1]) for i in range(1, len(mv))]
+    usual = sorted(jerk)[len(jerk) // 2]
+    bar = max(TWITCH_SMOOTH, 3 * usual) if strict else max(TWITCH_HAND, 4 * usual)
+    pad = max(1, round(TWITCH_PAD / per))
+    bad = [False] * len(mv)
+    for i, j in enumerate(jerk):
+        if j > bar:
+            for k in range(max(0, i - pad), min(len(mv), i + pad + 1)):
+                bad[k] = True
+    runs, i = [], 0
+    while i < len(bad):
+        if not bad[i]:
+            j = i
+            while j + 1 < len(bad) and not bad[j + 1]:
+                j += 1
+            runs.append((round(i * per, 2), round(min(dur, (j + 1) * per), 2)))
+            i = j + 1
+        else:
+            i += 1
+    return runs
+
+
+def best_window(c: dict) -> tuple[float, float]:
+    """A clip's best moment, set to the camera's move.
+
+    A drone or gimbal clip keeps only a stretch with no twitch in it: the nudge while the shot is being lined up is
+    left out, and the whole smooth move is kept. Any other clip keeps its best moment and, where the camera carries
+    on moving smoothly and the picture stays good (following a subject, say), the moment runs on with it."""
+    a, b = float(c.get("best_start") or 0), float(c["best_end"])
+    strict = smooth_device(c)
+    runs = calm_runs(c, strict)
+    if not runs:
+        return a, b
+    cap = SMOOTH_MAX if strict else FOLLOW_MAX
+    over = lambda r: min(b, r[1]) - max(a, r[0])  # noqa: E731
+    if strict:
+        long_ = [r for r in runs if r[1] - r[0] >= 2.0]
+        if not long_:
+            return a, b
+        r = max(long_, key=lambda r: (over(r) > 0.5, over(r) if over(r) > 0.5 else r[1] - r[0]))
+        lo, hi = r
+    else:
+        r = max(runs, key=over)
+        if over(r) < 0.8 * (b - a):     # the moment itself is not one smooth stretch: leave it as it was found
+            return a, b
+        q = (c.get("metrics") or {}).get("quality_curve") or []
+        lo, hi = min(a, r[0]), max(b, r[1])
+        if q:   # only as far as the picture stays about as good as it is in the moment
+            per = float(c["duration"]) / len(q)
+            i0, i1 = int(a / per), max(int(a / per) + 1, int(math.ceil(b / per)))
+            bar = 0.6 * (sum(q[i0:i1]) / max(1, len(q[i0:i1])))
+            while i0 > 0 and q[i0 - 1] >= bar and (i0 - 1) * per >= lo - 1e-6:
+                i0 -= 1
+            while i1 < len(q) and q[i1] >= bar and (i1 + 1) * per <= hi + 1e-6:
+                i1 += 1
+            lo, hi = max(lo, min(a, i0 * per)), min(hi, max(b, i1 * per))
+    if hi - lo > cap:   # too long: keep the part around the moment that was found
+        mid = min(max((a + b) / 2, lo + cap / 2), hi - cap / 2)
+        lo, hi = mid - cap / 2, mid + cap / 2
+    return round(lo, 2), round(hi, 2)
+
+
 def clip_moments(c: dict) -> dict:
     """A clip's good moments: {"mine": the ones you marked, "best": the analysis's best one, "auto": other good ones}."""
     mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
-    best = [float(c.get("best_start") or 0), float(c["best_end"])] if c.get("best_end") else None
+    best = list(best_window(c)) if c.get("best_end") else None
     apart = lambda m, others: all(m[1] <= o[0] or m[0] >= o[1] for o in others)  # noqa: E731
     best = best and [round(best[0], 2), round(best[1], 2)]
     auto = [m for m in auto_moments(c) if apart(m, mine) and (not best or min(m[1], best[1]) - max(m[0], best[0]) < 0.5 * (m[1] - m[0]))]
@@ -479,15 +567,18 @@ def _segment(c: dict, base: float = BASE_SEG) -> dict:
         return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
                 "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False,
                 "edit": c.get("edit") or None}  # your edit or touch-up of the photo, used in the video too
-    a, b = float(c["best_start"] or 0), float(c["best_end"])
+    a, b = best_window(c)
+    found = max(0.5, float(c["best_end"]) - float(c["best_start"] or 0))   # the shot stays as long as before; the room around it grows
     mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
     sp = 1.0
     if mine:    # a moment you marked yourself is the one a video takes first, at the speed you gave it
         a, b = mine[0][:2]
         sp = _moment_speed(mine[0])
     seg = {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
-           "win": [a, b], "length": min(base, (b - a) / sp), "log": media.is_log(c["color_profile"]),
+           "win": [a, b], "length": min(base, (b - a) / sp, found if not mine else base), "log": media.is_log(c["color_profile"]),
            "aerial": _aerial(c)}
+    if not mine and b - a > found + 0.01:
+        seg["found"] = round(found, 3)   # how long the moment was before it was given room to run on
     if sp != 1:
         seg["speed"] = sp
     return seg
@@ -605,6 +696,287 @@ def apply_mix(usable: list[dict], mix: dict | None, notes: list[str] | None = No
     return [c for c in usable if c["kind"] != "video" or c["id"] in keep]
 
 
+WORDS = {"none": "No words on the picture", "title": "The title over the opening shot",
+         "stamps": "Place and date in the corner as each scene opens", "both": "The title, and place and date stamps"}
+WORD_ROLES = ("title", "stamp")
+WORD_PLACES = ("center", "left", "right", "corner", "bottom")
+WORD_MAX = 80
+
+
+def clean_words(words) -> list[dict]:
+    """Words set on a shot, checked: [{"text", "role" (title: big and bold; stamp: small), "place", "at", "hold"}].
+    They come in `at` seconds into the shot and stay for `hold` seconds (None: to the end of the shot)."""
+    out = []
+    for w in (words or [])[:4]:
+        if not isinstance(w, dict):
+            continue
+        text = " ".join(str(w.get("text") or "").split())[:WORD_MAX]
+        if not text:
+            continue
+        role = w.get("role") if w.get("role") in WORD_ROLES else "title"
+        place = w.get("place") if w.get("place") in WORD_PLACES else ("center" if role == "title" else "corner")
+        try:
+            at = max(0.0, float(w.get("at") or 0))
+            hold = None if w.get("hold") in (None, "") else max(0.3, float(w["hold"]))
+        except (TypeError, ValueError):
+            at, hold = 0.0, None
+        out.append({"text": text, "role": role, "place": place, "at": round(at, 3), "hold": hold if hold is None else round(hold, 3)})
+    return out
+
+
+def _quiet_side(c: dict) -> str:
+    """The side of the picture with less going on, for words to sit beside the subject. Read from the thumbnail."""
+    try:
+        import cv2
+        import numpy as np
+        img = cv2.imread(str(c.get("thumb") or ""), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            return "left"
+        detail = np.abs(cv2.Laplacian(img, cv2.CV_32F))
+        third = img.shape[1] // 3
+        return "left" if float(detail[:, :third].mean()) <= float(detail[:, -third:].mean()) else "right"
+    except Exception:  # noqa: BLE001
+        return "left"
+
+
+def stamp_text(c: dict) -> str:
+    """Where and when a clip was shot, as a short line: "Boise · July 4, 2025"."""
+    bits = []
+    if c.get("place"):
+        bits.append(str(c["place"]).split(",")[0].strip())
+    try:
+        if not c.get("recorded_at"):
+            raise ValueError("no date")
+        d = ingest.to_dt(c["recorded_at"]).astimezone()
+        bits.append(f"{d:%B} {d.day}, {d.year}")
+    except Exception:  # noqa: BLE001
+        pass
+    return " · ".join(b for b in bits if b)
+
+
+def add_words(scenes: list[dict], clips: dict, title: str | None, how: str, song: dict | None, notes: list[str]) -> None:
+    """Set a title and place-and-date stamps on the shots. Each comes in on a cut, or a beat after it, and goes out
+    a few beats later. A title sits in the middle of a wide establishing shot, and otherwise on the quieter side of
+    the picture, a third of the way in; a stamp sits small in the corner."""
+    segs = [s for sc in scenes for s in sc["segments"]]
+    if not segs or how in (None, "none"):
+        return
+    beat = 60.0 / song["bpm"] if song and song.get("bpm") else None
+
+    def stay(room: float, want: float = 3.0) -> float:
+        if beat:   # a whole number of beats, as near to three seconds as the shot allows
+            k = max(1, min(int(room // beat), round(want / beat)))
+            return round(min(room, k * beat), 3)
+        return round(min(room, want), 3)
+    made = []
+    if how in ("title", "both") and title:
+        s = segs[0]
+        c = clips.get(s["clip_id"]) or {}
+        wide = bool(s.get("aerial"))
+        if not wide and c:
+            try:
+                wide = (shot_types([c]).get(c["id"]) or {}).get("type") in ("opening", "landscape")
+            except Exception:  # noqa: BLE001
+                wide = False
+        at = beat if beat and s["length"] >= beat * 4 else 0.0     # on the first beat after the picture opens
+        s.setdefault("words", []).append({"text": title[:WORD_MAX], "role": "title", "place": "center" if wide else _quiet_side(c),
+                                          "at": round(at, 3), "hold": stay(s["length"] - at - 0.15, 3.5)})
+        made.append("the title over the opening shot")
+    if how in ("stamps", "both"):
+        seen: set[str] = set()
+        for sc in scenes:
+            if len(seen) >= 6 or not sc["segments"]:
+                continue
+            s = sc["segments"][0]
+            text = stamp_text(clips.get(s["clip_id"]) or {})
+            if text and text not in seen:
+                seen.add(text)
+                s.setdefault("words", []).append({"text": text, "role": "stamp", "place": "corner", "at": 0.0, "hold": stay(s["length"] - 0.15, 3.0)})
+        if seen:
+            made.append(f"{len(seen)} place-and-date {'stamp' if len(seen) == 1 else 'stamps'} in the corner")
+    if made:
+        notes.append("Words on the picture: " + " and ".join(made) + (", in and out on the beat" if beat else ""))
+
+
+def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
+    """The words of one shot as a subtitle file the renderer draws."""
+    base = min(W, H)
+    tm = lambda t: f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"  # noqa: E731
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+            "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: title,Arial,{round(base * 0.105)},&H00FFFFFF,&H00FFFFFF,&H60101010,&H80000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,{max(1, round(base * 0.004))},{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
+            f"Style: stamp,Arial,{round(base * 0.036)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},1,{round(W * 0.045)},{round(W * 0.045)},{round(H * 0.055)},1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    lines = []
+    for w in words:
+        a = min(w["at"], max(0.0, n - 0.3))
+        b = n if w["hold"] is None else min(n, a + w["hold"])
+        text = w["text"].replace("\\", "/").replace("{", "(").replace("}", ")")
+        an = {"center": 5, "left": 4, "right": 6, "corner": 1, "bottom": 2}[w["place"]]
+        ml = mr = 0
+        size = ""
+        if w["role"] == "title":
+            if len(text) > 14:   # longer titles are set smaller
+                size = f"\\fs{round(base * 0.105 * min(1.0, (14 / len(text)) ** 0.5 + 0.1))}"
+            if w["place"] == "left":      # kept to the left third or so, beside the subject
+                mr = round(W * 0.5)
+            elif w["place"] == "right":
+                ml = round(W * 0.5)
+        lines.append(f"Dialogue: 0,{tm(a)},{tm(b)},{w['role']},,{ml},{mr},0,,{{\\an{an}\\fad(120,280){size}}}{text}\n")
+    return head + "".join(lines)
+
+
+MUSIC_AMOUNTS = {"breaks": "Music steps back where the camera's own sound is worth hearing",
+                 "full": "Music all the way through",
+                 "little": "Music at the opening and the close only",
+                 "none": "No music: the camera's own sound"}
+VARY = ("breaks", "full", "little", "breaks", "none")   # what "vary" walks through, one automatic story after another
+LIVE_MIN = 4.0      # a stretch without music lasts at least this long
+LIVE_SHOT = 5.0     # a shot worth hearing is held about this long when the clip has it
+LIVE_DB = -40.0     # quieter than this there is nothing to hear
+LIVE_OVER = 6.0     # ...and it must stand this far above the usual sound of the clips around it
+TALK_MAX = 12.0     # the longest a talking shot is held
+
+
+def talk_run(c: dict, near: float = 0.0) -> tuple[float, float] | None:
+    """The stretch of a clip where someone talks without a long pause, nearest to `near` seconds in: (start, end).
+    Read from what Listen heard in the clip. None when nobody says three words together."""
+    lines = [ln for ln in ((c.get("speech") or {}).get("lines") or []) if ln.get("text") and ln.get("end") is not None]
+    runs: list[list[dict]] = []
+    for ln in lines:
+        if runs and float(ln["start"]) - float(runs[-1][-1]["end"]) < 1.5:
+            runs[-1].append(ln)
+        else:
+            runs.append([ln])
+    runs = [r for r in runs if sum(len(x["text"].split()) for x in r) >= 3]
+    if not runs:
+        return None
+    r = min(runs, key=lambda r: 0.0 if float(r[0]["start"]) <= near <= float(r[-1]["end"]) else min(abs(float(r[0]["start"]) - near), abs(float(r[-1]["end"]) - near)))
+    a = max(0.0, float(r[0]["start"]) - 0.25)
+    return round(a, 2), round(min(float(c.get("duration") or 1e9), float(r[-1]["end"]) + 0.3, a + TALK_MAX), 2)
+
+
+def sound_curve(c: dict) -> list[float]:
+    """How loud a clip's own sound is, second by second, in dB. Measured once, quickly, and remembered."""
+    m = c.get("metrics") if isinstance(c.get("metrics"), dict) else {}
+    if "sound" in m:
+        return m["sound"]
+    curve: list[float] = []
+    if c.get("kind") == "video" and c.get("path") and Path(c["path"]).exists():
+        try:
+            import numpy as np
+            raw = media.run([media.tool("ffmpeg"), "-v", "error", "-i", c["path"], "-vn", "-ac", "1", "-ar", "8000",
+                             "-t", "900", "-f", "s16le", "-"], timeout=180, binary=True)
+            x = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+            n = len(x) // 8000
+            if n:
+                r = np.sqrt((x[:n * 8000].reshape(n, 8000) ** 2).mean(1))
+                curve = [round(float(20 * np.log10(max(float(v), 1e-5))), 1) for v in r]
+        except Exception:  # noqa: BLE001 - a clip without sound, or one that cannot be read
+            curve = []
+    m = {**m, "sound": curve}
+    c["metrics"] = m
+    if c.get("id"):
+        with db.session() as con:
+            con.execute("UPDATE clips SET metrics=? WHERE id=?", (db.dumps(m), c["id"]))
+    return curve
+
+
+def _level(c: dict, a: float, b: float) -> float | None:
+    cur = sound_curve(c)[int(a):max(int(a) + 1, int(math.ceil(b)))]
+    return sum(cur) / len(cur) if cur else None
+
+
+def lay_breaks(scenes: list[dict], tracks: list[dict], clips: dict, amount: str, song: dict | None,
+               notes: list[str]) -> tuple[list[dict], bool]:
+    """Take the music away where it should step back. Runs while shots still carry their windows.
+
+    "breaks": where a shot has someone talking, or sound that stands out from the clips around it, the shot is held
+    longer, the music fades out for it and the shots after it, then comes back where the song would have been.
+    "little": music over the opening and the close only.
+    Returns the songs, in pieces, and whether anything was taken away."""
+    segs = [s for sc in scenes for s in sc["segments"]]
+    total = sum(s["length"] for s in segs)
+    if total < 16 or len(segs) < 4:
+        return tracks, False
+    gaps: list[tuple[float, float]] = []
+    heard = 0
+    talks = lambda c: talk_run(c) is not None  # noqa: E731
+    if amount == "little":
+        edge = min(20.0, max(5.0, total * 0.25))
+        t, cuts = 0.0, []
+        for s in segs:
+            cuts.append(t)
+            t += s["length"]
+        a = min(cuts, key=lambda x: abs(x - edge))
+        b = min(cuts, key=lambda x: abs(x - (total - edge)))
+        if b - a >= LIVE_MIN:
+            gaps = [(a, b)]
+    else:
+        lv = {}
+        for i, s in enumerate(segs):
+            c = clips.get(s["clip_id"])
+            if c and s["kind"] == "video" and clean_speed(s.get("speed")) == 1 and "win" in s:
+                lv[i] = (_level(c, *s["win"]), talks(c))
+        heard = sorted(v for v, _ in lv.values() if v is not None)
+        usual = heard[len(heard) // 2] if heard else -90.0
+        live = [i for i, (v, said) in lv.items() if said or (v is not None and v >= max(LIVE_DB, usual + LIVE_OVER))]
+        live.sort(key=lambda i: (not lv[i][1], -(lv[i][0] or -90)))
+        beat = 60.0 / song["bpm"] if song and song.get("bpm") else None
+        chosen: list[int] = []
+        heard = 0
+        for i in live:
+            if not 0 < i < len(segs) - 2 or any(abs(i - j) < 4 for j in chosen) or len(chosen) >= max(1, int(total // 30)):
+                continue
+            chosen.append(i)
+            s = segs[i]
+            said = talk_run(clips[s["clip_id"]], sum(s["win"]) / 2)
+            if said:    # A-roll: the shot starts as the talking starts and stays until it is said
+                s["win"] = list(said)
+                s["length"] = round(said[1] - said[0], 3)
+                heard += 1
+                continue
+            w0, w1 = s["win"]
+            room = float(clips[s["clip_id"]].get("duration") or w1) - 0.2
+            if w1 - w0 < LIVE_SHOT and room > w1:    # the picked moment is short: let the shot run on past it
+                s["win"] = [w0, min(room, w0 + LIVE_SHOT)]
+            more = min(s["win"][1] - s["win"][0], max(s["length"], LIVE_SHOT)) - s["length"]   # hold it: let it be heard
+            if beat:
+                more = math.floor(more / beat + 1e-6) * beat   # the cuts after it stay on the beat
+            if more > 0.2:
+                s["length"] = round(s["length"] + more, 3)
+        total = sum(s["length"] for s in segs)
+        t, at = 0.0, []
+        for s in segs:
+            at.append(t)
+            t += s["length"]
+        for i in sorted(chosen):
+            j = i
+            while j < len(segs) - 2 and at[j] + segs[j]["length"] - at[i] < LIVE_MIN:
+                j += 1      # other things that were caught, still without music
+            a, b = at[i], at[j] + segs[j]["length"]
+            if a >= 2.0 and total - b >= 3.0:
+                gaps.append((a, b))
+    if not gaps:
+        return tracks, False
+    out = []
+    for x in tracks:
+        a, b = float(x.get("start") or 0), total if x.get("end") is None else min(total, float(x["end"]))
+        parts = [(a, b)]
+        for g0, g1 in gaps:
+            parts = [q for p0, p1 in parts for q in ((p0, min(p1, g0)), (max(p0, g1), p1)) if q[1] - q[0] >= 1.5]
+        for p0, p1 in parts:    # the song carries on from where it would have been, as if it had kept playing
+            out.append({**x, "offset": round(float(x.get("offset") or 0) + p0 - a, 3), "start": round(p0, 3), "end": round(p1, 3)})
+    quiet = sum(b - a for a, b in gaps)
+    if amount == "little":
+        notes.append(f"Music at the opening and the close; {quiet:.0f} seconds in the middle play with the camera's own sound")
+    else:
+        notes.append(f"The music steps back {len(gaps)} {'time' if len(gaps) == 1 else 'times'} ({quiet:.0f} seconds) for what the camera heard"
+                     + (f", {heard} of them for someone talking" if heard else ""))
+    return out, True
+
+
 SHAPES = {"mix": "Vertical and horizontal together", "wide": "Horizontal footage only", "tall": "Vertical footage only"}
 
 
@@ -696,6 +1068,95 @@ def shot_types(clips: list[dict]) -> dict[int, dict]:
         moving = c["kind"] == "video" and float((c.get("metrics") or {}).get("movement_px") or 0) >= MOVING_PX
         out[c["id"]] = {"type": t, "moving": bool(moving)}
     return out
+
+
+ARC_GROUP = {"opening": "wide", "landscape": "wide", "people": "people", "action": "people", "detail": "close", "macro": "close"}
+ARC_MINUTES = 15.0      # a shot is only moved among shots filmed within this long of it, so the light still matches
+LEAVING = ("people walking away from the camera", "a person seen from behind, leaving", "someone walking off into the distance")
+LEAVING_EDGE = 0.02     # a way-out shot must look at least this much more like leaving than like anything else
+_leave_vecs: dict[str, object] = {}
+
+
+def leaving_scores(clips: list[dict]) -> dict[int, float]:
+    """How much each clip looks like people walking away: how far that reading stands above every other one.
+    Empty without content search."""
+    if not vision.ready():
+        return {}
+    try:
+        vecs = _stored_vectors([c["id"] for c in clips])
+        if not vecs:
+            return {}
+        if not _leave_vecs:
+            for p in LEAVING:
+                _leave_vecs[p] = vision.embed_text(f"a photo of {p}")
+        if not _phrase_vecs:
+            for ps in SHOT_PHRASES.values():
+                for p in ps:
+                    _phrase_vecs[p] = vision.embed_text(f"a photo of {p}")
+        return {i: max(float(v @ x) for x in _leave_vecs.values()) - max(float(v @ x) for x in _phrase_vecs.values()) for i, v in vecs.items()}
+    except Exception:  # noqa: BLE001 - an extra; the story is made without it
+        return {}
+
+
+def shape_arc(scenes: list[dict], clips: dict[int, dict], notes: list[str] | None = None) -> int:
+    """Give the cut a shape: each scene opens wide, the kinds of shot alternate, and the video ends on people leaving.
+
+    Every scene opens on a wide or aerial shot when it has one filmed within a quarter of an hour of its start.
+    Inside a scene no three shots of one kind (wide, people, close) stand together when a different one filmed
+    within a quarter of an hour can change places. The last shot is one of people walking away when the last scene
+    has one; otherwise it stays the strongest. Scenes stay in the order they were filmed, and no shot moves far in
+    time, so morning stays with morning and dusk with dusk. Returns how many shots were moved."""
+    segs_all = [s for sc in scenes for s in sc["segments"]]
+    if len(segs_all) < 3:
+        return 0
+    kinds = shot_types([clips[s["clip_id"]] for s in segs_all if s["clip_id"] in clips])
+    grp = lambda s: ARC_GROUP.get((kinds.get(s["clip_id"]) or {}).get("type"), "other")  # noqa: E731
+
+    def when(s):
+        c = clips.get(s["clip_id"]) or {}
+        try:
+            return ingest.to_dt(c["recorded_at"]).timestamp() if c.get("recorded_at") else None
+        except Exception:  # noqa: BLE001
+            return None
+    near = lambda a, b: when(a) is None or when(b) is None or abs(when(a) - when(b)) <= ARC_MINUTES * 60  # noqa: E731
+    moved, opened, way_out = 0, 0, False
+    last = scenes[-1]["segments"]
+    if len(last) > 2:   # the way out: people leaving, when the last scene has that
+        lv = leaving_scores([clips[s["clip_id"]] for s in last if s["clip_id"] in clips])
+        best = max((s for s in last if s["kind"] == "video"), key=lambda s: lv.get(s["clip_id"], -1.0), default=None)
+        if best is not None and lv.get(best["clip_id"], -1.0) >= LEAVING_EDGE and best is not last[-1]:
+            was = last[-1]
+            last.remove(best)
+            last.append(best)
+            best["length"], was["length"] = max(best["length"], min(was["length"], best["win"][1] - best["win"][0])), min(was["length"], MAX_SEG)
+            moved += 1
+            way_out = True
+    closer = last[-1]
+    for sc in scenes:
+        segs = sc["segments"]
+        if len(segs) < 2:
+            continue
+        if grp(segs[0]) != "wide":      # open wide
+            wides = [s for s in segs[1:] if grp(s) == "wide" and s is not closer and s["kind"] == "video" and near(s, segs[0])]
+            if wides:
+                lead = max(wides, key=lambda s: s["score"])
+                segs.remove(lead)
+                segs.insert(0, lead)
+                moved += 1
+                opened += 1
+        for i in range(2, len(segs)):   # no three of a kind together
+            if segs[i] is closer or grp(segs[i]) == "other" or not grp(segs[i]) == grp(segs[i - 1]) == grp(segs[i - 2]):
+                continue
+            for j in range(i + 1, min(len(segs), i + 4)):
+                if segs[j] is not closer and grp(segs[j]) not in (grp(segs[i]), "other") and near(segs[j], segs[i]):
+                    segs[i], segs[j] = segs[j], segs[i]
+                    moved += 1
+                    break
+    if moved and notes is not None:
+        said = ([f"{opened} {'scene opens' if opened == 1 else 'scenes open'} on a wide shot"] if opened else []) + (
+            ["it ends on people walking away"] if way_out else [])
+        notes.append("Shaped as a story: " + (", ".join(said) if said else "kinds of shot alternate") + (", and wide, people and close shots alternate" if said and moved > opened + way_out else ""))
+    return moved
 
 
 def clean_types(types: dict | None) -> dict | None:
@@ -995,8 +1456,13 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                photo_seconds: float | None = None, shutter: bool = False, sync: str | None = None,
                songs: str | None = None, music_in: str | None = None, music_out: str | None = None,
                sfx: bool | None = None, use: str | None = None, mix: dict | None = None,
-               speed: bool | None = None, types: dict | None = None, shape: str | None = None) -> dict:
+               speed: bool | None = None, types: dict | None = None, shape: str | None = None,
+               amount: str | None = None, words: str | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
+
+    `words` puts words on the picture: one of WORDS (None = as set in Settings).
+
+    `amount` is how much music: one of MUSIC_AMOUNTS (None = as set in Settings).
 
     `shape` is "wide" (horizontal film only, a widescreen video), "tall" (vertical film only, a 9:16 video for
     phones and reels) or "mix"/None (everything together, in the shape asked for).
@@ -1050,6 +1516,15 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     target = float(target or d.get("seconds") or cfg["story_seconds"])
     if music is None and "music" in d:
         music = d["music"]
+    amount = amount or cfg.get("music_amount", "breaks")
+    amount = "breaks" if amount == "vary" else amount
+    if amount not in MUSIC_AMOUNTS:
+        raise ValueError(f"amount must be one of {', '.join(MUSIC_AMOUNTS)}")
+    if amount == "none":
+        music = False
+    words = words or cfg.get("story_words", "none")
+    if words not in WORDS:
+        raise ValueError(f"words must be one of {', '.join(WORDS)}")
     with db.session() as con:
         if clip_ids:
             ids = sorted({int(i) for i in clip_ids})
@@ -1138,7 +1613,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         closer = max(videos, key=lambda s: s["score"])
         last.remove(closer)
         last.append(closer)
-        closer["length"] = min(mine["closer"] if mine and "pace" not in d else hi, closer["win"][1] - closer["win"][0])
+        closer["length"] = min(mine["closer"] if mine and "pace" not in d else hi, closer.get("found") or (closer["win"][1] - closer["win"][0]))
     if mine and "pace" not in d and not arranged:
         opener = scenes[0]["segments"][0]
         if opener["kind"] == "video" and opener is not last[-1]:
@@ -1146,6 +1621,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if cfg.get("story_variety", True) and not arranged and not clip_ids and use != "both":
         fixed = {id(scenes[0]["segments"][0]), id(last[-1])}
         vary(scenes, fixed, notes=notes)
+    if cfg.get("story_arc", True) and not arranged and use != "both":
+        shape_arc(scenes, {c["id"]: c for c in usable}, notes)
     if cfg.get("story_speed", False) if speed is None else speed:
         apply_speed(scenes, {c["id"]: c for c in usable}, hi, notes)
     if cfg.get("story_moves", True) and not arranged:
@@ -1194,12 +1671,16 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         tracks, said = lay_music([sc["segments"] for sc in scenes], track, sync, lo, hi, d.get("every"),
                                  several=songs == "several", vibe=d.get("vibe"))
         notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x]
+    broke = False
+    if tracks and amount in ("breaks", "little") and d.get("camera_sound", True) is not False and sync != "marks":
+        tracks, broke = lay_breaks(scenes, tracks, {c["id"]: c for c in usable}, amount, track, notes)
 
     t = 0.0
     for sc in scenes:
         sc["start"] = round(t, 2)
         for s in sc["segments"]:
             a, b = s.pop("win")
+            s.pop("found", None)
             sp = clean_speed(s.get("speed"))
             if s["kind"] == "video" and sp != 1:
                 s["length"] = min(s["length"], (b - a) / sp) if sp > 1 else s["length"]
@@ -1215,11 +1696,12 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         notes.append(f"No {d['vibe']} song in the music library, so “{track['title']}” was used")
     effects = _effects(scenes, {c["id"]: c for c in usable}, d.get("camera_sound", True), track,
                        cfg.get("story_sfx", False) if sfx is None else sfx, None, notes)
+    add_words(scenes, {c["id"]: c for c in usable}, shoot["name"], words, track if tracks else None, notes)
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
-            "tracks": tracks, "sfx": effects,
-            "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"),
+            "tracks": tracks, "sfx": effects, **({"lanes": True} if broke else {}),
+            "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"), "music_amount": amount,
                        "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter),
                        "music_in": music_in, "music_out": music_out},
             "mode": "mine" if mine else "recommended", "sync": sync if track else None,
@@ -1272,6 +1754,10 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
         vf.append(LOOKS[look["look"]])
     elif seg.get("grade"):
         vf.append(seg["grade"])
+    words = clean_words(seg.get("words"))
+    if words:   # drawn before the fades, so the words fade with the picture
+        out.with_suffix(".ass").write_text(_words_ass(words, W, H, n), encoding="utf-8")
+        vf.append(f"subtitles={out.with_suffix('.ass').name}")
     if fade_in:
         vf.append(f"fade=t=in:st=0:d={fade_in}")
     if fade_out:
@@ -1282,7 +1768,8 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
           f"afade=t=out:st={max(0.0, n - 0.08):.3f}:d=0.08,apad")
     media.run([media.tool("ffmpeg"), "-v", "error", "-y", *inputs, "-map", "0:v:0", "-map", audio,
                "-vf", ",".join(vf), "-af", af, "-t", f"{n:.3f}", *_encoder(), "-video_track_timescale", "30000",
-               "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(out)], timeout=max(300, n * 120))
+               "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(out)], timeout=max(300, n * 120),
+              cwd=out.parent if words else None)
 
 
 def _edited_photo(seg: dict, out: Path) -> str:
@@ -1543,8 +2030,12 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop)
                     elif n["tall"] >= 2 and not n["wide"]:
                         shapes = ["tall"]
                 plan = None
+                how = config.load().get("music_amount", "breaks")
+                if how == "vary":   # a different amount of music from one story to the next
+                    with db.session() as con:
+                        how = VARY[con.execute("SELECT COUNT(*) FROM stories").fetchone()[0] % len(VARY)]
                 for shp in shapes:
-                    plan = plan_story(sid, use=use, shape=shp)
+                    plan = plan_story(sid, use=use, shape=shp, amount=how)
                     if shp == "tall" and len(shapes) > 1:
                         plan["title"] = f"{plan['title']} (vertical)"
                     if shp is not shapes[-1]:
@@ -1599,7 +2090,7 @@ def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = No
             "track_id": track.get("id"), "aspect": r.get("aspect"), "look": r.get("look"),
             "sync": sync if sync is not None else (old.get("sync") or "off"),
             "camera_sound": r.get("camera_sound", True), "shutter": shutter,
-            "songs": "several" if len(old.get("tracks") or []) > 1 and sync != "marks" else "one",
+            "songs": "several" if len({x["id"] for x in old.get("tracks") or []}) > 1 and sync != "marks" else "one",
             "music_in": r.get("music_in"), "music_out": r.get("music_out"),
             "sfx": old.get("sfx") or [], "sfx_auto": False}
 
@@ -1672,7 +2163,7 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
     plan = plan_from_edit(story_id, {
         "segments": segs[:MAX_SEGMENTS], "track_id": (old.get("track") or {}).get("id"), "sync": old.get("sync"),
         "aspect": r.get("aspect"), "look": r.get("look"), "camera_sound": r.get("camera_sound", True),
-        "songs": "several" if len(old.get("tracks") or []) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
+        "songs": "several" if len({x["id"] for x in old.get("tracks") or []}) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
     plan["notes"] = [f"{len(pool)} more {what} {'clip' if len(pool) == 1 else 'clips'} added from around that time", *plan["notes"][1:]]
     plan["added"] = [c["id"] for c in pool]
     return plan
@@ -1765,11 +2256,39 @@ def match_moves(scenes: list[dict], clips: dict[int, dict], hi: float = MAX_SEG,
     return made
 
 
-def resize(story_id: int, seconds: float, hours: float = 6) -> dict:
+def length_room(story_id: int) -> dict:
+    """What there is to make a story longer with: unused, usable clips by how far from the story they were shot."""
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not src:
+            raise ValueError("No such story")
+        ids = sorted({s["clip_id"] for sc in (src["plan"] or {}).get("scenes", []) for s in sc["segments"]})
+        own = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)) if ids else []
+        times = [ingest.to_dt(c["recorded_at"]).timestamp() for c in own if c["recorded_at"]]
+        out = {"within": [], "moments": 0}
+        if not times:
+            return out
+        span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids).fetchone()
+        near = db.rows(con.execute(
+            f"SELECT * FROM clips WHERE id NOT IN ({','.join('?' * len(ids))}) AND datetime(recorded_at) BETWEEN datetime(?, '-31 days') AND datetime(?, '+31 days')",
+            (*ids, span[0], span[1])))
+    only_photos = all(c["kind"] == "photo" for c in own)
+    far = []
+    for c in near:
+        if c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos:
+            t = ingest.to_dt(c["recorded_at"]).timestamp()
+            far.append(max(0.0, min(times) - t, t - max(times)) / 3600)
+    out["within"] = [{"hours": hrs, "clips": sum(1 for x in far if x <= hrs)} for hrs in (6, 24, 72, 168, 720)]
+    out["moments"] = sum(max(0, len(clip_moments(c)["mine"]) + len(clip_moments(c)["auto"]) - 1) for c in own if c["kind"] == "video")
+    return out
+
+
+def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True) -> dict:
     """A plan for a new version of a story at another length.
 
-    Longer: the best unused footage shot within `hours` of the story is added where it belongs in time; if that is
-    not enough, the shots already there run longer. Shorter: the weakest shots go (never the first or the last),
+    Longer: the best unused footage shot within `hours` of the story is added where it belongs in time; then other
+    good moments of the clips already in it; then, with `wider`, footage from further away in time (a day, three
+    days, a week, a month); and if that is still not enough, the shots already there run longer. Shorter: the weakest shots go (never the first or the last),
     then the rest are trimmed. Song, format and look stay as the story had them."""
     seconds = max(5.0, min(1800.0, float(seconds)))
     with db.session() as con:
@@ -1784,10 +2303,11 @@ def resize(story_id: int, seconds: float, hours: float = 6) -> dict:
         marks = ",".join("?" * len(ids))
         own = {c["id"]: c for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))}
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
-        h = max(0.0, min(24.0 * 14, float(hours)))
+        h = max(0.0, min(24.0 * 31, float(hours)))
+        reach = max(h, 720.0 if wider else 0.0)
         near = db.rows(con.execute(
             f"SELECT * FROM clips WHERE id NOT IN ({marks}) AND datetime(recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?)",
-            (*ids, span[0], f"-{h + 24} hours", span[1], f"+{h + 24} hours"))) if span[0] else []
+            (*ids, span[0], f"-{reach + 24} hours", span[1], f"+{reach + 24} hours"))) if span[0] else []
     segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": float(s["length"]), "speed": s.get("speed", 1)} for s in was]
     have = sum(s["length"] for s in segs)
     if abs(seconds - have) < 1.0:
@@ -1797,27 +2317,60 @@ def resize(story_id: int, seconds: float, hours: float = 6) -> dict:
     notes: list[str] = []
     if seconds > have:
         times = [stamp(v) for v in at.values() if v]
-        pool = []
-        if times:
-            lo, hi = min(times) - h * 3600, max(times) + h * 3600
-            only_photos = all(c["kind"] == "photo" for c in own.values())
-            pool = sorted((c for c in near if c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi and _usable(c)
-                           and (c["kind"] == "video") != only_photos), key=lambda c: -(c.get("score") or 0))
-        added = 0
+        only_photos = all(c["kind"] == "photo" for c in own.values())
+        away = lambda c: max(0.0, min(times) - stamp(c["recorded_at"]), stamp(c["recorded_at"]) - max(times)) / 3600  # noqa: E731
+        fits = [c for c in near if times and c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos]
         when = lambda cid: stamp(at[cid]) if at.get(cid) else 0.0  # noqa: E731
-        for c in pool:
-            if have >= seconds - 1.0 or len(segs) >= MAX_SEGMENTS:
-                break
-            new = _segment(c)
-            length = min(new["length"], max(MIN_SEG / 2, seconds - have))
-            t = stamp(c["recorded_at"])
-            i = next((i for i, s in enumerate(segs) if s["clip_id"] in at and when(s["clip_id"]) > t), len(segs))
-            at[c["id"]] = c["recorded_at"]
-            segs.insert(i, {"clip_id": c["id"], "start": new["win"][0], "length": length, "speed": 1})
-            have += length
-            added += 1
+
+        def add(pool: list[dict]) -> int:
+            nonlocal have
+            n = 0
+            for c in sorted(pool, key=lambda c: -(c.get("score") or 0)):
+                if have >= seconds - 1.0 or len(segs) >= MAX_SEGMENTS:
+                    break
+                new = _segment(c)
+                length = min(new["length"], max(MIN_SEG / 2, seconds - have))
+                t = stamp(c["recorded_at"])
+                i = next((i for i, s in enumerate(segs) if s["clip_id"] in at and when(s["clip_id"]) > t), len(segs))
+                at[c["id"]] = c["recorded_at"]
+                own[c["id"]] = c
+                segs.insert(i, {"clip_id": c["id"], "start": new["win"][0], "length": length, "speed": clean_speed(new.get("speed"))})
+                have += length
+                n += 1
+            return n
+
+        added = add([c for c in fits if away(c) <= h])
         if added:
             notes.append(f"{added} more {'shot' if added == 1 else 'shots'} added from around that time")
+        again = 0
+        for cid in list(dict.fromkeys(s["clip_id"] for s in segs)):   # other good moments of the clips already in it
+            c = own.get(cid)
+            if have >= seconds - 1.0 or len(segs) >= MAX_SEGMENTS:
+                break
+            if not c or c["kind"] != "video":
+                continue
+            mine = [s for s in segs if s["clip_id"] == cid]
+            taken = [(float(s["start"] or 0), float(s["start"] or 0) + s["length"] * clean_speed(s.get("speed"))) for s in mine]
+            first = {"clip_id": cid, "kind": "video", "win": list(taken[0]), "length": mine[0]["length"]}
+            for m in more_moments(c, first, 2):
+                a, b = m["win"]
+                if have >= seconds - 1.0 or any(a < y and b > x for x, y in taken):
+                    continue
+                length = min(m["length"], max(MIN_SEG / 2, seconds - have))
+                k = max(i for i, s in enumerate(segs) if s["clip_id"] == cid) + 1 if a > taken[0][0] else segs.index(mine[0])
+                segs.insert(k, {"clip_id": cid, "start": a, "length": length, "speed": clean_speed(m.get("speed"))})
+                taken.append((a, b))
+                have += length
+                again += 1
+        if again:
+            notes.append(f"{again} more good {'moment' if again == 1 else 'moments'} taken from clips already in it")
+        if wider:   # still short: look further away in time, a step at a time
+            for step, word in ((24.0, "a day"), (72.0, "three days"), (168.0, "a week"), (720.0, "a month")):
+                if have >= seconds - 1.0 or step <= h:
+                    continue
+                got = add([c for c in fits if c["id"] not in at and away(c) <= step])
+                if got:
+                    notes.append(f"{got} more {'shot' if got == 1 else 'shots'} from up to {word} away, since there was not enough closer by")
         if have < seconds - 1.0:   # nothing more to add: let the shots run longer, as far as each clip allows
             for _ in range(4):
                 need = seconds - have
@@ -1837,7 +2390,7 @@ def resize(story_id: int, seconds: float, hours: float = 6) -> dict:
                 have = sum(s["length"] for s in segs)
             notes.append("Shots run longer to reach the length")
         if have < seconds - 2.0:
-            notes.append(f"There is only enough footage from around that time for {int(have // 60)}:{int(have % 60):02d}")
+            notes.append(f"There is only enough footage {'within a month of it' if wider else 'from around that time'} for {int(have // 60)}:{int(have % 60):02d}")
     else:
         score = lambda s: (own.get(s["clip_id"]) or {}).get("score") or 0  # noqa: E731
         dropped = 0
@@ -1862,7 +2415,7 @@ def resize(story_id: int, seconds: float, hours: float = 6) -> dict:
     plan = plan_from_edit(story_id, {
         "segments": segs[:MAX_SEGMENTS], "track_id": (old.get("track") or {}).get("id"), "sync": old.get("sync"),
         "aspect": r.get("aspect"), "look": r.get("look"), "camera_sound": r.get("camera_sound", True),
-        "songs": "several" if len(old.get("tracks") or []) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
+        "songs": "several" if len({x["id"] for x in old.get("tracks") or []}) > 1 else None, "sfx_auto": bool(old.get("sfx"))})
     was_len = sum(float(s["length"]) for s in was)
     word = "Made longer" if seconds > was_len else "Made shorter"
     plan["notes"] = [f"{word}: {int(was_len // 60)}:{int(was_len % 60):02d} to {int(plan['duration'] // 60)}:{int(plan['duration'] % 60):02d}", *notes, *plan["notes"][1:]]
@@ -2099,6 +2652,8 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             s["speed"] = sp
         if grade_of.get(c["id"]):
             s["grade"] = grade_of[c["id"]]
+        if clean_words(raw.get("words")):
+            s["words"] = clean_words(raw["words"])
         segs.append(s)
         labels.append(label_of.get(c["id"]) or (labels[-1] if labels else _scene_label([c])))
 

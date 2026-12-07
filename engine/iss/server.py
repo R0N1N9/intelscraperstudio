@@ -142,6 +142,9 @@ class Settings(BaseModel):
     analyze_workers: int | None = None  # files analyzed at once; 0 = the app chooses
     shake_rule: str | None = None       # best | whole
     index_photo_stories: bool | None = None
+    story_arc: bool | None = None           # shape the cut: open wide, alternate kinds of shot, end on people leaving
+    story_words: str | None = None          # none | title | stamps | both
+    music_amount: str | None = None         # breaks | full | little | vary
     story_split_shapes: bool | None = None  # vertical film gets its own vertical video when stories are made automatically
     story_moves: bool | None = None     # cut on matching camera moves in an automatic cut
     story_variety: bool | None = None   # keep look-alike shots and two drone shots apart in an automatic cut
@@ -185,6 +188,10 @@ def put_config(s: Settings):
             raise HTTPException(400, f"Not a file type this app reads: {', '.join(sorted(set(s.skip_types) - known))}")
     if (s.music_in is not None and s.music_in not in story.MUSIC_IN) or (s.music_out is not None and s.music_out not in story.MUSIC_OUT):
         raise HTTPException(400, "music_in and music_out must be quick, soft or slow")
+    if s.story_words is not None and s.story_words not in story.WORDS:
+        raise HTTPException(400, f"story_words must be one of {', '.join(story.WORDS)}")
+    if s.music_amount is not None and s.music_amount not in ("breaks", "full", "little", "vary"):
+        raise HTTPException(400, "music_amount must be breaks, full, little or vary")
     if s.story_mix is not None:
         try:
             s.story_mix = story.clean_mix(s.story_mix)
@@ -515,6 +522,8 @@ class FindStoryIn(BaseModel):
     mix: dict | None = None             # which devices the film comes from: {mode, weights}; None = use the selection as picked
     types: dict | None = None           # how often each sort of shot shows up, 0-100: {landscape: 50, still: 0, ...}
     shape: str | None = None            # split (a wide video and a vertical one) | mix | wide | tall; None = mix
+    amount: str | None = None           # how much music: breaks | full | little | none; None = as set in Settings
+    words: str | None = None            # words on the picture: none | title | stamps | both; None = as set in Settings
 
 
 @app.post("/api/find/story")
@@ -534,6 +543,10 @@ def find_story(body: FindStoryIn):
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
 
+    if body.words not in (None, *story.WORDS):
+        raise HTTPException(400, f"words must be one of {', '.join(story.WORDS)}")
+    if body.amount not in (None, *story.MUSIC_AMOUNTS):
+        raise HTTPException(400, f"amount must be one of {', '.join(story.MUSIC_AMOUNTS)}")
     if body.shape not in (None, "split", *story.SHAPES):
         raise HTTPException(400, f"shape must be one of split, {', '.join(story.SHAPES)}")
     if body.shape == "split":   # a wide video from the horizontal film and a vertical one from the vertical film
@@ -556,7 +569,7 @@ def find_story(body: FindStoryIn):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
                                 songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
-                                speed=body.speed, types=types, shape=body.shape)
+                                speed=body.speed, types=types, shape=body.shape, amount=body.amount, words=body.words)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None
@@ -825,10 +838,29 @@ def story_video(story_id: int):
     return FileResponse(_story_file(story_id), media_type="video/mp4")
 
 
+SOURCE_WINDOWS = 4   # at most this many folders of source clips are opened at once
+
+
 @app.post("/api/stories/{story_id}/reveal")
-def reveal_story(story_id: int):
+def reveal_story(story_id: int, sources: bool = False):
+    """Show the video in Explorer or Finder. With sources, also the folders holding the clips it was cut from:
+    one window a folder, the first clip selected, and a list of every source file is returned."""
     _reveal(_story_file(story_id))
-    return {"ok": True}
+    if not sources:
+        return {"ok": True}
+    with db.session() as con:
+        s = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
+    files = list(dict.fromkeys(x["path"] for sc in ((s or {}).get("plan") or {}).get("scenes", []) for x in sc["segments"] if x.get("path")))
+    folders: dict[str, str] = {}
+    missing = 0
+    for f in files:
+        if Path(f).exists():
+            folders.setdefault(str(Path(f).parent), f)
+        else:
+            missing += 1
+    for f in list(folders.values())[:SOURCE_WINDOWS]:
+        _reveal(Path(f))
+    return {"ok": True, "files": files, "folders": list(folders), "opened": min(len(folders), SOURCE_WINDOWS), "missing": missing}
 
 
 class TimelinesIn(BaseModel):
@@ -1101,6 +1133,7 @@ class SegIn(BaseModel):
     start: float = 0
     length: float = 4
     speed: float = 1   # 1 = as filmed, 0.5 = half speed, 2 = double; a quarter to four times
+    words: list[dict] | None = None   # words set on this shot: {text, role, place, at, hold}
 
 
 class StoryEditIn(BaseModel):
@@ -1329,13 +1362,23 @@ def story_fill_cuts(story_id: int, body: FillCutsIn):
 class LengthIn(BaseModel):
     seconds: float
     hours: float = 6
+    wider: bool = True      # look further away in time when there is not enough close by
+
+
+@app.get("/api/stories/{story_id}/length")
+def story_length_room(story_id: int):
+    """What there is to make this story longer with."""
+    try:
+        return story.length_room(story_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.post("/api/stories/{story_id}/length")
 def story_length(story_id: int, body: LengthIn):
     """A new version of a story, longer (more footage from around that time) or shorter (the weakest shots go)."""
     try:
-        plan = story.resize(story_id, body.seconds, body.hours)
+        plan = story.resize(story_id, body.seconds, body.hours, body.wider)
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
@@ -1993,11 +2036,19 @@ def list_tracks():
     used: dict[int, list[dict]] = {}  # the part of each song that your videos play
     for s in made:
         plan, total = s["plan"] or {}, float(s["duration"] or 0)
+        cuts, at = [], 0.0      # where the video cuts, in seconds from its start
+        for sc in plan.get("scenes") or []:
+            for g in sc.get("segments") or []:
+                if "skipped" not in g:
+                    at += float(g.get("length") or 0)
+                    cuts.append(at)
         for x in plan.get("tracks") or [{**(plan.get("track") or {}), "id": s["track_id"], "start": 0.0, "end": None}]:
             start, a = float(x.get("offset") or 0), float(x.get("start") or 0)
             b = total if x.get("end") is None else min(total, float(x["end"]))
             used.setdefault(x["id"], []).append({"story": s["id"], "title": s["title"], "start": round(start, 2),
-                                                 "end": round(start + max(0.0, b - a), 2)})
+                                                 "end": round(start + max(0.0, b - a), 2), "seconds": round(total, 1),
+                                                 # the same cuts, placed on the song
+                                                 "cuts": [round(start + c - a, 2) for c in cuts[:-1] if a < c < b]})
     for t in ts:
         t["categories"] = music.categories(t)
         t["tags"] = t["tags"] or {}

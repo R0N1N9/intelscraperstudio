@@ -32,6 +32,9 @@ def _defaults() -> dict:
         # unless this is on.
         "index_photo_stories": False,
         "story_recuts": True,   # a long clip gives more than one cut when the story would otherwise run short
+        "story_arc": True,          # scenes open wide, kinds of shot alternate, the video ends on people leaving
+        "story_words": "none",      # none | title | stamps | both: words set on the picture of automatic stories
+        "music_amount": "breaks",   # breaks | full | little | vary: how much of a story the music covers
         "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other

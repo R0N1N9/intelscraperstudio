@@ -1205,17 +1205,24 @@ function lengthDialog(id, now, title) {
     <div class="len-big mono" data-say>${fmt(now)}</div>
     <input type="range" min="10" max="${top}" step="5" value="${Math.round(now / 5) * 5}" data-len aria-label="How long the video should be" style="width:100%;accent-color:var(--accent)">
     <div style="display:flex;gap:6px;flex-wrap:wrap">${[15, 30, 60, 90, 120, 180, 300].map((t) => `<button class="chip" data-to="${t}">${fmt(t)}</button>`).join('')}</div>
+    <div class="field" data-longer hidden><label>Take more footage shot within</label><select class="input" data-hours>${[[6, '6 hours of this video'], [24, 'a day'], [72, 'three days'], [168, 'a week'], [720, 'a month']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" data-wider checked> Look further away when that is not enough</label><span class="dim" data-room style="font-size:12.5px"></span></div>
     <span class="dim" data-what style="font-size:12.5px"></span>
     <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" data-no>Cancel</button><button class="btn primary" data-go disabled>Make this version</button></div></div>`;
   document.body.append(bg);
+  let room = null;
+  const roomSay = () => { if (!room) return; const w = room.within.find((x) => x.hours === +$('[data-hours]', bg).value); $('[data-room]', bg).textContent = `${w && w.clips ? plural(w.clips, 'unused clip') : 'No unused clips'} in that time${room.moments ? `, and ${plural(room.moments, 'more good moment')} in the clips already used` : ''}. ${room.within.map((x) => `${x.hours < 24 ? x.hours + ' h' : x.hours / 24 + ' d'}: ${x.clips}`).join(' · ')}`; };
+  api(`/stories/${id}/length`).then((x) => { room = x; roomSay(); }).catch(() => {});
+  $('[data-hours]', bg).onchange = roomSay;
   const r = $('[data-len]', bg), go = $('[data-go]', bg);
   const show = () => {
     const v = +r.value;
     $('[data-say]', bg).textContent = fmt(v);
     go.disabled = Math.abs(v - now) < 1;
+    $('[data-longer]', bg).hidden = v <= now + 1;
     go.textContent = v > now ? 'Extend to ' + fmt(v) : v < now ? 'Shorten to ' + fmt(v) : 'Make this version';
     $('[data-what]', bg).textContent = go.disabled ? 'Drag to the length you want.' : v > now
-      ? 'Longer: the best unused footage shot within 6 hours of this video is added, each shot where it belongs in time. If there is not enough, the shots run longer. A new version is made; this one stays.'
+      ? 'Longer: the best unused footage from that time is added, each shot where it belongs, then other good moments of the clips already in it. Only if that is still not enough do the shots run longer; the new version says what it found. This one stays.'
       : 'Shorter: the weakest shots are left out (never the first or the last), then the rest are trimmed. A new version is made; this one stays.';
   };
   r.oninput = show;
@@ -1225,7 +1232,7 @@ function lengthDialog(id, now, title) {
   bg.onclick = (e) => { if (e.target === bg) close(); };
   go.onclick = async () => {
     go.disabled = true;
-    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
+    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
   };
   show(); r.focus();
 }
@@ -1422,7 +1429,7 @@ render.stories = () => {
         ${s.exists ? packPanel(s) : ''}
         <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
-        <div class="st-btns"><a class="btn ghost sm" href="#editor/${s.id}/cut" title="Opens the editor with the song ready to play: tap where each cut goes and the app fills the cuts with footage, bringing in more from around that time if needed. You can change the song there too.">Recut to the song</a><button class="btn ghost sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, without opening the editor">Quick recut</button><button class="btn ghost sm" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn ghost sm" href="#editor/${s.id}">Edit</a><a class="btn ghost sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn ghost sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn ghost sm" data-reveal="${s.id}">Show files</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
+        <div class="st-btns"><a class="btn sm" href="#editor/${s.id}/cut" title="Opens the editor with the song ready to play: tap where each cut goes and the app fills the cuts with footage, bringing in more from around that time if needed. You can change the song there too.">Recut to the song</a><button class="btn sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, without opening the editor">Quick recut</button><button class="btn sm key" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn sm key" href="#editor/${s.id}">Open in the editor</a><a class="btn sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn sm key" data-reveal="${s.id}" title="Opens the video in Explorer or Finder, and the folders holding the clips it was cut from, with the first clip of each selected">Show files and sources</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
         ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
       </div>
     </div>`).join('');
@@ -1486,7 +1493,7 @@ render.stories = () => {
   $$('#sKinds button', v).forEach((b) => (b.onclick = () => { state.skind = b.dataset.k; render.stories(); }));
   if ($('#sSort', v)) $('#sSort', v).onchange = (e) => { state.ssort = e.target.value; render.stories(); };
   $$('[data-seek]', v).forEach((b) => (b.onclick = () => { const vid = $(`[data-vid="${b.dataset.seek}"]`, v); if (vid) { vid.currentTime = +b.dataset.t; vid.play().catch(() => {}); } }));
-  $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal`, { method: 'POST' }).catch((e) => toast(e.message))));
+  $$('[data-reveal]', v).forEach((b) => (b.onclick = () => api(`/stories/${b.dataset.reveal}/reveal?sources=1`, { method: 'POST' }).then((r) => toast(`Opened the video${r.opened ? ` and ${plural(r.opened, 'folder')} of source clips` : ''}. It was cut from ${plural(r.files.length, 'file')} in ${plural(r.folders.length, 'folder')}${r.folders.length > r.opened ? `; the other folders: ${r.folders.slice(r.opened).join(', ')}` : ''}.${r.missing ? ` ${plural(r.missing, 'source file')} can’t be found right now: is the drive plugged in?` : ''}`)).catch((e) => toast(e.message))));
   $$('[data-resolve]', v).forEach((b) => (b.onclick = () => exportResolve(b.dataset.resolve)));
   $$('[data-scard]', v).forEach((el) => (el.onclick = (ev) => {
     if (!(ev.shiftKey || ev.ctrlKey || ev.metaKey) || ev.target.closest('button,a,input,textarea,select,video')) return;
@@ -1672,6 +1679,21 @@ function ribbon(t, big = false) {
   return `<div class="ribbon ${big ? 'big' : ''}" data-seek="${t.id}" role="slider" tabindex="0" aria-label="Position in ${esc(t.title)}" aria-valuemin="0" aria-valuemax="${Math.round(d)}" aria-valuenow="0"><i class="ph" hidden></i><span class="at" hidden></span>${secs}${(t.used || []).map((u) => `<span class="use" style="left:${(Math.min(u.start, d) / d) * 100}%;width:${((Math.min(u.end, d) - Math.min(u.start, d)) / d) * 100}%" title="Used in “${esc(u.title)}”: ${fmtDur(u.start)} to ${fmtDur(Math.min(u.end, d))}${u.end > d + 0.5 ? ' (the video runs past the end of the song)' : ''}"></span>`).join('')}<span class="mks">${marksHtml(t)}</span><div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div></div>`;
 }
 
+// The videos cut to a song, listed under it: where each one cuts on the song, and the way into the editor to redo them.
+function usedPanel(t) {
+  const vids = [...new Map((t.used || []).map((u) => [u.story, u])).values()];
+  if (!vids.length) return '';
+  const open = state.trackOpen === t.id, d = t.duration || 1;
+  const head = `<button class="lnk" data-used="${t.id}" aria-expanded="${open}">${open ? '▾' : '▸'} ${plural(vids.length, 'video')} cut to this song</button>`;
+  if (!open) return `<div class="trk-used">${head}</div>`;
+  return `<div class="trk-used open">${head}${vids.map((v) => {
+    const parts = t.used.filter((u) => u.story === v.story);
+    const cuts = parts.flatMap((u) => u.cuts || []);
+    return `<div class="tu-row"><span class="tu-nm"><b>${esc(v.title)}</b><small class="dim">${fmtDur(v.seconds || 0)} · ${plural(cuts.length + 1, 'shot')} · plays ${parts.map((u) => `${fmtDur(u.start)}–${fmtDur(u.end)}`).join(', ')} of the song</small></span>
+      <div class="tu-bar" title="Where this video cuts on the song">${parts.map((u) => `<i class="span" style="left:${(u.start / d) * 100}%;width:${(Math.max(0, u.end - u.start) / d) * 100}%"></i>`).join('')}${cuts.map((c) => `<i class="cut" style="left:${(c / d) * 100}%"></i>`).join('')}</div>
+      <span class="tu-btns"><a class="btn sm key" href="#editor/${v.story}/cut" title="Opens the editor with this song ready: play it and tap where each cut goes, then the cuts are filled with footage">Redo the cuts</a><a class="btn sm" href="#editor/${v.story}">Open in the editor</a></span></div>`;
+  }).join('')}</div>`;
+}
 function drawTracks() {
   const el = $('#trackList');
   if (!el) return;
@@ -1690,8 +1712,9 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${usedPanel(t)}`).join('');
   wireTap(el);
+  $$('[data-used]', el).forEach((b) => (b.onclick = () => { state.trackOpen = state.trackOpen === +b.dataset.used ? null : +b.dataset.used; drawTracks(); }));
   $$('[data-play]', el).forEach((b) => (b.onclick = () => {
     const id = +b.dataset.play;
     if (playingTrack === id) { audio.pause(); playingTrack = null; }
@@ -1895,6 +1918,7 @@ render.settings = () => {
       <div class="field"><label for="idxUse">Stories made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Stories screen.</span></div>
       ${sw('swSpeed', c.story_speed, 'Slow motion and speed-ups where a shot suits them', 'In automatic cuts: at most one shot in four is slowed, and only footage filmed at 50 frames a second or more, so it stays smooth. Long steady moves (a drone pass, a walk) play at double speed. A shot whose speed changes plays without its own sound.')}
       ${sw('swShapes', c.story_split_shapes !== false, 'A vertical video from vertical footage', 'When stories are made automatically and a shoot holds both, the horizontal clips make the wide video and the clips filmed upright make their own vertical one for phones and reels. Off: everything goes into one wide video, with bars beside the upright clips.')}
+      ${sw('swArc', c.story_arc !== false, 'Shape each video as a story', 'Each scene opens on a wide or aerial shot when it has one, wide, people and close shots alternate instead of standing three in a row, and the video ends on people walking away when the last scene has such a shot. Scenes stay in the order they were filmed and no shot moves more than a quarter of an hour, so the light and the time of day stay together.')}
       ${sw('swMoves', c.story_moves !== false, 'Cut on matching camera moves', 'When one shot ends on a quick pan or tilt and another starts on one the same way, they are set together and cut in the middle of the move, so the two read as one sweep. Inside a scene a shot may move a few places to sit after its partner.')}
       <div id="movesWait" class="dim" style="font-size:12.5px" hidden></div>
       ${sw('swVariety', c.story_variety !== false, 'Vary the shots in an automatic cut', 'No two shots that look alike side by side, and no two drone shots in a row: one swaps places with a later shot of the same scene, and the same shot taken twice is used once. Videos made from clips you picked are left as picked.')}
@@ -1914,6 +1938,8 @@ render.settings = () => {
       <div style="display:flex;gap:16px;flex-wrap:wrap">
         <div class="field"><label for="musicIn">The music comes in</label><select class="input" id="musicIn">${MUSIC_IN.map(([k, n]) => `<option value="${k}" ${(c.music_in || 'quick') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="musicOut">The music goes out</label><select class="input" id="musicOut">${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${(c.music_out || 'soft') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="storyWords">Words on the picture</label><select class="input" id="storyWords" title="For stories made automatically. They come in on a cut or a beat and go out a few beats later.">${[['none', 'None'], ['title', 'The title over the opening shot'], ['stamps', 'Place and date in the corner as each scene opens'], ['both', 'Title, and place and date stamps']].map(([k, n]) => `<option value="${k}" ${(c.story_words || 'none') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="musicAmount">How much music</label><select class="input" id="musicAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns.">${[...[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close']], ['vary', 'Vary it: a different amount from one story to the next, some with none']].map(([k, n]) => `<option value="${k}" ${(c.music_amount || 'breaks') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="musicSongs">Songs in one video</label><select class="input" id="musicSongs">${SONGS.map(([k, n]) => `<option value="${k}" ${(c.music_songs || 'one') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       </div>
       ${sw('swSfx', c.story_sfx, 'Add sound effects to stories', 'Atmosphere under shots that have no sound of their own (sea, rain, forest, city, wind) when the picture shows it, a whoosh on each change of scene, and a riser into the song’s biggest lift. All sounds are made in the app.')}
@@ -1944,7 +1970,7 @@ render.settings = () => {
   }).catch(() => {});
   $('#saveSettings').onclick = async () => {
     try {
-      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', story_variety: $('#swVariety').getAttribute('aria-checked') === 'true', story_moves: $('#swMoves').getAttribute('aria-checked') === 'true', story_split_shapes: $('#swShapes').getAttribute('aria-checked') === 'true', story_speed: $('#swSpeed').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
+      await api('/config', { method: 'PUT', body: { library_root: $('#libRoot').value.trim(), backup_root: $('#bakRoot').value.trim(), verify_copies: $('#swVerify').getAttribute('aria-checked') === 'true', make_proxies: $('#swProxy').getAttribute('aria-checked') === 'true', analyze_workers: +$('#anWorkers').value, shake_rule: $('#shakeRule').value, story_mix: mixRead('stMix'), index_story_use: $('#idxUse').value, index_photo_stories: $('#swPhotoStories').getAttribute('aria-checked') === 'true', story_variety: $('#swVariety').getAttribute('aria-checked') === 'true', story_moves: $('#swMoves').getAttribute('aria-checked') === 'true', story_arc: $('#swArc').getAttribute('aria-checked') === 'true', story_split_shapes: $('#swShapes').getAttribute('aria-checked') === 'true', story_speed: $('#swSpeed').getAttribute('aria-checked') === 'true', shoot_gap_hours: +$('#gap').value || 6, stories_root: $('#storyRoot').value.trim(), photos_root: $('#photoRoot').value.trim(), auto_drive_stories: $('#swAuto').getAttribute('aria-checked') === 'true', story_music: $('#swMusic').getAttribute('aria-checked') === 'true', music_sync: $('#musicSync').value, music_in: $('#musicIn').value, music_out: $('#musicOut').value, music_songs: $('#musicSongs').value, music_amount: $('#musicAmount').value, story_words: $('#storyWords').value, story_sfx: $('#swSfx').getAttribute('aria-checked') === 'true', sfx_root: $('#sfxRoot').value.trim(), story_seconds: +$('#storySec').value || 90, scene_gap_minutes: +$('#sceneGap').value || 20 } });
       await refreshStatus(); toast('Settings saved');
     } catch (e) { toast(e.message); }
   };

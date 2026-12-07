@@ -133,3 +133,64 @@ def test_tempo_reset_tags_and_search_fields(tmp_path, home):
     music.set_tempo(t["id"], "double")  # back where it started: nothing left to reset
     with db.session() as con:
         assert con.execute("SELECT bpm_auto FROM tracks WHERE id=?", (t["id"],)).fetchone()[0] is None
+
+
+def test_the_music_steps_back_for_what_the_camera_heard(tmp_path, home):
+    import pytest
+    from conftest import ff, synth_song
+
+    from iss import db, media, music, story
+
+    d = tmp_path / "CARD" / "DCIM"
+    d.mkdir(parents=True)
+    for i in range(1, 9):   # eight clips; the third has something loud going on, the rest are nearly silent
+        vol = 0.5 if i == 3 else 0.002
+        ff(["-f", "lavfi", "-i", f"testsrc2=s=640x360:r=30:d=9", "-f", "lavfi", "-i", f"sine=f={300 + i * 40}:d=9",
+            "-vf", f"hue=h={i * 40}", "-af", f"volume={vol * 8}", "-shortest", "-pix_fmt", "yuv420p", "-c:a", "aac", str(d / f"A00{i}.mp4")])
+    story.drive_pipeline(d.parent, stories=False)
+    (tmp_path / "songs").mkdir()
+    synth_song(tmp_path / "songs" / "song.wav", bpm=120, seconds=90)
+    music.import_folder(tmp_path / "songs")
+    with db.session() as con:
+        con.execute("UPDATE clips SET user_verdict='keep'")
+        rows = {r["src_name"]: r for r in db.rows(con.execute("SELECT * FROM clips"))}
+        song = con.execute("SELECT id FROM tracks WHERE status='analyzed'").fetchone()
+    assert song, "the test song was not taken into the music library"
+    loud = rows["A003.mp4"]
+    cur = story.sound_curve(loud)
+    assert len(cur) == 9 and min(cur) > -20 and max(story.sound_curve(rows["A001.mp4"])) < -30
+    ids = [r["id"] for r in rows.values()]
+    full = story.plan_story(None, 32, True, song[0], clip_ids=ids, amount="full")
+    assert len(full["tracks"]) == 1 and not full.get("lanes")
+    p = story.plan_story(None, 32, True, song[0], clip_ids=ids, amount="breaks")
+    assert p.get("lanes") and len(p["tracks"]) == 2 and any("steps back" in n for n in p["notes"]), p["notes"]
+    segs = [s for sc in p["scenes"] for s in sc["segments"]]
+    at = 0.0
+    for s in segs:
+        if s["clip_id"] == loud["id"]:
+            break
+        at += s["length"]
+    a, b = p["tracks"]
+    assert abs(a["end"] - at) < 0.01 and b["start"] - a["end"] >= story.LIVE_MIN - 0.01     # the gap opens on the loud shot
+    assert abs((b["offset"] - a["offset"]) - (b["start"] - a["start"])) < 0.01               # the song comes back in place
+    assert s["length"] >= 4.0                                                               # and the shot is held to be heard
+    # someone talking: the shot starts as they start and stays until it is said, and the music is away for it
+    talk = {"lines": [{"start": 2.0, "end": 3.5, "text": "So this is"}, {"start": 3.9, "end": 6.0, "text": "the place I told you about."},
+                      {"start": 8.4, "end": 8.8, "text": "Yeah."}]}
+    assert story.talk_run({"speech": talk, "duration": 9.0}, 4.0) == (1.75, 6.3) and story.talk_run({"speech": {"lines": talk["lines"][2:]}}) is None
+    with db.session() as con:
+        con.execute("UPDATE clips SET speech=? WHERE id=?", (db.dumps(talk), rows["A006.mp4"]["id"]))
+    t = story.plan_story(None, 32, True, song[0], clip_ids=ids, amount="breaks")
+    said = next(x for sc in t["scenes"] for x in sc["segments"] if x["clip_id"] == rows["A006.mp4"]["id"])
+    assert said["start"] == 1.75 and abs(said["length"] - 4.55) < 0.01 and any("someone talking" in n for n in t["notes"]), t["notes"]
+    with db.session() as con:
+        con.execute("UPDATE clips SET speech=NULL WHERE id=?", (rows["A006.mp4"]["id"],))
+    little = story.plan_story(None, 32, True, song[0], clip_ids=ids, amount="little")
+    assert little.get("lanes") and len(little["tracks"]) == 2 and little["tracks"][0]["start"] == 0
+    none = story.plan_story(None, 32, True, song[0], clip_ids=ids, amount="none")
+    assert not none["tracks"] and none["render"]["music_amount"] == "none"
+    with pytest.raises(ValueError, match="amount must be"):
+        story.plan_story(None, 32, clip_ids=ids, amount="loads")
+    made = story.render_story(p)
+    assert abs(float(media.ffprobe(made["path"])["format"]["duration"]) - p["duration"]) < 0.5
+

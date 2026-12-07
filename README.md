@@ -321,10 +321,85 @@ it before you paste it if that matters.
 - The menu shows the total on the left and, highlighted, what is new since you last opened that screen.
 - Import and index ask what to take (a stretch of time, which devices) and whether to also make a video of each
   shoot; by default files are only indexed and scored.
-- The map places cameras without GPS by a drone or phone file shot around the same time (30 minutes to a day,
-  your choice), and **Save the map as a picture** exports what is on screen with a title and counts.
+- The map places cameras without GPS by a drone or phone file shot around the same time: within a day by
+  default, or an hour, six hours, a week or a month. When a box you drew hides everything, the screen says so
+  and offers *Show them from everywhere*. **Save the map as a picture** exports what is on screen with a title
+  and counts.
 - Photos can be narrowed by kind of device or one device, by file type, and by the nearest town or city, next
   to the existing genre (landscape, portrait, street, wildlife and more), people and park filters.
+
+### Vertical and horizontal footage
+
+- A clip counts as vertical when it plays taller than wide, including a phone clip stored wide with a quarter
+  turn. When stories are made automatically and a shoot holds both kinds, the horizontal clips make the wide
+  video and the vertical clips make their own 9:16 video, titled *(vertical)*. A Settings switch turns this off.
+- In Find & build, when your selection holds vertical clips, choose: two videos (one of each), one video with
+  both mixed, or either kind alone.
+
+### Music that steps back, little music, or none
+
+- *How much music* (Settings, and per video in Find & build): **steps back** (the default), **all the way
+  through**, **only at the opening and the close**, or, in Settings, **vary it** from one automatic story to
+  the next, some with no music at all. *No music* is in the Music list.
+- Steps back: where someone talks in a clip, or its sound stands at least 6 dB above the usual sound of the
+  clips around it, that shot is held for about five seconds, the music fades out for it and for the shots that
+  follow until at least four seconds have passed, then returns where the song would have been. The sound of
+  each clip is measured once, the first time a plan needs it. Loud wind counts as sound, so check the result.
+- Talking (A-roll): in a clip where *Listen for A-roll and B-roll* heard someone say at least three words, the
+  shot starts a quarter of a second before they start and stays until they finish (up to 12 seconds), with the
+  music away; then the cut goes back to the other shots and the music returns. Clips that were never listened
+  to are judged on loudness alone.
+
+### Words on the picture
+
+- *Words on the picture* (off by default; Settings and Find & build): the title over the opening shot, place
+  and date stamps in the corner as each scene opens, or both. Words come in on a cut, or one beat after the
+  picture opens, and go out a whole number of beats later.
+- The title sits in the middle of an aerial or landscape opening shot; otherwise on the side of the picture
+  with less detail, kept to about a third of the width. A stamp reads like *Boise · July 4, 2025*.
+- In the Video editor, select a shot and use **Words on this shot** to add or change up to four lines: big
+  title or small stamp, where it sits, when it comes in and how long it stays. Words belong to one shot and end
+  with it. They are not carried into the Resolve timeline file.
+
+### Smoother best moments
+
+- Drone and gimbal clips: a best moment never includes a twitch (a sudden change in the camera's move, such as
+  the nudge while lining up a shot), and it takes the whole smooth stretch, up to 20 seconds. Other cameras are
+  allowed far more shake.
+- For any camera, when the move carries on smoothly past the best moment and the picture stays about as good,
+  the moment runs on with it (up to 15 seconds), so a shot following a subject is not cut off part-way.
+- This reads the camera moves already measured, so nothing is analyzed again. Clips analyzed before moves were
+  kept need *Measure camera moves* in Settings first.
+
+### The Video editor is where the detail goes
+
+- A toolbar on each video: **Extend / shorten**, **Cut to the song**, **Export to Resolve**, **Show files and
+  sources**, **Script**. Below it the whole video is drawn to scale as a strip of shots; click one to select it.
+- Drag a shot on that strip onto another to move it there. **Play the whole edit** plays every shot in order
+  with the song before you render; it is a preview, so fades, the look and words on the picture appear only in
+  the rendered video.
+- Each video shot has a **Speed** choice (¼× to 4×) next to its start and length.
+- **Extend** now looks in this order: unused clips shot within the time you choose (6 hours to a month), other
+  good moments of the clips already in the video, then, if you leave *Look further away* ticked, a day, three
+  days, a week and a month. Only after that do shots run longer. The dialog shows how many unused clips there
+  are at each distance, and the new version's notes say what was used.
+- **Show files and sources** opens the video and up to four folders of the clips it was cut from.
+
+### Shaped as a story
+
+- On by default (*Shape each video as a story* in Settings). Each scene opens on a wide or aerial shot when it
+  has one; wide, people and close shots alternate instead of standing three in a row; and the video ends on
+  people walking away when the last scene has such a shot, otherwise on its strongest shot.
+- Time of day stays together: scenes play in the order they were filmed, and a shot only changes places with
+  shots filmed within a quarter of an hour of it.
+- What a shot is of comes from content search. Without it only drone and high views are known, so only the
+  wide opening applies.
+
+### Music library: the videos cut to each song
+
+- Under a song that videos use, *N videos cut to this song* opens a list: each video with the part of the song
+  it plays and a bar showing where it cuts on the song. **Redo the cuts** opens the editor with the song ready
+  to tap new cuts; **Open in the editor** opens it for everything else.
 
 ## Screenshots
 
