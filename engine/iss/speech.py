@@ -22,7 +22,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import config, db, media, prompt, vision
+from . import config, db, fetch, media, prompt, vision
 
 REPO = "Systran/faster-whisper-base"
 REVISION = "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"
@@ -62,24 +62,8 @@ def ready() -> bool:
 
 def download(progress: Progress = lambda *a: None) -> dict:
     """Fetch the speech model once; the model file is checked against its published hash."""
-    d = model_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    for i, (name, sha) in enumerate(FILES.items()):
-        dest = d / name
-        if dest.exists():
-            continue
-        progress(i, len(FILES), f"Downloading the speech model ({i + 1} of {len(FILES)})")
-        tmp = dest.with_name(name + ".part")
-        h = hashlib.sha256()
-        with urllib.request.urlopen(f"https://huggingface.co/{REPO}/resolve/{REVISION}/{name}", timeout=60) as r, \
-                open(tmp, "wb") as f:
-            while chunk := r.read(1 << 20):
-                h.update(chunk)
-                f.write(chunk)
-        if sha and h.hexdigest() != sha:
-            tmp.unlink(missing_ok=True)
-            raise IOError(f"{name} did not match its published checksum. Nothing was installed; try again.")
-        os.replace(tmp, dest)
+    fetch.files(model_dir(), [(name, f"https://huggingface.co/{REPO}/resolve/{REVISION}/{name}", sha) for name, sha in FILES.items()],
+                DOWNLOAD_MB, "Downloading the speech model", progress)
     _model.cache_clear()
     progress(len(FILES), len(FILES), "Speech is ready")
     return status()

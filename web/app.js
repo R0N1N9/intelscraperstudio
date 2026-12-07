@@ -43,6 +43,7 @@ function route() {
   if (view === 'review' && arg) state.shootId = +arg;
   if (view === 'photos' && arg) state.photoShoot = arg === 'all' ? 'all' : +arg;
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
+  setTimeout(drawJobs, 0);  // the tray and inline bars follow you to the new screen
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view)));
   render[view](arg);
   $('#main').scrollTop = 0;
@@ -248,15 +249,48 @@ function shootCard(s) {
     </div></button>`;
 }
 
+// ---------------------------------------------------------------- progress
+// Every long task is a job with a count of steps done. It is shown in three places: the Jobs panel on the Studio
+// screen, a tray in the corner of every other screen, and a bar beside the button that started it.
+const pace = new Map();       // job id -> where and when this stretch of progress began, for the time left
+const dismissed = new Set();
+function timeLeft(j) {
+  if (j.status !== 'running' || !j.total) { pace.delete(j.id); return ''; }
+  const f = j.done / j.total, now = Date.now(), p = pace.get(j.id);
+  if (!p || f < p.f) { pace.set(j.id, { f, t: now }); return ''; }   // a new stage starts counting again
+  if (f - p.f < 0.04 || now - p.t < 5000) return '';
+  const s = ((now - p.t) / 1000) * (1 - f) / (f - p.f);
+  return s < 50 ? 'under a minute left' : s < 5400 ? `about ${Math.max(1, Math.round(s / 60))} min left` : `about ${(s / 3600).toFixed(1)} h left`;
+}
+function jobRow(j, slim = false) {
+  const pct = j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : j.status === 'done' ? 100 : 0;
+  const busy = j.status === 'running' && !j.total;   // working, but there is nothing to count yet
+  const left = timeLeft(j);
+  const right = j.status === 'running' ? (busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : 'done';
+  return `<div class="job ${j.status}" role="status">${slim ? '' : `<div class="row"><b style="font-weight:500">${esc(j.title)}</b><span class="mono dim" style="font-size:11.5px">${right}</span></div>`}
+    <span class="dim" style="font-size:12px">${esc(j.status === 'done' ? summary(j) : j.status === 'queued' ? 'Waiting for the task before it to finish' : j.message)}${slim && j.status === 'running' && !busy ? ` · ${pct}%` : ''}${left ? ` · ${left}` : ''}</span>
+    <div class="meter ${busy ? 'busy' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${busy ? '' : `aria-valuenow="${pct}"`} aria-label="${esc(j.title)}"><i style="width:${j.status === 'done' ? 100 : busy ? 35 : pct}%"></i></div></div>`;
+}
 function drawJobs() {
+  const active = state.jobs.filter((j) => j.status === 'running' || j.status === 'queued');
+  // the tray: what is running now, what finished in the last few seconds, and problems until you close them
+  let tray = $('#jobTray');
+  if (!tray) { tray = document.createElement('div'); tray.id = 'jobTray'; tray.className = 'job-tray panel'; tray.setAttribute('aria-live', 'polite'); document.body.append(tray); }
+  const recent = state.jobs.filter((j) => !dismissed.has(j.id) && ((j.status === 'done' && Date.now() / 1000 - j.finished < 8) || (j.status === 'error' && Date.now() / 1000 - j.finished < 600)));
+  const shown = current() === 'studio' ? [] : [...active, ...recent].slice(0, 4);
+  tray.hidden = !shown.length;
+  tray.innerHTML = shown.map((j) => jobRow(j) + (j.status === 'error' ? `<button class="btn ghost sm" data-dismiss="${j.id}" style="align-self:flex-end">Close</button>` : '')).join('');
+  $$('[data-dismiss]', tray).forEach((b) => (b.onclick = () => { dismissed.add(b.dataset.dismiss); drawJobs(); }));
+  // beside the button that started it
+  $$('[data-jobs]').forEach((el) => {
+    const kinds = el.dataset.jobs.split(' ');
+    const j = active.find((x) => kinds.includes(x.kind));
+    el.innerHTML = j ? jobRow(j, true) : '';
+    el.hidden = !j;
+  });
   const el = $('#jobList');
   if (!el) return;
-  const js = state.jobs.slice(0, 6);
-  el.innerHTML = js.map((j) => {
-    const p = j.total ? Math.round((j.done / j.total) * 100) : j.status === 'done' ? 100 : 0;
-    return `<div class="job ${j.status}"><div class="row"><b style="font-weight:500">${esc(j.title)}</b><span class="mono dim" style="font-size:11.5px">${j.status === 'running' ? p + '%' : j.status}</span></div>
-      <span class="dim" style="font-size:12px">${esc(j.status === 'done' ? summary(j) : j.message)}</span><div class="meter"><i style="width:${j.status === 'done' ? 100 : p}%"></i></div></div>`;
-  }).join('') || '<p class="dim" style="font-size:13px">Nothing running. Plug in a card or pick a folder to start.</p>';
+  el.innerHTML = state.jobs.slice(0, 6).map((j) => jobRow(j)).join('') || '<p class="dim" style="font-size:13px">Nothing running. Plug in a card or pick a folder to start.</p>';
 }
 function summary(j) {
   const r = j.result || {};
@@ -461,6 +495,7 @@ render.photos = async () => {
         ${sum.places.length ? '' : `<span class="dim" style="font-size:12px">No photos in a national park or other National Park Service site${sum.with_gps ? '' : ' (none of these photos have GPS)'}.</span>`}</div>
       ${state.pset ? `<div class="scenes"><span class="chip amber">Showing one set of similar shots</span><button class="btn ghost sm" id="pSetOff">Show all</button></div>` : ''}
     </div>
+    <div data-jobs="sort vision photos analyze" hidden></div>
     <div class="ai-note">${ICON.spark}<span>Each photo is scored on focus and light, and sorted by genre and by the national park it was taken in, using its GPS or, without GPS, a drone or phone shot from the same shoot taken within an hour. Similar shots (bursts, and the same view recomposed) form a set, and the most pleasing sharp frame is picked. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
       <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span>${sorterNote ? `<br>${sorterNote}` : ''}</span></div>
     <div class="split photo-split"><div class="clips" id="photoGrid"></div><aside class="panel pad detail" id="photoDetail"></aside></div>`;
@@ -611,6 +646,7 @@ function stylePanel() {
     <div class="head"><div class="t"><h2>Editing style</h2><span class="dim" style="font-size:12.5px">${mine ? 'New stories follow how you cut your own videos.' : 'New stories use the tool’s recommended cut.'} A typed request still wins where it is specific.</span></div>
       <div class="seg" id="modeSeg"><button data-m="recommended" class="${mine ? '' : 'on'}">Recommended</button><button data-m="mine" class="${mine ? 'on' : ''}" ${p ? '' : 'disabled title="Learn your style first"'}>My style</button></div></div>
     ${p ? `<div class="scenes"><span class="dim" style="font-size:12px">Learned from ${plural(p.videos, 'video')} · ${p.shots_measured} shots:</span>${p.summary.map((x) => `<span class="chip ${mine ? 'amber' : ''}">${esc(x)}</span>`).join('')}</div>` : '<span class="dim" style="font-size:12.5px">Point this at a folder of videos you have already finished. It measures how long you hold shots, how you open and close, whether your cuts keep time with the music, your usual length and format, and your colour. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos.</span>'}
+    <div data-jobs="style" hidden></div>
     <div class="row-sw"><button class="btn" id="learnStyle">${ICON.folder}${p ? 'Study more finished videos…' : 'Learn from my finished videos…'}</button>
       ${st.videos.length ? `<details class="studied"><summary class="dim">${plural(st.videos.length, 'video')} studied</summary>${st.videos.map((x) => `<div class="row-sw"><span><b style="font-weight:500">${esc(x.title)}</b> <span class="dim mono" style="font-size:11.5px">${x.error ? 'could not be read' : `${fmtDur(x.duration)} · ${x.cuts} cuts · ${x.shot_seconds} s shots${x.on_beat != null ? ` · ${Math.round(x.on_beat * 100)}% in time` : ''}`}</span></span><button class="btn ghost sm" data-unlearn="${x.id}" title="Stops counting this video. The file is not touched.">Remove</button></div>`).join('')}</details>` : ''}</div>
   </div>`;
@@ -849,6 +885,7 @@ async function pollJobs(soon = false) {
     }
     lastRunning = running;
     drawJobs();
+    if (!running.size && state.jobs.some((j) => j.status === 'done' && Date.now() / 1000 - j.finished < 9)) setTimeout(drawJobs, 8500);  // clear the "done" note
     jobTimer = setTimeout(pollJobs, running.size || soon ? 1200 : 4000);
   } catch { jobTimer = setTimeout(pollJobs, 5000); }
 }

@@ -1,5 +1,7 @@
 import time
 
+import pytest
+
 from conftest import synth_song
 from fastapi.testclient import TestClient
 
@@ -89,3 +91,46 @@ def test_locate_a_dropped_folder(home, tmp_path):
     with TestClient(server.app) as client:
         r = client.post("/api/fs/locate", json={"name": "surely-not-a-folder-on-this-machine-7f3a", "files": [], "dirs": []})
         assert r.status_code == 200 and r.json() == {"paths": [], "checked": False}
+
+
+def test_download_progress_and_checksum(tmp_path):
+    """Model downloads report megabytes as they arrive, and a file that fails its checksum is not installed."""
+    import hashlib
+
+    from iss import fetch
+    src = tmp_path / "src"
+    src.mkdir()
+    big, small = src / "model.bin", src / "config.json"
+    big.write_bytes(b"m" * (3 << 20))
+    small.write_bytes(b"{}")
+    items = [("model.bin", big.as_uri(), hashlib.sha256(big.read_bytes()).hexdigest()), ("config.json", small.as_uri(), None)]
+    seen = []
+    fetch.files(tmp_path / "dest", items, 3, "Downloading the model", lambda d, t, m: seen.append((d, t, m)))
+    assert (tmp_path / "dest" / "model.bin").stat().st_size == 3 << 20 and (tmp_path / "dest" / "config.json").exists()
+    assert [d for d, _, _ in seen] == sorted(d for d, _, _ in seen) and seen[0][0] == 0 and seen[-1][:2] == (3, 3)
+    assert {1, 2, 3} <= {d for d, _, _ in seen} and seen[-1][2] == "Downloading the model · 3 of 3 MB"
+    again = []
+    fetch.files(tmp_path / "dest", items, 3, "x", lambda *a: again.append(a))
+    assert again == []  # nothing is fetched twice
+    with pytest.raises(IOError, match="checksum"):
+        fetch.files(tmp_path / "bad", [("model.bin", big.as_uri(), "0" * 64)], 3, "x")
+    assert list((tmp_path / "bad").iterdir()) == []
+
+
+def test_job_progress_is_reported(home):
+    import time
+
+    from iss import jobs
+
+    def work(progress):
+        progress(0, 0, "Looking")
+        progress(1, 4, "One of four")
+        return {"ok": True}
+    j = jobs.submit("demo", "Demo", work, pool="music")
+    for _ in range(100):
+        j = jobs.get(j["id"])
+        if j["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "done" and (j["done"], j["total"], j["message"]) == (1, 4, "One of four")
+    assert j["run_started"] and j["finished"] >= j["run_started"] >= j["started"]

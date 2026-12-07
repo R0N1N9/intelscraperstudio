@@ -24,7 +24,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from . import config, db, ingest, media, prompt, story
+from . import config, db, fetch, ingest, media, prompt, story
 
 WORDS_PER_SECOND = 2.6   # an unhurried reading pace
 MIN_SLOT, LONG_SLOT = 2.5, 14.0
@@ -225,24 +225,8 @@ def voice_status() -> dict:
 
 def download_voice(progress=lambda *a: None) -> dict:
     """Fetch the Piper voice once; the model file is checked against its published hash."""
-    d = voice_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    for i, (name, sha) in enumerate(VOICE_FILES.items()):
-        dest = d / name
-        if dest.exists():
-            continue
-        progress(i, len(VOICE_FILES), f"Downloading the voice ({i + 1} of {len(VOICE_FILES)})")
-        tmp = dest.with_name(name + ".part")
-        h = hashlib.sha256()
-        url = f"https://huggingface.co/{VOICE_REPO}/resolve/{VOICE_REV}/{VOICE_DIR}/{name}"
-        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
-            while chunk := r.read(1 << 20):
-                h.update(chunk)
-                f.write(chunk)
-        if sha and h.hexdigest() != sha:
-            tmp.unlink(missing_ok=True)
-            raise IOError(f"{name} did not match its published checksum. Nothing was installed; try again.")
-        os.replace(tmp, dest)
+    fetch.files(voice_dir(), [(name, f"https://huggingface.co/{VOICE_REPO}/resolve/{VOICE_REV}/{VOICE_DIR}/{name}", sha)
+                              for name, sha in VOICE_FILES.items()], VOICE_MB, "Downloading the voice", progress)
     progress(len(VOICE_FILES), len(VOICE_FILES), "The voice is ready")
     return voice_status()
 

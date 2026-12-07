@@ -17,7 +17,7 @@ _pools = {"footage": ThreadPoolExecutor(max_workers=1), "music": ThreadPoolExecu
 def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]], dict], pool: str = "footage") -> dict:
     jid = uuid.uuid4().hex[:10]
     job = {"id": jid, "kind": kind, "title": title, "status": "queued", "done": 0, "total": 0,
-           "message": "Waiting to start", "result": None, "error": None, "started": time.time(), "finished": None}
+           "message": "Waiting to start", "result": None, "error": None, "started": time.time(), "run_started": None, "finished": None}
     with _lock:
         _jobs[jid] = job
 
@@ -27,7 +27,7 @@ def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]]
 
     def run():
         with _lock:
-            job["status"] = "running"
+            job.update(status="running", run_started=time.time())
         try:
             res = fn(progress)
             with _lock:

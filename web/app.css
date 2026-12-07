@@ -300,3 +300,11 @@ a.btn{text-decoration:none}
 .drop-veil>div{display:flex;flex-direction:column;align-items:center;gap:8px;padding:38px 56px;border:2px dashed var(--accent);border-radius:16px;background:var(--panel);font-size:18px}
 .drop-veil svg{width:34px;height:34px;color:var(--accent)}
 .drop-veil span{font-size:13px;color:var(--mute)}
+
+/* progress */
+.job-tray{position:fixed;right:18px;bottom:18px;z-index:45;width:min(360px,calc(100vw - 36px));padding:6px 14px;display:flex;flex-direction:column;box-shadow:0 10px 30px rgba(0,0,0,.45)}
+.job-tray[hidden]{display:none}
+[data-jobs]:not([hidden]){border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--raise)}
+.meter.busy i{animation:busy 1.4s ease-in-out infinite}
+@keyframes busy{0%{margin-left:-35%}100%{margin-left:100%}}
+@media (prefers-reduced-motion:reduce){.meter.busy i{animation:none;margin-left:32%}}

@@ -89,8 +89,8 @@ def beat_match(cuts: list[float], beats: list[float], bpm: float) -> dict:
     return {"on_beat": round(float((off <= 0.1).mean()), 3), "by_chance": round(min(1.0, 0.2 * bpm / 60), 3)}
 
 
-def study_video(path: str | Path) -> dict:
-    """Measure one finished video."""
+def study_video(path: str | Path, step=lambda n, what: None) -> dict:
+    """Measure one finished video. `step` is told which of the 3 stages is starting."""
     path = str(path)
     probe = media.ffprobe(Path(path))
     vs = next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"), None)
@@ -100,15 +100,18 @@ def study_video(path: str | Path) -> dict:
     w, h = int(vs["width"]), int(vs["height"])
     if str((vs.get("side_data_list") or [{}])[0].get("rotation", "0")).lstrip("-") in ("90", "270"):
         w, h = h, w
+    step(0, "finding the cuts")
     cuts = find_cuts(path, duration)
     edges = [0.0, *cuts, duration]
     shots = [round(b - a, 3) for a, b in zip(edges[:-1], edges[1:]) if b - a > 0.15]
+    step(1, "measuring colour and light")
     out = {"duration": round(duration, 2), "width": w, "height": h, "cuts": len(cuts), "shots": shots,
            "aspect": "9:16" if h > w * 1.2 else "1:1" if abs(w - h) <= w * 0.2 else "16:9",
            "picture": sample_picture(path, duration), "music": None}
     if any(s.get("codec_type") == "audio" for s in probe.get("streams", [])):
         try:
             from . import music
+            step(2, "listening to the music")
             m = music.analyze_track(path)
             out["music"] = {"bpm": m["bpm"], "vibe": m["vibe"], **beat_match(cuts, m["beats"], m["bpm"])}
         except Exception as e:  # silent or unreadable audio: the picture measurements still count
@@ -141,9 +144,10 @@ def learn(source: str | Path, progress: Progress = lambda *a: None) -> dict:
         if row and abs(row["mtime"] - mtime) < 1:
             unchanged += 1
             continue
-        progress(i, len(files), f"Studying {f.name} ({i + 1} of {len(files)})")
+        label = f"Studying {f.name} ({i + 1} of {len(files)})"
+        progress(i * 3, len(files) * 3, label)
         try:
-            stats, err = study_video(f), None
+            stats, err = study_video(f, lambda n, what: progress(i * 3 + n, len(files) * 3, f"{label} · {what}")), None
             studied += 1
         except Exception as e:
             stats, err = None, str(e)[:300]
@@ -152,7 +156,7 @@ def learn(source: str | Path, progress: Progress = lambda *a: None) -> dict:
             con.execute("INSERT INTO style_videos(path, title, mtime, stats, error) VALUES (?,?,?,?,?) "
                         "ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime, stats=excluded.stats, error=excluded.error",
                         (str(f), f.stem, mtime, db.dumps(stats) if stats else None, err))
-    progress(len(files), len(files), "Style updated")
+    progress(len(files) * 3, len(files) * 3, "Style updated")
     return {"videos": len(files), "studied": studied, "unchanged": unchanged, "errors": errors, "profile": profile()}
 
 

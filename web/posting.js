@@ -186,6 +186,7 @@ export function install(ctx) {
           <div class="row-sw"><span><b style="font-weight:500">Captions in the picture</b><br><span class="dim" style="font-size:12px">Burned in, for Reels and Shorts</span></span><button class="switch" role="switch" id="scCaptions" aria-checked="${s.captions}" aria-label="Captions in the picture"></button></div>
           <div class="row-sw"><span><b style="font-weight:500">Spoken voiceover</b><br><span class="dim" style="font-size:12px">${vs.engine ? `${esc(vs.name)}. Music and camera sound dip under each line.` : esc(vs.why)}</span></span><button class="switch" role="switch" id="scVoice" aria-checked="${s.voice && !!vs.engine}" aria-label="Spoken voiceover" ${vs.engine ? '' : 'disabled'}></button></div>
           ${vs.piper && !vs.voice ? `<button class="btn sm" id="scVoiceGet">${vs.engine ? 'Get the better offline voice' : 'Set up the voice'} (one ${vs.download_mb} MB download)</button>` : ''}
+          <div data-jobs="voice story" hidden></div>
           <span class="dim" style="font-size:11.5px">The narrated version is saved as a new story with its own post pack. This one is kept as it is.</span>
         </div>
       </div>`;
@@ -236,6 +237,7 @@ export function install(ctx) {
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow">${c.heard ? `${c.a} A-roll · ${c.b} B-roll` : 'For video essays and documentaries'}${todo && c.heard ? ` · ${todo} not listened to yet` : ''}</span><h1>A-roll &amp; B-roll</h1></div>
         <span style="display:flex;gap:8px">${sp.ready && todo ? `<button class="btn" id="rlListen">Listen to ${plural(todo, 'clip')}</button>` : ''}<button class="btn primary" id="rlCut" ${d.a.length ? '' : 'disabled'} title="A timeline file for DaVinci Resolve: the talking on one track, B-roll cutaways above it">Rough cut for Resolve</button></span></div>
+      <div data-jobs="listen speech" hidden></div>
       <div class="ai-note">${ICON.spark}<span>A-roll is footage where someone is talking: it carries the story. B-roll is what you show over it. The app listens to each clip on this PC, writes down what is said, and sorts the clips. Type a topic to find where it is talked about, and which B-roll shows it. Speech recognition makes mistakes, so treat the words as a guide.</span></div>
       ${sp.ready ? '' : `<div class="panel pad stack"><b style="font-weight:500">Listening is not set up yet</b><span class="dim">${esc(sp.why)}</span>${sp.packages ? `<button class="btn primary" id="rlInstall" style="align-self:flex-start">Set up listening (one ${sp.download_mb} MB download)</button>` : ''}</div>`}
       <form class="rl-bar" id="rlForm"><input class="input" id="rlTopic" maxlength="200" placeholder="A topic, e.g. the glacier, wildfire season, how we built the cabin" value="${esc(r.topic)}">
