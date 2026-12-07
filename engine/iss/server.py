@@ -427,6 +427,14 @@ def playlists_clear():
     return {"removed": playlists.clear()}
 
 
+@app.get("/api/playlists/suggest")
+def playlists_suggest(days: int = 7):
+    """Playlists with songs added while you were filming that the music library does not hold yet."""
+    from . import playlists
+    playlists.match()
+    return {"days": max(0, min(60, days)), "playlists": playlists.suggest(days)}
+
+
 @app.get("/api/playlists/footage")
 def playlists_footage(days: int = 3):
     """Playlist songs added while you were filming, with how much was shot around each."""
@@ -1276,6 +1284,8 @@ class StoryEditIn(BaseModel):
     sync: str | None = None
     camera_sound: bool = True
     songs: str | None = None       # one | several
+    bars: bool | None = None       # cinema bars top and bottom; left out = as the video has them
+    even: bool | None = None       # each clip nudged toward the others in colour; left out = as the video has it
     music_in: str | None = None
     music_out: str | None = None
     sfx: list[dict] | None = None  # effects you placed: {key, at, length, volume}
@@ -1525,6 +1535,27 @@ def story_length(story_id: int, body: LengthIn):
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
+
+
+class TouchIn(BaseModel):
+    mood: str | None = None     # a key of story.MOODS ("" = natural); left out = as the video has it
+    bars: bool | None = None    # cinema bars top and bottom
+    even: bool | None = None    # nudge each clip toward the others in colour and contrast
+
+
+@app.get("/api/moods")
+def moods():
+    return [{"key": k, "name": v} for k, v in story.MOODS.items()]
+
+
+@app.post("/api/stories/{story_id}/touchup")
+def story_touch_up(story_id: int, body: TouchIn):
+    """The same video with a mood, the clips evened out, and/or cinema bars. Made as a new version."""
+    try:
+        plan = story.touch_up(story_id, body.mood, body.bars, body.even)
+    except ValueError as e:
+        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    return jobs.submit("story", f"Story · {plan['title']} (touched up)", lambda p: story.render_story(plan, p))
 
 
 class FreshIn(BaseModel):

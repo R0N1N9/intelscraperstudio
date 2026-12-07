@@ -719,3 +719,51 @@ def test_a_story_is_regenerated_in_the_order_it_was_shot(home, cards, tmp_path):
     assert c.post(f"/api/stories/{sid}/refresh", json={"how": "sideways"}).status_code == 400
     assert c.post("/api/stories/99999/refresh", json={}).status_code == 404
     assert c.get("/api/stories").json()[0]["songs"] == []
+
+
+def test_a_story_is_touched_up(home, cards, tmp_path):
+    import shutil
+
+    import numpy as np
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from iss import analyze as an
+    from iss import server
+    drive = tmp_path / "drive"
+    shutil.copytree(cards["sony"], drive)
+    story.drive_pipeline(drive, stories=False)
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND status='analyzed' ORDER BY id")]
+    first = story.render_story(story.plan_from_edit(None, {"title": "Day", "segments": [
+        {"clip_id": ids[0], "start": 0, "length": 2, "words": [{"text": "Hello", "role": "title"}]}, {"clip_id": ids[2], "start": 0.5, "length": 1.5}]}))
+    import cv2
+    with db.session() as con:   # make one clip's picture flat and grey, as a dull phone shot beside a punchy one
+        thumb = con.execute("SELECT thumb FROM clips WHERE id=?", (ids[2],)).fetchone()[0]
+    cv2.imwrite(thumb, np.full((180, 320, 3), 120, np.uint8) + np.random.default_rng(1).integers(0, 6, (180, 320, 3), dtype=np.uint8))
+    plan = story.touch_up(first["id"], "moody", True, True)
+    shots = [s for sc in plan["scenes"] for s in sc["segments"]]
+    assert [(s["clip_id"], s["start"], s["length"]) for s in shots] == [(ids[0], 0, 2), (ids[2], 0.5, 1.5)] and shots[0]["words"]
+    assert plan["render"]["look"] == "moody" and plan["render"]["bars"] and plan["render"]["even"]
+    assert plan["notes"][0].startswith("Touched up") and "Mood: Moody" in plan["notes"] and any("Cinema bars" in n for n in plan["notes"])
+    assert any(s.get("grade") for s in shots)      # the blurred clip is flatter than the other: one is nudged
+    made = story.render_story(plan)
+
+    def top_and_middle(path):   # brightness of the top rows and of the middle, half a second in
+        f, _ = an.read_frames(path, 64, 36, 1.0)
+        h = f.shape[1]
+        return float(np.mean(f[2][: h // 12])), float(np.mean(f[2][h // 3: 2 * h // 3]))
+    top, mid = top_and_middle(made["path"])
+    assert top < 20 and mid > 40                       # black bars over a picture that is still there
+    assert top_and_middle(first["path"])[0] > 40
+    keep = story.touch_up(made["id"])                   # nothing asked: everything stays as it was
+    assert keep["render"]["look"] == "moody" and keep["render"]["bars"]
+    off = story.touch_up(made["id"], "", False, False)
+    assert off["render"]["look"] is None and not off["render"]["bars"] and not off["render"]["even"]
+    with pytest.raises(ValueError):
+        story.touch_up(first["id"], "sepia-ish")
+    c = TestClient(server.app)
+    assert c.post(f"/api/stories/{first['id']}/touchup", json={"mood": "nope"}).status_code == 400
+    assert c.post("/api/stories/99999/touchup", json={}).status_code == 404
+    assert {"key": "golden", "name": story.MOODS["golden"]} in c.get("/api/moods").json()
+

@@ -221,7 +221,7 @@ def test_playlists_from_a_spotify_data_export(tmp_path, home):
     (folder / "Playlist1.json").write_text(json.dumps(export), encoding="utf-8")
     (folder / "Userdata.json").write_text("{}", encoding="utf-8")
     r = playlists.import_export(tmp_path / "my_spotify_data")
-    assert r == {"playlists": 2, "songs": 3, "new": 3, "dated": 3, "in_library": 2}
+    assert {k: r[k] for k in ("playlists", "songs", "new", "dated", "in_library")} == {"playlists": 2, "songs": 3, "new": 3, "dated": 3, "in_library": 2} and r["source"] == "spotify-export"
     assert playlists.import_export(tmp_path / "my_spotify_data")["new"] == 0          # reading it again adds nothing
     with zipfile.ZipFile(tmp_path / "data.zip", "w") as z:
         z.write(folder / "Playlist1.json", "Spotify Account Data/Playlist1.json")
@@ -253,4 +253,48 @@ def test_playlists_from_a_spotify_data_export(tmp_path, home):
         assert c.post("/api/playlists/video", json={"song": 99999}).status_code == 404
         assert c.post("/api/playlists/video", json={"song": mine["id"], "days": 0}).status_code == 400
         assert c.delete("/api/playlists").json() == {"removed": 3} and c.get("/api/playlists").json()["songs"] == 0
+
+
+def test_playlists_from_soundify(tmp_path, home):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from iss import db, playlists, server, story
+
+    root = tmp_path / "Soundify"
+    folder = root / "Idaho trip"
+    folder.mkdir(parents=True)
+    synth_song(folder / "001 Someone - Morning Drive.wav", bpm=120, seconds=30)
+    tracks = [
+        {"position": 1, "file": "001 Someone - Morning Drive.wav", "status": "downloaded", "title": "Morning Drive", "artists": ["Someone"],
+         "album": "A", "added_at": "2025-07-04T18:30:00Z", "spotify_id": "abc123", "spotify_url": "https://open.spotify.com/track/abc123"},
+        {"position": 2, "file": None, "status": "not_downloaded", "title": "Not Here", "artists": ["Nobody", "Else"], "album": "B",
+         "added_at": "2025-07-05T09:00:00Z", "spotify_id": "zzz999"},
+        {"position": 3, "file": "../../outside.wav", "status": "exists", "title": "Odd", "artists": [], "added_at": None, "spotify_id": "bad id"}]
+    (folder / "soundify_playlist.json").write_text(json.dumps({"format": "soundify-playlist", "version": 1, "playlist": {
+        "name": "Idaho trip", "added_at_precision": "second"}, "tracks": tracks}))
+    rows = playlists.read_soundify(root)
+    assert [r["title"] for r in rows] == ["Morning Drive", "Not Here", "Odd"]
+    assert rows[0]["file"].endswith("Morning Drive.wav") and rows[0]["added_at"] == "2025-07-04T18:30:00Z" and rows[0]["uri"] == "spotify:track:abc123"
+    assert rows[1]["artist"] == "Nobody, Else" and rows[1]["file"] is None and rows[2]["file"] is None and rows[2]["uri"] is None
+    assert playlists.read_soundify(tmp_path) is None and playlists.read_soundify(folder)[0]["title"] == "Morning Drive"
+    got = playlists.import_export(root)
+    assert got["source"] == "soundify" and got["songs"] == 3 and got["exact_times"] == 2 and got["audio_files"] == 1 and got["audio_folder"] == str(root)
+    assert playlists.import_export(root)["new"] == 0
+    with db.session() as con:
+        for n, (kind, when) in enumerate([("video", "2025-07-04T20:00:00+00:00"), ("video", "2025-07-05T08:00:00+00:00"), ("video", "2025-07-03T01:00:00+00:00")]):
+            con.execute("INSERT INTO clips (hash, path, kind, recorded_at) VALUES (?, ?, ?, ?)", (f"h{n}", f"/nowhere/{n}", kind, when))
+    foot = {s["title"]: s for s in playlists.footage(0)}       # an exact time: twelve hours either side of it
+    assert foot["Morning Drive"]["videos"] == 1 and foot["Not Here"]["videos"] == 1 and "Odd" not in foot
+    want = playlists.suggest(1)
+    assert want[0]["name"] == "Idaho trip" and want[0]["missing_while_filming"] == 2 and want[0]["examples"][0]["title"]
+    from iss import music
+    music.import_folder(folder)
+    playlists.match()
+    july = playlists._ts("2025-07-04")
+    assert story.pick_track(20, when=(july, july + 86400))["playlist"]["name"] == "Idaho trip"
+    assert playlists.suggest(1)[0]["missing_while_filming"] == 1
+    with TestClient(server.app) as c:
+        assert c.get("/api/playlists/suggest").json()["playlists"][0]["name"] == "Idaho trip"
 

@@ -3,7 +3,7 @@
 export function install(ctx) {
   const { $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS } = ctx;
 
-  const LOOK_NAMES = { '': 'Natural', warm: 'Warm', cool: 'Cool', vivid: 'Vivid', bw: 'Black & white' };
+  const LOOK_NAMES = { '': 'Natural', polish: 'Polished', golden: 'Golden hour', moody: 'Moody', cinema: 'Cinema (teal and warm)', faded: 'Faded film', dreamy: 'Dreamy', crisp: 'Crisp', vivid: 'Vivid', warm: 'Warm', cool: 'Cool', bw: 'Black & white', film: 'Black & white film' };
   const ASPECT_NAMES = { '16:9': 'Widescreen 16:9', '9:16': 'Vertical 9:16', '1:1': 'Square 1:1' };
   const SYNC_NAMES = { ...Object.fromEntries(SYNCS.map(([k, n]) => [k, n])), off: 'Ignore the beat', loose: 'Nudge onto nearby beats', tight: 'Every cut on a beat' };
   const thumbOf = (p) => `/api/posts/${p.id}/thumb?v=${encodeURIComponent(p.thumb || '')}`;
@@ -55,7 +55,7 @@ export function install(ctx) {
       segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), speed: s.speed || 1, label: sc.label, words: s.words || [] }))),
       track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
-      aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', sync: plan.sync || 'off',
+      aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
       camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
       music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
@@ -210,6 +210,7 @@ export function install(ctx) {
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
         <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Cancel</a><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
+        <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
         <button class="btn sm key" id="edFresh" title="A fresh version of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed.">Regenerate…</button>
         <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. It is made as a new version from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
@@ -258,7 +259,9 @@ export function install(ctx) {
         <div class="panel pad stack ed-side">
           <div class="field"><label for="edTitle">Title</label><input class="input" id="edTitle" maxlength="100" value="${esc(e.title)}"></div>
           <div class="field"><label for="edAspect">Format</label><select class="input" id="edAspect">${Object.entries(ASPECT_NAMES).map(([k, n]) => `<option value="${k}" ${e.aspect === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-          <div class="field"><label for="edLook">Look</label><select class="input" id="edLook">${Object.entries(LOOK_NAMES).map(([k, n]) => `<option value="${k}" ${e.look === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field"><label for="edLook">Mood</label><select class="input" id="edLook">${Object.entries(LOOK_NAMES).map(([k, n]) => `<option value="${k}" ${e.look === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="edEven" ${e.even ? 'checked' : ''}> Match the clips to each other</label>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="edBars" ${e.bars ? 'checked' : ''}> Cinema bars (2.39:1)</label></div>
           <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select></div>
           <div class="field"><label for="edSync">Cuts and the beat</label><select class="input" id="edSync" ${e.track_id ? '' : 'disabled'}>${Object.entries(SYNC_NAMES).map(([k, n]) => `<option value="${k}" ${e.sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <span class="dim" style="font-size:11.5px">Anything but “Ignore the beat” moves your cut points onto the song’s beats, so lengths may shift a little.</span></div>
@@ -366,6 +369,9 @@ export function install(ctx) {
     $('#edTitle').oninput = (ev) => (e.title = ev.target.value);
     $('#edAspect').onchange = (ev) => (e.aspect = ev.target.value);
     $('#edLook').onchange = (ev) => (e.look = ev.target.value);
+    $('#edEven').onchange = (ev) => (e.even = ev.target.checked);
+    $('#edBars').onchange = (ev) => (e.bars = ev.target.checked);
+    $('#edTouch').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a touch-up is made from the saved one'); window.touchDialog(s.id, s.title, { look: e.look, bars: e.bars, even: e.even }); } catch (err) { toast(err.message); } };
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); };
     cutWire(e);
     $('#edSync').onchange = (ev) => (e.sync = ev.target.value);
@@ -391,7 +397,7 @@ export function install(ctx) {
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
-        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text) })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text) })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, bars: !!e.bars, even: !!e.even, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
         toast('Rendering the new version. It appears on the Stories screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }

@@ -35,7 +35,23 @@ PHOTO_HOLD_MAX = 10.0  # the longest a photo is held when you set the time yours
 PACE = {"fast": (1.2, 2.2, 3.5), "normal": (MIN_SEG, BASE_SEG, MAX_SEG), "slow": (3.0, 6.0, 8.0)}
 SIZES = {"16:9": (W, H), "9:16": (1080, 1920), "1:1": (1080, 1080)}
 LOOKS = {"bw": "hue=s=0", "vivid": "eq=saturation=1.3:contrast=1.05",
-         "warm": "colorbalance=rs=0.08:gs=0.02:bs=-0.08", "cool": "colorbalance=rs=-0.07:bs=0.08"}
+         "warm": "colorbalance=rs=0.08:gs=0.02:bs=-0.08", "cool": "colorbalance=rs=-0.07:bs=0.08",
+         # moods: light grades, each a small nudge so footage straight from the camera still looks like itself
+         "polish": "eq=contrast=1.04:saturation=1.06,unsharp=3:3:0.3",
+         "golden": "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rh=0.04:bh=-0.05,eq=saturation=1.08:contrast=1.03",
+         "moody": "eq=contrast=1.08:saturation=0.84:gamma=0.95,colorbalance=bs=0.04:rh=-0.02",
+         "cinema": "colorbalance=rs=-0.05:bs=0.07:rh=0.06:bh=-0.06,eq=contrast=1.06:saturation=1.04",
+         "faded": "eq=contrast=0.92:brightness=0.025:saturation=0.88,colorbalance=rs=0.02:bs=0.02",
+         "dreamy": "eq=contrast=0.96:saturation=1.1:gamma=1.05,colorbalance=rm=0.03:bm=0.02",
+         "crisp": "eq=contrast=1.07:saturation=1.02,colorbalance=bh=0.03,unsharp=5:5:0.4",
+         "film": "hue=s=0,eq=contrast=1.12:gamma=0.97"}
+MOODS = {"": "Natural, as it came out of the camera", "polish": "Polished: a touch more contrast and colour",
+         "golden": "Golden hour: warm and sunny", "moody": "Moody: darker, muted, a little cool",
+         "cinema": "Cinema: teal shadows, warm highlights", "faded": "Faded: soft, low contrast, like old film",
+         "dreamy": "Dreamy: bright and soft", "crisp": "Crisp: clean, sharp, slightly cool",
+         "vivid": "Vivid: strong colour", "warm": "Warm", "cool": "Cool", "bw": "Black and white",
+         "film": "Black and white film: deeper contrast"}
+BARS_SHAPE = 2.39     # cinema widescreen: black bars top and bottom bring a 16:9 picture to this
 SCENE_FADE = 0.35
 SCENE_MOVE_M = 500
 # Photo formats FFmpeg can read directly. Raw files (ARW, DNG) are left out of stories for now.
@@ -182,8 +198,8 @@ def pick_track(duration: float, track_id: int | None = None, vibe: str | None = 
         uses_ = song_uses()
         have = {t["id"]: t for t in ts}
         near = [r for r in near if r["track_id"] in have]
-        if near:    # the nearest in time, and among equals the one your videos have used least
-            r = min(near, key=lambda r: (len(uses_.get(r["track_id"], [])), r["days_away"]))
+        if near:    # the closest in time (in steps of three days), and among those the one your videos have used least
+            r = min(near, key=lambda r: (int(r["days_away"] // 3), len(uses_.get(r["track_id"], [])), r["days_away"]))
             return {**have[r["track_id"]], "playlist": {"name": r["playlist"], "added_on": r["added_on"]}}
     long_enough = [t for t in ts if t["duration"] >= duration]
     if tempo is None:
@@ -1768,10 +1784,15 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
         if speed != 1 or not _has_audio(seg["path"]):  # a slowed or sped-up shot plays without its own sound
             inputs += silence
             audio = "1:a:0"
+    if look.get("even") and seg.get("grade"):   # first each clip toward the others, then the mood over all of them
+        vf.append(seg["grade"])
     if look.get("look") in LOOKS:
         vf.append(LOOKS[look["look"]])
-    elif seg.get("grade"):
+    elif seg.get("grade") and not look.get("even"):
         vf.append(seg["grade"])
+    bar = int((H - W / BARS_SHAPE) / 2) if look.get("bars") else 0
+    if bar > 8:     # only a picture less wide than cinema widescreen gets bars
+        vf.append(f"drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill")
     words = clean_words(seg.get("words"))
     if words:   # drawn before the fades, so the words fade with the picture
         out.with_suffix(".ass").write_text(_words_ass(words, W, H, n), encoding="utf-8")
@@ -2504,6 +2525,75 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True, 
     return plan
 
 
+def even_grades(plan: dict) -> int:
+    """Give each shot a small correction toward the middle of the video's own colour and contrast, so the clips sit
+    together. Returns how many shots were corrected. Goes by each clip's thumbnail; reads no video."""
+    import numpy as np
+
+    from . import style
+    shots = [s for sc in plan["scenes"] for s in sc["segments"]]
+    ids = sorted({s["clip_id"] for s in shots})
+    if not ids:
+        return 0
+    with db.session() as con:
+        rows = db.rows(con.execute(f"SELECT id, kind, path, thumb FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids))
+    pics = {c["id"]: c["thumb"] if c["kind"] == "video" else c["path"] for c in rows}
+    stats = {}
+    for i, p in pics.items():
+        try:
+            import cv2
+            img = cv2.imread(p, cv2.IMREAD_COLOR) if p else None
+            if img is not None:
+                stats[i] = style.picture_stats(cv2.resize(img, (style.SW, style.SH), interpolation=cv2.INTER_AREA))
+        except Exception:  # noqa: BLE001 - a clip with no readable picture is left as it is
+            continue
+    if len(stats) < 2:
+        return 0
+    target = {"picture": {k: float(np.median([s[k] for s in stats.values()])) for k in ("saturation", "contrast")}}
+    n = 0
+    for s in shots:
+        s["grade"] = style.grade_for(pics.get(s["clip_id"]), target) if s["clip_id"] in stats else None
+        n += bool(s["grade"])
+    return n
+
+
+def touch_up(story_id: int, mood: str | None = None, bars: bool | None = None, even: bool | None = None) -> dict:
+    """A plan for the same video, touched up: a mood (a light grade over all of it), the clips evened out toward each
+    other, and/or cinema bars. Cuts, order, song and words stay exactly as they are. None leaves a thing as it was."""
+    if mood is not None and mood not in MOODS:
+        raise ValueError(f"mood must be one of {', '.join(k or 'natural' for k in MOODS)}")
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not src or not src.get("plan"):
+        raise ValueError("No such story")
+    old = src["plan"]
+    r = old.get("render") or {}
+    was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
+    if not was:
+        raise ValueError("This story has no clips to go by")
+    segs = [{"clip_id": s["clip_id"], "start": float(s.get("start") or 0), "length": float(s["length"]),
+             "speed": clean_speed(s.get("speed")), **({"words": s["words"]} if s.get("words") else {})} for s in was]
+    lanes = [{"start": t.get("start") or 0, "end": t.get("end"), "track_id": t["id"], "offset": t.get("offset")}
+             for t in old.get("tracks") or []]     # every song where it was, from the same place in it
+    look = r.get("look") if mood is None else (mood or None)
+    plan = plan_from_edit(story_id, {
+        "segments": segs, "music": lanes, "sync": "off", "aspect": r.get("aspect"), "look": look,
+        "camera_sound": r.get("camera_sound", True), "bars": bars, "even": even, "sfx_auto": bool(old.get("sfx"))})
+    plan["sync"], plan["lanes"] = old.get("sync"), bool(old.get("lanes"))
+    notes = []
+    if plan["render"]["even"]:
+        n = even_grades(plan)
+        notes.append(f"{n} of {len(segs)} shots nudged toward the others in colour and contrast" if n
+                     else "The clips already sit close together in colour and contrast")
+    if look:
+        notes.append(f"Mood: {MOODS.get(look, look).split(':')[0]}")
+    if plan["render"]["bars"]:
+        W, H = SIZES[plan["render"]["aspect"]]
+        notes.append("Cinema bars top and bottom (2.39:1)" if (H - W / BARS_SHAPE) / 2 > 8 else "No cinema bars: this shape is not widescreen")
+    plan["notes"] = ["Touched up: the cuts, the order and the music are unchanged", *notes]
+    return plan
+
+
 FRESH = {"cuts": "the same footage, with the cuts retimed", "more": "more footage from around that time",
          "both": "retimed cuts and more footage from around that time"}
 FRESH_HOURS = 6.0      # how far from the story's own footage "around that time" reaches
@@ -2952,6 +3042,8 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
             "tracks": tracks, "sfx": effects, "lanes": lanes is not None,
             "render": {"aspect": aspect, "look": look, "camera_sound": camera_sound,
+                       "bars": bool(old_render.get("bars")) if edit.get("bars") is None else bool(edit["bars"]),
+                       "even": bool(old_render.get("even")) if edit.get("even") is None else bool(edit["even"]),
                        "shutter": bool(old_render.get("shutter")) if edit.get("shutter") is None else bool(edit["shutter"]),
                        "music_in": music_in, "music_out": music_out},
             "mode": old.get("mode", "recommended"), "sync": sync if track else None, "edited_from": story_id,

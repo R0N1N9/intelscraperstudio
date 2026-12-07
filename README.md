@@ -433,6 +433,14 @@ it before you paste it if that matters.
 - Music library → *Playlists from Spotify* → **Songs added while you were filming** lists each playlist song
   with the videos and photos shot within a few days of the day it was added, and makes a video of that
   footage with that song (or, when the song is not in the library, with one you pick).
+- The same panel reads **Soundify**'s folder (`soundify_library.json` / `soundify_playlist.json`): playlists with
+  the time each song was added, and the audio files it saved, which can be added to the music library.
+  **Playlists worth adding** lists playlists whose songs were added while you were filming but are not in the
+  library yet. Nothing is downloaded by this app. A video's song is, by default, the library song added to a
+  playlist closest to when its footage was shot.
+- **Touch up** (on a story and in the editor) makes a new version of the same cut with a mood (Polished, Golden
+  hour, Moody, Cinema, Faded, Dreamy, Crisp and more: light colour grades), the clips matched to each other in
+  colour and contrast, and optional 2.39:1 cinema bars. The default stays natural, as it came out of the camera.
 - Stories can be filtered by the song they use. **Regenerate** (on a story and in the editor) makes a fresh
   version with the same song: the cuts retimed, more footage from around that time, or both, always in the
   order it was filmed.

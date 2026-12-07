@@ -29,6 +29,10 @@ _DROP = re.compile(r"\s*[\(\[][^\)\]]*(remaster|version|edit|feat|with|live|mono
 def _table() -> None:
     with db.session() as con:
         con.execute(SCHEMA)
+        have = {r[1] for r in con.execute("PRAGMA table_info(playlist_songs)")}
+        for col in ("added_at", "file"):    # the exact time of the add and the audio file, when Soundify gives them
+            if col not in have:
+                con.execute(f"ALTER TABLE playlist_songs ADD COLUMN {col} TEXT")
 
 
 def norm(s: str | None) -> str:
@@ -62,9 +66,77 @@ def _rows(data) -> list[dict]:
     return out
 
 
-def read_export(path: str | Path) -> list[dict]:
-    """Every song of every playlist in a Spotify data export: a folder, a .zip, or one Playlist file."""
+SOUNDIFY_LIBRARY, SOUNDIFY_PLAYLIST = "soundify_library.json", "soundify_playlist.json"
+AUDIO = {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".aac", ".aiff", ".aif"}
+
+
+def _soundify_song(t: dict, playlist: str, folder: Path) -> dict | None:
+    if not isinstance(t, dict) or not t.get("title"):
+        return None
+    sid = str(t.get("spotify_id") or "")
+    artists = t.get("artists")
+    f = None
+    if t.get("file"):
+        try:
+            cand = Path(str(t["file"]))
+            cand = cand if cand.is_absolute() else folder / cand
+            if cand.suffix.lower() in AUDIO and cand.is_file():
+                f = str(cand)
+        except (OSError, ValueError):
+            f = None
+    at = str(t.get("added_at") or "")
+    return {"playlist": str(playlist or "Playlist")[:200], "title": str(t["title"])[:300],
+            "artist": (", ".join(str(a) for a in artists) if isinstance(artists, list) else str(artists or ""))[:300],
+            "album": str(t.get("album") or "")[:300],
+            "uri": f"spotify:track:{sid}" if re.fullmatch(r"[A-Za-z0-9]+", sid) else None,
+            "added_on": _day(at), "added_at": at if re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", at) and t.get("_exact") else None, "file": f}
+
+
+def read_soundify(path: str | Path) -> list[dict] | None:
+    """The playlists Soundify saved: its folder (soundify_library.json, or a soundify_playlist.json in each playlist
+    folder), one playlist folder, or one of those files. None when there is nothing of Soundify's there."""
     p = Path(path)
+    files: list[Path] = []
+    if p.is_file() and p.name in (SOUNDIFY_LIBRARY, SOUNDIFY_PLAYLIST):
+        files = [p]
+    elif p.is_dir():
+        if (p / SOUNDIFY_PLAYLIST).is_file():
+            files = [p / SOUNDIFY_PLAYLIST]
+        else:
+            files = sorted(p.glob(f"*/{SOUNDIFY_PLAYLIST}")) or ([p / SOUNDIFY_LIBRARY] if (p / SOUNDIFY_LIBRARY).is_file() else [])
+    if not files:
+        return None
+    rows: list[dict] = []
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("format") == "soundify-library":
+            for t in data.get("songs") or []:
+                if isinstance(t, dict):
+                    r = _soundify_song({**t, "_exact": t.get("added_at_precision") == "second"}, t.get("playlist"), f.parent)
+                    rows += [r] if r else []
+        elif data.get("format") == "soundify-playlist":
+            info = data.get("playlist") if isinstance(data.get("playlist"), dict) else {}
+            for t in data.get("tracks") or []:
+                if isinstance(t, dict):
+                    r = _soundify_song({**t, "_exact": info.get("added_at_precision") == "second"}, info.get("name"), f.parent)
+                    rows += [r] if r else []
+    return rows
+
+
+def read_export(path: str | Path) -> list[dict]:
+    """Every song of every playlist in a Spotify data export (a folder, a .zip, or one Playlist file), or in the
+    folder Soundify saves playlists to."""
+    p = Path(path)
+    sound = read_soundify(p)
+    if sound is not None:
+        if not sound:
+            raise ValueError("Soundify's files there list no songs")
+        return sound
     texts: list[str] = []
     if p.is_file() and p.suffix.lower() == ".zip":
         with zipfile.ZipFile(p) as z:
@@ -130,12 +202,24 @@ def import_export(path: str | Path) -> dict:
     _table()
     with db.session() as con:
         before = con.execute("SELECT COUNT(*) FROM playlist_songs").fetchone()[0]
-        con.executemany("INSERT OR IGNORE INTO playlist_songs (playlist, title, artist, album, uri, added_on) VALUES (?,?,?,?,?,?)",
-                        [(r["playlist"], r["title"], r["artist"], r["album"], r["uri"], r["added_on"]) for r in rows])
+        # a song with no date is not caught by the table's own rule against repeats, so it is checked here
+        con.executemany("INSERT OR IGNORE INTO playlist_songs (playlist, title, artist, album, uri, added_on) "
+                        "SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM playlist_songs WHERE playlist=? AND title=? AND artist=? AND added_on IS ?)",
+                        [(r["playlist"], r["title"], r["artist"], r["album"], r["uri"], r["added_on"],
+                          r["playlist"], r["title"], r["artist"], r["added_on"]) for r in rows])
         after = con.execute("SELECT COUNT(*) FROM playlist_songs").fetchone()[0]
+        # what Soundify knows beyond the day: the time of the add, the audio file it saved, the Spotify id
+        con.executemany("UPDATE playlist_songs SET added_at=COALESCE(?, added_at), file=COALESCE(?, file), uri=COALESCE(uri, ?) "
+                        "WHERE playlist=? AND title=? AND artist=? AND added_on IS ?",
+                        [(r.get("added_at"), r.get("file"), r["uri"], r["playlist"], r["title"], r["artist"], r["added_on"])
+                         for r in rows if r.get("added_at") or r.get("file")])
     matched = match()
+    files = sorted({r["file"] for r in rows if r.get("file")})
     return {"playlists": len({r["playlist"] for r in rows}), "songs": len(rows), "new": after - before,
-            "dated": sum(1 for r in rows if r["added_on"]), "in_library": matched}
+            "dated": sum(1 for r in rows if r["added_on"]), "in_library": matched,
+            "source": "soundify" if any("file" in r for r in rows) else "spotify-export",
+            "exact_times": sum(1 for r in rows if r.get("added_at")), "audio_files": len(files),
+            "audio_folder": str(Path(path) if Path(path).is_dir() else Path(path).parent) if files else None}
 
 
 def clear() -> int:
@@ -148,6 +232,19 @@ def _ts(day: str) -> float:
     return datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
 
 
+def _added(r: dict) -> tuple[float, float]:
+    """When a song was added, as a stretch of time: the exact moment when it is known, else that whole day."""
+    if r.get("added_at"):
+        try:
+            t = datetime.fromisoformat(str(r["added_at"]).replace("Z", "+00:00"))
+            t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+            return t, t
+        except ValueError:
+            pass
+    t = _ts(r["added_on"])
+    return t, t + 86400
+
+
 def around(start: float, end: float, days: int = DAYS) -> list[dict]:
     """Playlist songs added between `days` before the footage starts and `days` after it ends, nearest first."""
     _table()
@@ -155,7 +252,8 @@ def around(start: float, end: float, days: int = DAYS) -> list[dict]:
         rows = db.rows(con.execute("SELECT * FROM playlist_songs WHERE added_on IS NOT NULL"))
     out = []
     for r in rows:
-        t = _ts(r["added_on"]) + 43200
+        a, b = _added(r)
+        t = (a + b) / 2
         gap = max(0.0, start - t, t - end) / 86400
         if gap <= days:
             out.append({**r, "days_away": round(gap, 1), "link": link(r["uri"])})
@@ -165,9 +263,39 @@ def around(start: float, end: float, days: int = DAYS) -> list[dict]:
 FOOTAGE_DAYS = 3    # footage counts as shot "around" a song when it is within this many days of the day it was added
 
 
-def _window(day: str, days: int) -> tuple[float, float]:
-    t = _ts(day)
-    return t - days * 86400, t + (days + 1) * 86400
+def _window(r: dict, days: int) -> tuple[float, float]:
+    a, b = _added(r)
+    if b - a < 1:   # an exact time: "the same day" is the twelve hours either side of it
+        a, b = a - 43200, b + 43200
+    return a - days * 86400, b + days * 86400
+
+
+def suggest(days: int = 7) -> list[dict]:
+    """Playlists worth having in the music library: those with songs added while you were filming that the library
+    does not hold yet. Most such songs first."""
+    near = {s["id"]: s for s in footage(days)}
+    _table()
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, playlist, title, artist, uri, added_on, track_id FROM playlist_songs"))
+    lists: dict[str, dict] = {}
+    for r in rows:
+        p = lists.setdefault(r["playlist"], {"name": r["playlist"], "songs": 0, "missing": 0, "while_filming": 0,
+                                             "missing_while_filming": 0, "videos": 0, "photos": 0, "first": None, "last": None, "examples": []})
+        p["songs"] += 1
+        p["missing"] += r["track_id"] is None
+        f = near.get(r["id"])
+        if not f:
+            continue
+        p["while_filming"] += 1
+        p["videos"], p["photos"] = max(p["videos"], f["videos"]), max(p["photos"], f["photos"])
+        p["first"] = min(p["first"] or r["added_on"], r["added_on"])
+        p["last"] = max(p["last"] or r["added_on"], r["added_on"])
+        if r["track_id"] is None:
+            p["missing_while_filming"] += 1
+            if len(p["examples"]) < 4:
+                p["examples"].append({"title": r["title"], "artist": r["artist"], "added_on": r["added_on"], "link": link(r["uri"])})
+    out = [p for p in lists.values() if p["missing_while_filming"]]
+    return sorted(out, key=lambda p: (-p["missing_while_filming"], -p["videos"], p["name"]))
 
 
 def footage(days: int = FOOTAGE_DAYS) -> list[dict]:
@@ -185,7 +313,7 @@ def footage(days: int = FOOTAGE_DAYS) -> list[dict]:
     at = [c[0] for c in clips]
     out = []
     for s in songs:
-        a, b = _window(s["added_on"], days)
+        a, b = _window(s, days)
         got = clips[bisect_left(at, a):bisect_right(at, b)]
         if not got:
             continue
@@ -205,7 +333,7 @@ def footage_ids(song_id: int, days: int = FOOTAGE_DAYS, photos: bool = True) -> 
         s = db.row(con.execute("SELECT * FROM playlist_songs WHERE id=?", (song_id,)).fetchone())
         if not s or not s.get("added_on"):
             raise ValueError("No such playlist song")
-        a, b = _window(s["added_on"], days)
+        a, b = _window(s, days)
         ids = [r["id"] for r in con.execute("SELECT id, kind, recorded_at FROM clips WHERE recorded_at IS NOT NULL ORDER BY recorded_at, id")
                if a <= ingest.to_dt(r["recorded_at"]).timestamp() <= b and (photos or r["kind"] == "video")]
     return s, ids
