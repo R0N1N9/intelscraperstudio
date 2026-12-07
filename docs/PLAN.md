@@ -218,3 +218,16 @@ adds the fuller cut-to-music engine, looks and vertical output on top of the sam
   are, not streets: close in, a city is a label and your dots. Files with no position and nothing shot near them
   in time cannot be placed; the app does not guess a place from what a picture looks like. A box cannot cross
   the 180° meridian when drawn by hand.
+- **Shot sorting** uses a handful of written phrases per sort against the vectors content search keeps. It is a
+  rough sort, wrong for some pictures, and "things happening" is judged from a single frame, not from motion.
+- **Camera-move matching** reads moves at about 8 frames a second from a small copy of the picture. A whip pan
+  so fast that neighbouring frames share nothing is inferred from the frames beside it and may be missed. It
+  matches direction only, not speed, and has been checked on generated pans, not on real handheld footage.
+- **Speed in the Resolve export** is written as a Final Cut Pro 7 time-remap filter. It has not been opened in
+  Resolve or Premiere here; if a re-timed shot arrives at normal speed, the in and out points are still right.
+- **The Claude round trip** depends on the reply following the format. The app repairs what it can and names
+  the rest; it cannot judge whether the plan is a good one.
+- **Extend** only draws on footage shot within six hours of the story; a story whose surroundings are used up
+  ends shorter than asked, and says so.
+- **Not built yet:** per-video cut timelines in the Music library, and a cut timeline with speed and music
+  stretches inside the Video editor (the editor still lists shots; speed set elsewhere is carried through).

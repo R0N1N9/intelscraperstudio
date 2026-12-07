@@ -178,6 +178,45 @@ export function install(ctx) {
     e.preventDefault(); stAddCut();
   });
 
+  // Plan it with Claude: the app writes the prompt, you paste it into Claude and paste the reply back.
+  function drawBrief() {
+    const el = $('#fdBrief'); if (!el) return;
+    const b = (f.brief = f.brief || { open: false, wish: '', prompt: '', reply: '', res: null });
+    el.innerHTML = `<details class="br" ${b.open ? 'open' : ''}><summary><b>Plan it with Claude</b> <span class="dim">by copy and paste: describe what you want, paste the prompt into Claude, paste the reply back</span></summary>
+      <div class="stack" style="gap:10px;margin-top:10px">
+        <div class="field"><label for="brWish">1 · What you want (the vibe, the story, the kinds of shots)</label><textarea class="input" id="brWish" rows="3" placeholder="For example: a calm morning in the city. Open wide from the drone, then people and small details, slow motion on the water, the talking part in the middle without music, end on the skyline.">${esc(b.wish)}</textarea></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" id="brMake" type="button">Write the prompt</button><span class="dim" style="font-size:12px">Uses the footage ticked above, the length you set, and your songs. The app sends nothing: you paste it yourself.</span></div>
+        ${b.prompt ? `<div class="field"><label for="brPrompt">2 · Paste this into Claude <span class="dim">(${b.info || ''})</span></label><textarea class="input mono" id="brPrompt" rows="7" readonly style="font-size:11.5px">${esc(b.prompt)}</textarea></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" id="brCopy" type="button">Copy the prompt</button><a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude ↗</a><span class="dim" style="font-size:12px">It holds the file names, the times and places the footage was shot, and any words spoken in it. Read it first if that matters.</span></div>
+        <div class="field"><label for="brReply">3 · Paste Claude’s reply here</label><textarea class="input mono" id="brReply" rows="5" style="font-size:11.5px" placeholder="The whole reply is fine: the app finds the plan in it.">${esc(b.reply)}</textarea></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" id="brCheck" type="button">Check the reply</button>${b.res ? '<button class="btn primary" id="brGo" type="button">Make this video</button>' : ''}</div>
+        <div id="brOut">${b.err ? `<div class="br-warn">${esc(b.err)}</div>` : ''}${b.res ? `<div class="stack" style="gap:6px"><b>${esc(b.res.title)} · ${plural(b.res.shots.length, 'shot')} · ${fmtDur(b.res.seconds)}</b>
+          ${b.res.music.length ? `<span class="dim" style="font-size:12.5px">Music: ${b.res.music.map((m) => `${esc(m.song)} ${fmtDur(m.from)}–${fmtDur(m.to)}`).join(', ')}${b.res.quiet > 0.5 ? ` · ${Math.round(b.res.quiet)} s with the camera’s own sound` : ''}</span>` : '<span class="dim" style="font-size:12.5px">No music: the camera’s own sound plays.</span>'}
+          ${b.res.warnings.map((w) => `<div class="br-warn">${esc(w)}</div>`).join('')}
+          <ol class="br-shots">${b.res.shots.map((s) => `<li><span class="mono">${esc(s.name)}</span> <span class="dim">${s.kind === 'photo' ? 'photo' : `from ${fmtDur(s.start)}`} · ${s.seconds} s${s.speed !== 1 ? ` · ${s.speed}×` : ''}</span>${s.why ? ` — ${esc(s.why)}` : ''}</li>`).join('')}</ol></div>` : ''}</div>` : ''}
+      </div></details>`;
+    const d = $('details', el);
+    d.ontoggle = () => { b.open = d.open; };
+    $('#brWish').oninput = (e) => { b.wish = e.target.value; };
+    $('#brMake').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const st0 = f.st || {};
+        const songs = st0.on && st0.lanes?.length ? [...new Set(st0.lanes.map((x) => x.track_id))] : /^\d+$/.test($('#fdMusic')?.value || '') ? [+$('#fdMusic').value] : null;
+        const r = await api('/find/brief', { method: 'POST', body: { ids: [...f.picked], wish: b.wish, seconds: +$('#fdLen').value || null, songs } });
+        b.prompt = r.prompt; b.res = null; b.err = '';
+        b.info = `${plural(r.clips, 'item')}, ${plural(r.songs, 'song')}, ${r.chars.toLocaleString()} characters${r.left_out ? `; the ${r.left_out} lowest-scored were left out to keep it a comfortable length` : ''}`;
+        drawBrief();
+      } catch (e) { toast(e.message); ev.target.disabled = false; }
+    };
+    if (!b.prompt) return;
+    $('#brCopy').onclick = async () => { try { await navigator.clipboard.writeText(b.prompt); toast('Prompt copied. Paste it into Claude.'); } catch { $('#brPrompt').select(); toast('Could not copy by itself: the text is selected, press Ctrl+C.'); } };
+    $('#brReply').oninput = (e) => { b.reply = e.target.value; };
+    const send = async (make) => api('/find/brief/reply', { method: 'POST', body: { ids: [...f.picked], reply: b.reply, title: ($('#fdTitle')?.value || '') === (f.res?.title || '') ? '' : $('#fdTitle').value, make } });
+    $('#brCheck').onclick = async () => { try { b.res = await send(false); b.err = ''; } catch (e) { b.res = null; b.err = e.message; } drawBrief(); };
+    if ($('#brGo')) $('#brGo').onclick = async (ev) => { ev.target.disabled = true; try { await send(true); toast('Cutting the video as planned. It appears on the Stories screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } ev.target.disabled = false; };
+  }
+
   // What the shots are of: a slider for each sort in the selection, saying how often it shows up.
   const typesSent = () => { const t = Object.fromEntries(Object.entries(f.types || {}).filter(([, v]) => v < 100)); return Object.keys(t).length ? t : null; };
   const typeWord = (v) => v >= 100 ? 'All of them' : v <= 0 ? 'None' : v >= 70 ? 'Most' : v >= 40 ? 'About half' : 'A few';
@@ -270,6 +309,7 @@ export function install(ctx) {
           <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
         <div id="fdTypes"></div>
+        <div id="fdBrief"></div>
         <label class="fd-check"><input type="checkbox" id="fdSpeed" ${f.speed ?? state.status?.config?.story_speed ? 'checked' : ''}> Slow motion and speed-ups where a shot suits them <span class="dim">(slow motion for footage filmed at 50 frames a second or more; long steady moves at double speed)</span></label>
         ${stHtml()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -311,6 +351,7 @@ export function install(ctx) {
     $('#fdPhotos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'photo').map((i) => i.id));
     if ($('#fdIndex')) $('#fdIndex').onclick = async (ev) => { ev.target.disabled = true; try { await api('/find/index', { method: 'POST' }); toast('Looking at your library. Search again when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
     drawTypes();
+    drawBrief();
     stWire();
     $('#fdSpeed').onchange = (e) => { f.speed = e.target.checked; };
     $('#fdMake').onclick = async (ev) => {
@@ -357,10 +398,38 @@ export function install(ctx) {
     const z = Math.min(W / Math.max(0.6, (e - w) * 1.5), H / Math.max(0.6, (my(n) - my(s)) * 1.5));
     f.map = { ...f.map, lon: (w + e) / 2, lat: unmy((my(s) + my(n)) / 2), z: Math.max(W / 360, Math.min(4000, z)) };
   }
+  // The map as a picture to show where you have been: what is on screen now, drawn larger, with a caption under it.
+  async function saveMap() {
+    const el = $('#fdMap');
+    if (!el || !f.geo) return;
+    const box = f.box;
+    f.box = null; f.mapScale = Math.max(1, Math.min(4, 3200 / (el.clientWidth * (window.devicePixelRatio || 1))));
+    paintMap();
+    const t = f.pts || {}, pad = Math.round(el.width * 0.018), bar = Math.round(el.width * 0.06);
+    const out = document.createElement('canvas');
+    out.width = el.width; out.height = el.height + bar;
+    const g = out.getContext('2d'), css = getComputedStyle(document.documentElement), col = (n, d) => css.getPropertyValue(n).trim() || d;
+    g.fillStyle = col('--bg', '#0f1012'); g.fillRect(0, 0, out.width, out.height);
+    g.drawImage(el, 0, 0);
+    const font = css.getPropertyValue('--sans').trim() || 'system-ui, sans-serif';
+    g.textBaseline = 'middle'; g.fillStyle = col('--fg', '#f2f2f2'); g.font = `600 ${Math.round(bar * 0.36)}px ${font}`;
+    const title = (f.mapTitle || '').trim() || 'Where I have filmed';
+    g.fillText(title, pad, el.height + bar / 2);
+    const months = f.months?.size ? ' · ' + [...f.months].sort((a, b) => a - b).map((m) => ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]).join(', ') : '';
+    g.fillStyle = col('--mute', '#9aa0a8'); g.font = `${Math.round(bar * 0.26)}px ${font}`; g.textAlign = 'right';
+    g.fillText(`${(t.placed || 0).toLocaleString()} photos and videos · ${(t.points || []).length.toLocaleString()} places${months}`, out.width - pad, el.height + bar / 2);
+    f.box = box; f.mapScale = 1; paintMap();
+    const blob = await new Promise((r) => out.toBlob(r, 'image/png'));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '.png';
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast(`Map saved as a picture (${out.width} × ${out.height}) in your Downloads folder. It shows what is on screen: zoom or use “Show all” first to change it.`);
+  }
+
   function paintMap(live = null) {
     const el = $('#fdMap');
     if (!el || !f.geo) return;
-    const W = el.clientWidth, H = el.clientHeight, dpr = window.devicePixelRatio || 1;
+    const W = el.clientWidth, H = el.clientHeight, dpr = (window.devicePixelRatio || 1) * (f.mapScale || 1);
     if (el.width !== Math.round(W * dpr)) { el.width = Math.round(W * dpr); el.height = Math.round(H * dpr); }
     const g = el.getContext('2d'), m = f.map, css = getComputedStyle(document.documentElement);
     const col = (n, d) => css.getPropertyValue(n).trim() || d;
@@ -458,6 +527,8 @@ export function install(ctx) {
     $('#fdFit').onclick = () => { fitPoints(); paintMap(); };
     $$('[data-mapmode]').forEach((b) => (b.onclick = () => { f.map.mode = b.dataset.mapmode; $$('[data-mapmode]').forEach((x) => x.classList.toggle('on', x === b)); el.style.cursor = f.map.mode === 'move' ? 'grab' : 'crosshair'; }));
     if ($('#fdBoxClear')) $('#fdBoxClear').onclick = () => setBox(null);
+    $('#fdMapTitle').oninput = (e) => { f.mapTitle = e.target.value; };
+    $('#fdMapSave').onclick = () => saveMap().catch((e) => toast(e.message));
     $('#fdWithin').onchange = async (e) => { f.within = e.target.value; f.q = $('#fdQ').value; await loadPoints(); if (f.box) run(); else { say(); paintMap(); } };
     $$('[data-moy]').forEach((b) => (b.onclick = async () => {
       const mth = +b.dataset.moy; f.months.has(mth) ? f.months.delete(mth) : f.months.add(mth);
@@ -487,6 +558,7 @@ export function install(ctx) {
           ${f.box ? `<div class="fd-where"><b>${esc(f.place || 'Chosen area')}</b><span class="dim mono" style="font-size:11.5px">${f.box[0].toFixed(2)}, ${f.box[1].toFixed(2)} to ${f.box[2].toFixed(2)}, ${f.box[3].toFixed(2)}</span><button class="btn ghost sm" id="fdBoxClear">Clear the box</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place to bring up everything shot there, from every camera, drone and phone. Add months to keep it to one time of year, then make one video of it below.</span>'}
           <label class="dim" style="font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Cameras without GPS take the place of a drone or phone file shot within <select class="input sm" id="fdWithin" style="width:auto">${[[30, '30 minutes'], [60, '1 hour'], [180, '3 hours'], [360, '6 hours'], [1440, 'a day']].map(([v, l]) => `<option value="${v}" ${+(f.within || 60) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <span class="dim" id="fdMapSay" style="font-size:12px"></span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input class="input sm" id="fdMapTitle" placeholder="Where I have filmed" value="${esc(f.mapTitle || '')}" aria-label="Title on the saved map" style="width:240px"><button class="btn sm" id="fdMapSave" type="button" title="Saves the map as you see it now, drawn large, with every place you have footage from and a caption. The box you drew is left out.">Save the map as a picture</button></div>
         </div></div></div>`;
 
   function draw() {

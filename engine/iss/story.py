@@ -440,19 +440,28 @@ def auto_moments(c: dict, limit: int = 6) -> list[list[float]]:
 
 
 def clean_moments(moments, duration: float) -> list[list[float]]:
-    """Your own moments, checked: inside the clip, at least half a second, overlapping ones joined."""
+    """Your own moments, checked: inside the clip, at least half a second, overlapping ones joined.
+    Each is [start, end], or [start, end, speed] when you set it to play slower or faster than filmed."""
     out: list[list[float]] = []
-    for m in sorted(sorted([float(x[0]), float(x[1])]) for x in (moments or [])):
-        a, b = max(0.0, min(m)), min(float(duration or 0) or max(m), max(m))
+    for m in sorted([*sorted([float(x[0]), float(x[1])]), _moment_speed(x)] for x in (moments or [])):
+        a, b = max(0.0, m[0]), min(float(duration or 0) or m[1], m[1])
         if b - a < 0.5:
             continue
         if out and a <= out[-1][1]:
             out[-1][1] = round(max(out[-1][1], b), 2)
         else:
-            out.append([round(a, 2), round(b, 2)])
+            out.append([round(a, 2), round(b, 2)] + ([m[2]] if m[2] != 1 else []))
     if len(out) > MOMENTS_MAX:
         raise ValueError(f"A clip can hold up to {MOMENTS_MAX} moments of your own")
     return out
+
+
+def _moment_speed(m) -> float:
+    try:
+        v = float(m[2]) if len(m) > 2 else 1.0
+    except (TypeError, ValueError):
+        v = 1.0
+    return 1.0 if v <= 0 else max(0.25, min(4.0, round(v, 2)))
 
 
 def clip_moments(c: dict) -> dict:
@@ -460,6 +469,7 @@ def clip_moments(c: dict) -> dict:
     mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
     best = [float(c.get("best_start") or 0), float(c["best_end"])] if c.get("best_end") else None
     apart = lambda m, others: all(m[1] <= o[0] or m[0] >= o[1] for o in others)  # noqa: E731
+    best = best and [round(best[0], 2), round(best[1], 2)]
     auto = [m for m in auto_moments(c) if apart(m, mine) and (not best or min(m[1], best[1]) - max(m[0], best[0]) < 0.5 * (m[1] - m[0]))]
     return {"mine": mine, "best": best, "auto": auto}
 
@@ -471,11 +481,16 @@ def _segment(c: dict, base: float = BASE_SEG) -> dict:
                 "edit": c.get("edit") or None}  # your edit or touch-up of the photo, used in the video too
     a, b = float(c["best_start"] or 0), float(c["best_end"])
     mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
-    if mine:    # a moment you marked yourself is the one a video takes first
-        a, b = mine[0]
-    return {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
-            "win": [a, b], "length": min(base, b - a), "log": media.is_log(c["color_profile"]),
-            "aerial": _aerial(c)}
+    sp = 1.0
+    if mine:    # a moment you marked yourself is the one a video takes first, at the speed you gave it
+        a, b = mine[0][:2]
+        sp = _moment_speed(mine[0])
+    seg = {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
+           "win": [a, b], "length": min(base, (b - a) / sp), "log": media.is_log(c["color_profile"]),
+           "aerial": _aerial(c)}
+    if sp != 1:
+        seg["speed"] = sp
+    return seg
 
 
 def _in_hours(c: dict, part: str) -> bool:
@@ -766,12 +781,17 @@ def more_moments(c: dict, seg: dict, want: int = RECUTS_MAX) -> list[dict]:
         # the other moments you marked come first, each as its own cut, and then the other good stretches the
         # analysis found, where the picture settles for a second or more
         ms = clip_moments(c)
-        for a, b in ms["mine"] + ms["auto"]:
+        for m in ms["mine"] + ms["auto"]:
+            a, b, sp = m[0], m[1], _moment_speed(m)
             if len(marked) >= want:
                 break
             if b <= seg["win"][0] or a >= seg["win"][1]:
                 if all(b <= x["win"][0] or a >= x["win"][1] for x in marked):
-                    marked.append({**seg, "win": [a, b], "length": round(min(length, b - a), 3), "again": True})
+                    new = {**seg, "win": [a, b], "length": round(min(length, (b - a) / sp), 3), "again": True}
+                    new.pop("speed", None)
+                    if sp != 1:
+                        new["speed"] = sp
+                    marked.append(new)
     if marked:
         return sorted(marked, key=lambda s: s["win"][0])
     if c["kind"] != "video" or len(q) < 10 or dur < 2.5 * length + 2 or want < 1:

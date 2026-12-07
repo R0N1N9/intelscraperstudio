@@ -253,7 +253,7 @@ def rough_cut(topic: str = "", shoot_id: int | None = None) -> dict:
     safe = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in name.replace("·", "-")).strip()[:80]
     out = Path(config.load()["stories_root"]) / "Rough cuts" / f"{safe}.xml"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(_sequence("rough-cut", name, at, 1920, 1080, ["".join(v1), "".join(v2)], ["".join(a1)]), encoding="utf-8")
+    out.write_text(f'{HEAD}{_sequence("rough-cut", name, at, 1920, 1080, ["".join(v1), "".join(v2)], ["".join(a1)])}</xmeml>\n', encoding="utf-8")
     missing = sorted({clips[i]["src_name"] for i in ids if ("file-" + str(i)) in seen and not Path(clips[i]["path"]).exists()})
     return {"path": str(out), "passages": len(picks), "cutaways": used, "seconds": round(at / FPS, 1),
             "missing": missing, "notes": found["notes"]}

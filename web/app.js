@@ -704,6 +704,7 @@ async function momentEditor(host, id, vid) {
     host.innerHTML = `<div class="stack" style="gap:6px"><div class="row-sw"><span class="eyebrow">Good moments${d.best ? ` · best ${f(d.best[0])}–${f(d.best[1])}` : ''}</span>${d.best ? '<button class="btn sm" data-playbest>▶ Play the best</button>' : ''}</div>
       <div class="moment mom" data-strip title="Drag across to mark a moment of your own. Click to jump."><div class="q">${(d.quality_curve || []).map((x) => `<i style="height:${Math.max(4, x * 100)}%"></i>`).join('')}</div>
         ${d.auto.map((m) => win(m, 'auto')).join('')}${d.best ? win(d.best, 'best') : ''}${d.mine.map((m, i) => win(m, 'mine', i)).join('')}<div class="win new" data-new hidden></div><div class="head-pos" data-head style="left:0"></div></div>
+      ${d.mine.map((m, i) => `<div class="mom-row"><span class="mono">${f(m[0])}–${f(m[1])}</span><label class="dim">Speed <select class="input sm" data-momspeed="${i}" style="width:auto">${[[0.25, 'Slow motion, quarter speed'], [0.5, 'Slow motion, half speed'], [1, 'As filmed'], [2, 'Double speed'], [4, 'Four times']].map(([v, l]) => `<option value="${v}" ${(m[2] || 1) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>${(m[2] || 1) < 1 && d.fps && d.fps * (m[2] || 1) < 24 ? `<span class="dim">Filmed at ${Math.round(d.fps)} frames a second, so this will look stepped; half speed needs 50 or more.</span>` : ''}<button class="btn ghost sm" data-unmom="${i}">Remove</button></div>`).join('')}
       <span class="dim" style="font-size:12px">${d.mine.length ? `${plural(d.mine.length, 'moment')} of your own: videos take ${d.mine.length === 1 ? 'it' : 'these'} first.` : 'Drag across the strip to mark a moment of your own. Videos take yours first.'}${d.auto.length ? ` ${plural(d.auto.length, 'other good stretch', 'other good stretches')} found (lighter): used when a video needs more from this clip.` : ''}${d.slow ? ` ${esc(d.slow)}.` : ''}</span></div>`;
     const strip = $('[data-strip]', host), at = (e) => { const r = strip.getBoundingClientRect(); return Math.max(0, Math.min(dur, ((e.clientX - r.left) / r.width) * dur)); };
     const save = async (ms) => { try { d = await api(`/clips/${id}/moments`, { method: 'PUT', body: { moments: ms } }); draw(); } catch (e) { toast(e.message); } };
@@ -713,11 +714,12 @@ async function momentEditor(host, id, vid) {
     strip.onpointerup = (e) => {
       if (!drag) return;
       const a = Math.min(drag.a, drag.b), b = Math.max(drag.a, drag.b), on = drag.on; drag = null;
-      if (b - a >= 0.5) { save([...d.mine, [a, b]]); return; }
+      if (b - a >= 0.5) { save([...d.mine, [a, b, 1]]); return; }
       if (!vid) return;
       if (on) { const [x, y] = on.dataset.win.split(',').map(Number); vid.currentTime = x; playTo = y; } else { vid.currentTime = at(e); playTo = null; }
       vid.play().catch(() => {});
     };
+    $$('[data-momspeed]', host).forEach((x) => (x.onchange = () => save(d.mine.map((m, i) => (i === +x.dataset.momspeed ? [m[0], m[1], +x.value] : m)))));
     $$('[data-unmom]', host).forEach((x) => (x.onclick = (e) => { e.stopPropagation(); save(d.mine.filter((_, i) => i !== +x.dataset.unmom)); }));
     if ($('[data-playbest]', host)) $('[data-playbest]', host).onclick = () => { if (!vid) return; vid.currentTime = d.best[0]; playTo = d.best[1]; vid.play().catch(() => {}); };
   };
@@ -907,7 +909,9 @@ addEventListener('keydown', (e) => {
 // ------------------------------------------------------------ photos
 const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original', straighten: 0, denoise: 0 };
 const CROPS = [['original', 'Original'], ['4:5', '4:5 Instagram portrait'], ['1:1', '1:1 square'], ['3:2', '3:2'], ['16:9', '16:9 wide'], ['9:16', '9:16 story']];
-const pVisible = () => state.photos.filter((c) => (state.pfilter === 'all' || c.final === state.pfilter) && (!state.pset || c.set_id === state.pset));
+const pVisible = () => state.photos.filter((c) => (state.pfilter === 'all' || c.final === state.pfilter) && (!state.pset || c.set_id === state.pset)
+  && (!state.pdev || (state.pdev.startsWith('kind:') ? c.device === state.pdev.slice(5) : c.camera === state.pdev)) && (!state.pext || c.ext === state.pext) && (!state.pnear || c.near === state.pnear));
+const tally = (list, key) => [...list.reduce((m, c) => (c[key] ? m.set(c[key], (m.get(c[key]) || 0) + 1) : m), new Map())].sort((a, b) => b[1] - a[1]);
 let previewTimer = 0;
 
 render.photos = async () => {
@@ -975,6 +979,11 @@ render.photos = async () => {
       <div class="scenes" id="pGenres"><span class="dim" style="font-size:12px;min-width:64px">Genre</span><button class="chip ${state.pgenre ? '' : 'on'}" data-genre="">All</button>${genreChips.map(([k, l, c]) => `<button class="chip ${state.pgenre === k ? 'on' : ''}" data-genre="${k}">${esc(l)} <b>${c}</b></button>`).join('')}
         ${sum.people ? `<button class="chip ${state.ppeople ? 'on' : ''}" id="pPeople" aria-pressed="${!!state.ppeople}" title="Photos with people in them, whatever their genre: portraits, street scenes, a friend in front of a view">With people <b>${sum.people}</b></button>` : ''}
         <span class="row-sw" style="gap:8px;margin-left:auto"><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Order<select class="input sm" id="pSortBy" style="width:auto">${[['date', 'When taken'], ['standout', 'Standouts first'], ['composition', 'Best composition'], ['interest', 'Most interesting subject'], ['looks', 'Best looking'], ['score', 'Sharpest and best lit']].map(([k, l]) => `<option value="${k}" ${(state.psort || 'date') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><span class="dim" style="font-size:12.5px">Best of each set only</span><button class="switch" role="switch" id="pPicks" aria-checked="${!!state.ppicks}" aria-label="Best of each set only"></button></span></div>
+      <div class="scenes" id="pMore"><span class="dim" style="font-size:12px;min-width:64px">Show only</span>
+        <select class="input sm" id="pDev" aria-label="Device" style="width:auto"><option value="">Every device</option><optgroup label="Kind of device">${tally(state.photos, 'device').map(([k, n]) => `<option value="kind:${k}" ${state.pdev === 'kind:' + k ? 'selected' : ''}>${{ camera: 'Cameras', phone: 'Phones', drone: 'Drones', action: 'Action cameras' }[k] || k} (${n})</option>`).join('')}</optgroup><optgroup label="One device">${tally(state.photos, 'camera').map(([k, n]) => `<option value="${esc(k)}" ${state.pdev === k ? 'selected' : ''}>${esc(k)} (${n})</option>`).join('')}</optgroup></select>
+        <select class="input sm" id="pExt" aria-label="File type" style="width:auto"><option value="">Every file type</option>${tally(state.photos, 'ext').map(([k, n]) => `<option value="${esc(k)}" ${state.pext === k ? 'selected' : ''}>${esc(k.toUpperCase())} (${n})</option>`).join('')}</select>
+        <select class="input sm" id="pNear" aria-label="Near" style="width:auto" title="The nearest town or city to where each photo was taken. A photo without GPS takes the position of a drone or phone file shot within the hour, as on the Find map."><option value="">Taken anywhere</option>${tally(state.photos, 'near').map(([k, n]) => `<option value="${esc(k)}" ${state.pnear === k ? 'selected' : ''}>Near ${esc(k)} (${n})</option>`).join('')}</select>
+        ${state.pdev || state.pext || state.pnear ? '<button class="btn ghost sm" id="pMoreOff">Clear</button>' : ''}</div>
       <div class="scenes" id="pPlaces"><span class="dim" style="font-size:12px;min-width:64px">Place</span>${placeChip('', 'Anywhere', sum.total)}
         ${parks.length ? placeChip('any-park', 'Any national park', parks.reduce((a, p) => a + p.count, 0)) : ''}
         ${sum.places.map((p) => placeChip(p.name, p.name.replace(/ National Park$/, ''), p.count, `${sum.kind_names[p.kind] || ''}${p.estimated ? ` · ${p.estimated} placed from nearby shots` : ''}`)).join('')}
@@ -993,6 +1002,8 @@ render.photos = async () => {
     if (location.hash === '#photos/all') render.photos(); else location.hash = 'photos/all';
   }, ['All photos', 'photo']);
   $$('#pFilters button').forEach((b) => (b.onclick = () => { state.pfilter = b.dataset.f; state.psel = 0; render.photos(); }));
+  for (const [id, key] of [['pDev', 'pdev'], ['pExt', 'pext'], ['pNear', 'pnear']]) if ($('#' + id)) $('#' + id).onchange = (e) => { state[key] = e.target.value || null; state.psel = 0; state.pmarked?.clear(); render.photos(); };
+  if ($('#pMoreOff')) $('#pMoreOff').onclick = () => { state.pdev = state.pext = state.pnear = null; state.psel = 0; render.photos(); };
   $$('[data-genre]', v).forEach((b) => (b.onclick = () => { state.pgenre = b.dataset.genre || null; state.psel = 0; render.photos(); }));
   $$('[data-place]', v).forEach((b) => (b.onclick = () => { state.pplace = b.dataset.place || null; state.psel = 0; render.photos(); }));
   $('#pPicks').onclick = () => { state.ppicks = !state.ppicks; state.psel = 0; render.photos(); };
@@ -1054,6 +1065,7 @@ function drawPhotoDetail() {
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}${m.interest != null ? ` · Subject ${Math.round(m.interest)}` : ''}${c.standout != null && m.interest != null ? ` · Standout ${Math.round(c.standout)}` : ''}${m.people >= 0.65 ? ' · People in it' : ''}</p>` : ''}
     <div class="photo-facts">
       <label>Genre<select class="input" id="pGenre">${Object.entries(state.psum?.genre_names || {}).map(([k, l]) => `<option value="${k}" ${c.genre_final === k ? 'selected' : ''}>${esc(l)}${!c.user_genre && c.genre === k && c.genre_score != null ? ` (auto, ${Math.round(c.genre_score * 100)}%)` : ''}</option>`).join('')}${c.genre_final ? '' : '<option selected disabled>Not sorted yet</option>'}</select>${c.user_genre ? '<button class="btn ghost sm" id="pGenreAuto" title="Go back to the automatic genre">Auto</button>' : ''}</label>
+      ${c.near ? `<span>📍 Near <b style="font-weight:500">${esc(c.near)}</b> <span class="dim">${c.near_estimated ? 'estimated from a drone or phone file shot around the same time, or from its shoot' : 'from this photo’s GPS'}</span></span>` : ''}
       <span>${c.place ? `⛰ <b style="font-weight:500">${esc(c.place)}</b> <span class="dim">${c.place_from === 'gps' ? 'from this photo’s GPS' : `estimated from ${esc((c.place_from || '').slice(5))}, shot nearby in time`}</span>` : `<span class="dim">${c.lat != null ? 'Not in a national park or NPS site' : 'No GPS, and no GPS-tagged shot within an hour of it'}</span>`}</span>
       ${c.set_size > 1 ? `<span>${c.pick ? `★ Picked as the best of ${c.set_size} similar shots` : `One of ${c.set_size} similar shots`} <button class="btn ghost sm" id="pShowSet">${state.pset ? 'Show all photos' : 'Show the set'}</button></span>` : ''}
     </div>

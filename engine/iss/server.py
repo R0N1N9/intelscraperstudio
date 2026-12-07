@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -679,7 +679,7 @@ def put_moments(cid: int, body: MomentsIn):
     if not c or c["kind"] != "video":
         raise HTTPException(404, "No such clip")
     try:
-        ms = story.clean_moments([m for m in body.moments if len(m) == 2], c["duration"] or 0)
+        ms = story.clean_moments([m for m in body.moments if len(m) in (2, 3)], c["duration"] or 0)
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
     with db.session() as con:
@@ -1194,6 +1194,47 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600):
 class CutMark(BaseModel):
     t: float
     kind: str | None = None  # camera | phone | drone | action: what the shot that starts here should come from
+
+
+class BriefIn(BaseModel):
+    ids: list[int]
+    wish: str = ""
+    seconds: float | None = None
+    songs: list[int] | None = None
+    aspect: str | None = None
+
+
+@app.post("/api/find/brief")
+def find_brief(body: BriefIn):
+    """A prompt to paste into Claude yourself, written from what you want and the footage you picked. Nothing is sent."""
+    try:
+        return brief.make_prompt(body.ids, body.wish[:4000], body.seconds, body.songs, body.aspect)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class BriefReplyIn(BaseModel):
+    ids: list[int]
+    reply: str
+    title: str = ""
+    aspect: str | None = None
+    make: bool = False      # False: check the reply and say what it adds up to; True: also render it
+
+
+@app.post("/api/find/brief/reply")
+def find_brief_reply(body: BriefReplyIn):
+    """Check a reply pasted back from Claude against your selection, and render it when asked."""
+    try:
+        res = brief.read_reply(body.ids, body.reply[:400000], body.title.strip() or None, body.aspect)
+        plan = story.plan_from_edit(None, res["edit"]) if body.make else None
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e))
+    out = {k: v for k, v in res.items() if k != "edit"}
+    if plan:
+        plan["notes"] = ["Cut as planned with Claude, from the reply you pasted", *[n for n in plan["notes"] if n != "Edited by hand"]]
+        plan["mode"] = "brief"
+        out["job"] = jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
+    return out
 
 
 class OnCutsIn(BaseModel):
@@ -1796,7 +1837,17 @@ def photo_library(shoot: int | None = None, genre: str | None = None, place: str
     rows = _photo_rows(*_photo_where(shoot, genre, place, picks, people, since, until))
     if PHOTO_SORTS[sort]:
         rows.sort(key=PHOTO_SORTS[sort], reverse=True)
-    return {"photos": rows[:max(1, min(limit, 20000))], "total": len(rows)}
+    out = rows[:max(1, min(limit, 20000))]
+    try:  # roughly where each was taken, as on the map: its own GPS, or a drone or phone file shot around the same time
+        near = find.near_places({c["id"] for c in out})
+    except Exception:  # noqa: BLE001 - a convenience; the photos are still listed without it
+        near = {}
+    for c in out:
+        n = near.get(c["id"]) or {}
+        c["near"], c["near_estimated"], c["near_at"] = n.get("near"), n.get("estimated", False), [n["lat"], n["lon"]] if n else None
+        c["device"] = (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))
+        c["ext"] = Path(c.get("src_name") or "").suffix.lower().lstrip(".")
+    return {"photos": out, "total": len(rows)}
 
 
 @app.get("/api/photos/times")

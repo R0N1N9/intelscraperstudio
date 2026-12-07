@@ -591,3 +591,74 @@ def test_what_the_shots_are_of(library, monkeypatch):
         assert client.post("/api/find/story", json={"ids": ids, "types": {"cats": 1}}).status_code == 400
         assert client.post("/api/find/cuts", json={"ids": ids, "types": {"people": 500}}).status_code == 400
     story._phrase_vecs.clear()
+
+
+def test_plan_with_claude_by_copy_and_paste(library, tmp_path):
+    from conftest import synth_song
+
+    from iss import brief, music
+    ids = [c["id"] for c in library.values()]
+    by = {n: c["id"] for n, c in library.items()}
+    d = tmp_path / "music"
+    d.mkdir()
+    synth_song(d / "Low Tide.wav", bpm=100, seconds=40)
+    music.import_folder(d)
+    with db.session() as con:
+        song = con.execute("SELECT id FROM tracks").fetchone()[0]
+    p = brief.make_prompt(ids, "A quiet day by the sea, end on the city.", 20)
+    text = p["prompt"]
+    assert p["clips"] == 4 and p["songs"] == 1 and not p["left_out"] and p["chars"] == len(text)
+    assert "A quiet day by the sea" in text and "0:20" in text and f"id {by['city_01.JPG']}; photo, phone" in text
+    assert f"id {by['beach_01.JPG']}; photo, drone" in text and "file sea_tilt.JPG" in text and f'song {song}: "Low Tide"' in text and '"shots"' in text
+    with pytest.raises(ValueError, match="Choose some footage"):
+        brief.make_prompt([])
+    reply = f"""Here is the plan.
+```json
+{{"title": "By the sea", "shots": [
+  {{"clip": {by['beach_01.JPG']}, "seconds": 3, "why": "the beach from above"}},
+  {{"clip": 99999, "start": 0, "seconds": 2}},
+  {{"clip": {by['sea_tilt.JPG']}, "seconds": 40, "speed": 0.5}},
+  {{"clip": {by['city_01.JPG']}, "start": 4, "seconds": 2.5, "why": "the city to close"}}],
+ "music": [{{"from": 0, "to": 5, "song": {song}, "song_start": 38}}, {{"from": 5, "to": 6, "song": 777}}, {{"from": 6, "to": 99, "song": null}}]}}
+```
+Enjoy!"""
+    r = brief.read_reply(ids, reply)
+    assert r["title"] == "By the sea" and [s["clip"] for s in r["shots"]] == [by["beach_01.JPG"], by["sea_tilt.JPG"], by["city_01.JPG"]]
+    assert [s["seconds"] for s in r["shots"]] == [3.0, 10.0, 2.5] and r["shots"][1]["speed"] == 1.0 and r["seconds"] == 15.5   # a photo holds at most 10 s
+    assert any("99999" in w for w in r["warnings"]) and any("777" in w for w in r["warnings"])
+    assert r["music"] == [{"from": 0.0, "to": 5.0, "song": "Low Tide"}] and r["quiet"] == 10.5
+    assert r["edit"]["music"][0]["offset"] == 35.0                                                   # the song is not long enough from 0:38
+    for bad, word in (("", "Paste"), ("no plan here", "no plan"), ('{"shots": [', "no plan"), ('{"title": 1}', "no list"), ('{"shots": [{"clip": 5}]}', "None of the shots")):
+        with pytest.raises(ValueError, match=word):
+            brief.read_reply(ids, bad)
+    with pytest.raises(ValueError, match="could not be read"):
+        brief.read_reply(ids, '{"shots": [{"clip": 1,}]}')
+    with TestClient(server.app) as client:
+        assert client.post("/api/find/brief", json={"ids": []}).status_code == 400
+        assert client.post("/api/find/brief", json={"ids": ids, "wish": "x", "seconds": 30}).json()["clips"] == 4
+        chk = client.post("/api/find/brief/reply", json={"ids": ids, "reply": reply}).json()
+        assert "job" not in chk and "edit" not in chk and len(chk["shots"]) == 3
+        assert client.post("/api/find/brief/reply", json={"ids": ids, "reply": "nothing"}).status_code == 400
+        j = client.post("/api/find/brief/reply", json={"ids": ids, "reply": reply, "make": True}).json()["job"]
+        for _ in range(240):
+            j = client.get(f"/api/jobs/{j['id']}").json()
+            if j["status"] in jobs.FINISHED:
+                break
+            time.sleep(0.25)
+        assert j["status"] == "done", j
+        st = client.get("/api/stories").json()[0]
+        assert st["title"] == "By the sea" and st["clips"] == 3 and abs(st["duration"] - 15.5) < 0.2
+        assert st["notes"][0] == "Cut as planned with Claude, from the reply you pasted" and st["track"] == "Low Tide"
+
+
+def test_photos_say_roughly_where_and_on_what_they_were_taken(library):
+    assert find.nearest_city(33.75, -84.39) == "Atlanta, Georgia" and find.nearest_city(0.0, -140.0) is None
+    with db.session() as con:
+        con.execute("UPDATE clips SET lat=33.76, lon=-84.40 WHERE src_name='beach_01.JPG'")           # the drone has GPS
+        con.execute("UPDATE clips SET recorded_at=(SELECT recorded_at FROM clips WHERE src_name='beach_01.JPG') WHERE src_name='sea_tilt.JPG'")
+    with TestClient(server.app) as client:
+        got = {p["src_name"]: p for p in client.get("/api/photos").json()["photos"]}
+    assert got["beach_01.JPG"]["near"] == "Atlanta, Georgia" and not got["beach_01.JPG"]["near_estimated"] and got["beach_01.JPG"]["device"] == "drone"
+    assert got["sea_tilt.JPG"]["near"] == "Atlanta, Georgia" and got["sea_tilt.JPG"]["near_estimated"]   # shot at the same time as the drone
+    assert got["city_01.JPG"]["near"] is None and got["city_01.JPG"]["device"] == "phone" and got["city_01.JPG"]["ext"] == "jpg"
+

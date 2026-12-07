@@ -270,6 +270,41 @@ def positions(clips: list[dict], within: int = BORROW_MINUTES) -> dict[int, tupl
     return out
 
 
+_cities: list | None = None
+NEAR_KM = 80.0
+
+
+def nearest_city(lat: float, lon: float) -> str | None:
+    """The name of the closest town or city on the app's own map, when one is within 80 km. Works offline."""
+    global _cities
+    if _cities is None:
+        import json
+        try:
+            _cities = json.loads((Path(__file__).resolve().parents[2] / "web" / "map.json").read_text(encoding="utf-8"))["cities"]
+        except (OSError, ValueError, KeyError):
+            _cities = []
+    import math
+    best, name = NEAR_KM, None
+    k = math.cos(math.radians(lat))
+    for c in _cities:
+        if abs(c[3] - lat) > 1 or abs(c[4] - lon) > 2:
+            continue
+        d = 111.2 * math.hypot(c[3] - lat, (c[4] - lon) * k)
+        if d < best:
+            best, name = d, f"{c[0]}, {c[1]}" if c[1] and c[2] == "United States of America" else f"{c[0]}, {c[2]}" if c[2] else c[0]
+    return name
+
+
+def near_places(ids: set[int], within=None) -> dict[int, dict]:
+    """Roughly where each of these files was shot: {id: {"near": city, "estimated": bool, "lat", "lon"}}. A file
+    without GPS takes the position of a drone or phone file shot around the same time, as on the map."""
+    out = {}
+    for cid, (lat, lon, est) in positions(_all(), read_borrow(within)).items():
+        if cid in ids:
+            out[cid] = {"near": nearest_city(lat, lon), "estimated": bool(est), "lat": round(lat, 4), "lon": round(lon, 4)}
+    return out
+
+
 def read_months(months) -> list[int]:
     """Months of the year, from "6,7,8" or a list. Raises ValueError for anything else."""
     if not months:

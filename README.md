@@ -255,6 +255,71 @@ From those scores, each clip is:
 - sections (Intro, Verse, Build, Chorus, Drop, Bridge, Outro);
 - an estimated vibe (Cinematic, Energetic, Chill, Dreamy, Nostalgic, Adventure) that you can change.
 
+### Building a video on a timeline
+
+In **Find & build**, tick *Use the timeline* to get a timeline of the video. Add a song and it
+appears as a block you can drag and trim; a second song gets its own block; the striped gaps are where the
+camera's own sound plays. Each song also shows its own ribbon with a bracket around the part that plays, placed
+on its liveliest stretch and draggable. Press play and hit **Enter** to drop a cut, optionally saying whether
+the next shot should come from the drone, the phone, the camera or the action camera, or let the app place cuts
+on the beat. *Make the video* then cuts on those marks with footage chosen to fit: in the order it was shot, no
+clip following itself, talking clips in the stretches without music.
+
+### What the shots are of
+
+The build panel sorts the ticked footage by what each shot shows: opening and aerial views, landscapes, people,
+things happening, objects, close-ups, and whether the camera moves or holds still. Each sort has a slider:
+all of them by default, down to none. Turned down, the best of that sort are kept. Sorting into landscapes,
+people and the rest needs content search switched on (it reuses what content search already looked at); without
+it only aerial views and camera movement are known.
+
+### Speed, good moments and camera moves
+
+- **Slow motion and speed-ups.** With the option on, footage filmed at 50 frames a second or more may be slowed
+  (at most one shot in four), and long steady moves play at double speed. A re-timed shot plays without its sound.
+- **Several good moments per clip.** Review clips shows every steady, sharp stretch the analysis found, not
+  only the best one. Drag across the strip to mark a moment of your own, and give each its own speed (quarter
+  speed to four times). Videos take your moments first and use the others when they need more from a clip.
+  Double-click a clip in Find & build to do the same there.
+- **Cuts on matching camera moves.** Each clip keeps a record of how the camera moves. A shot that ends on a
+  quick pan or tilt is set before one that starts on a pan the same way, and both are cut mid-move, so the two
+  read as one sweep. Clips analyzed before this was added are measured from Settings (*Measure them now*).
+
+### Plan it with Claude, by copy and paste
+
+In the build panel, *Plan it with Claude* writes a prompt from what you typed, the length, your songs and the
+ticked footage (ids, times, good moments, steadiness, what each shows, quick pans, slow-motion-capable clips,
+spoken words). You paste it into Claude yourself and paste the reply back; the app checks it against your
+selection (unknown clips and songs are left out and named, times are pulled inside each clip) and renders it.
+The app sends nothing and holds no key. The prompt contains file names, times, places and spoken words: read
+it before you paste it if that matters.
+
+### Stories: length, upload and Resolve
+
+- **Extend / shorten** opens a slider for the length. Longer adds the best unused footage shot within six hours,
+  each shot where it belongs in time, then lets shots run longer; shorter drops the weakest shots (never the
+  first or last) and trims the rest. A new version is made; the old one stays. The same button is on posts.
+- **Export for upload** puts the video (named after its title, which YouTube takes from the file name), the
+  thumbnail, `Description.txt` with caption and hashtags, and the subtitles `.srt` when the story has a script,
+  in `Stories/Ready to upload/<title>/` and opens it. Drag the video onto the upload page; add the `.srt` under
+  Subtitles. Nothing is uploaded by the app.
+- **Export to Resolve** writes a timeline (`.xml`) that DaVinci Resolve and Premiere Pro open with your original
+  clips, the cuts, speed changes and each music stretch on its own track. *Export all to Resolve* writes one
+  project file with a timeline per story, in `Stories/For editing/`.
+
+### Selecting many, counts, and the map
+
+- In Review clips and Photos: click one card, **Shift-click** another to take everything between, **Ctrl-click**
+  to add or remove one, or drag across cards. Keep, reject or make a video from the whole selection. In Stories,
+  Ctrl- and Shift-click select cards for a joint Resolve export or removal from the list.
+- The menu shows the total on the left and, highlighted, what is new since you last opened that screen.
+- Import and index ask what to take (a stretch of time, which devices) and whether to also make a video of each
+  shoot; by default files are only indexed and scored.
+- The map places cameras without GPS by a drone or phone file shot around the same time (30 minutes to a day,
+  your choice), and **Save the map as a picture** exports what is on screen with a title and counts.
+- Photos can be narrowed by kind of device or one device, by file type, and by the nearest town or city, next
+  to the existing genre (landscape, portrait, street, wildlife and more), people and park filters.
+
 ## Screenshots
 
 | | |

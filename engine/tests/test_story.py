@@ -458,10 +458,15 @@ def test_a_clip_has_several_good_moments_and_takes_yours_first(home):
         assert got["best"] == [15.0, 20.0] and got["mine"] == [] and len(got["auto"]) == 2 and len(got["quality_curve"]) == 60
         got = cl.put(f"/api/clips/{ids[0]}/moments", json={"moments": [[22, 24.5], [1, 3], [2.5, 4]]}).json()
         assert got["mine"] == [[1.0, 4.0], [22.0, 24.5]]
+        got = cl.put(f"/api/clips/{ids[0]}/moments", json={"moments": [[1, 3, 0.5], [22, 24.5, 9], [10, 12, 1]]}).json()
+        assert got["mine"] == [[1.0, 3.0, 0.5], [10.0, 12.0], [22.0, 24.5, 4.0]]                      # a speed for each moment of yours
         assert cl.put(f"/api/clips/{ids[0]}/moments", json={"moments": []}).json()["mine"] == []
         assert cl.get("/api/clips/9999/moments").status_code == 404
         assert cl.post("/api/clips/verdicts", json={"ids": ids[:2], "verdict": "keep"}).json()["changed"] == 2
         assert cl.post("/api/clips/verdicts", json={"ids": ids, "verdict": "maybe"}).status_code == 400
     with db.session() as con:
         assert [r[0] for r in con.execute("SELECT user_verdict FROM clips ORDER BY id")] == ["keep", "keep", None]
-
+    slow = story._segment({**c, "moments": [[1.0, 3.0, 0.5], [22.0, 24.0, 2]]})
+    assert slow["speed"] == 0.5 and slow["length"] == 4.0                                             # 2 s at half speed fill 4 s
+    more = story.more_moments({**c, "moments": [[1.0, 3.0, 0.5], [22.0, 24.0, 2]]}, slow, 1)
+    assert more[0]["win"] == [22.0, 24.0] and more[0]["speed"] == 2 and more[0]["length"] == 1.0
