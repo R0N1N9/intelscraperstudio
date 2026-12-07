@@ -113,11 +113,12 @@ def _scene_label(scene: list[dict]) -> str:
 def pick_track(duration: float, track_id: int | None = None, vibe: str | None = None) -> dict | None:
     with db.session() as con:
         if track_id:
-            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe FROM tracks WHERE id=?",
+            return db.row(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also FROM tracks WHERE id=?",
                                       (track_id,)).fetchone())
-        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe FROM tracks WHERE status='analyzed'"))
+        ts = db.rows(con.execute("SELECT id, title, path, duration, bpm, beats, energy, vibe, also FROM tracks WHERE status='analyzed'"))
     ts = [t for t in ts if t["duration"] and Path(t["path"]).exists()]
-    ts = [t for t in ts if t["vibe"] == vibe] or ts
+    from . import music
+    ts = [t for t in ts if vibe in music.categories(t)] or ts  # a song counts for every category it is filed under
     if not ts:
         return None
     long_enough = [t for t in ts if t["duration"] >= duration]
@@ -351,7 +352,7 @@ def plan_story(shoot_id: int, target: float | None = None, music: bool | None = 
             t += s["length"]
     if d.get("music") is not False and (d.get("vibe") or d.get("music")) and not track:
         notes.append("No song was added: the music library is empty")
-    elif track and d.get("vibe") and track.get("vibe") != d["vibe"]:
+    elif track and d.get("vibe") and d["vibe"] not in [track.get("vibe"), *(track.get("also") or [])]:
         notes.append(f"No {d['vibe']} song in the music library, so “{track['title']}” was used")
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,

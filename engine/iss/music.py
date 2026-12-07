@@ -124,6 +124,25 @@ def sections_for(y: np.ndarray, beats: np.ndarray, energy_frames: np.ndarray, du
     return secs
 
 
+def categories(t: dict) -> list[str]:
+    """Every category a song is filed under: its main vibe first, then any others you added."""
+    out = [t["vibe"]] if t.get("vibe") else []
+    return out + [v for v in (t.get("also") or []) if v in VIBES and v not in out]
+
+
+def set_categories(track_id: int, cats: list[str]) -> list[str]:
+    """File a song under these categories (the first is its main one). It always keeps at least one."""
+    clean = list(dict.fromkeys(cats))
+    if not clean:
+        raise ValueError("A song needs at least one category")
+    if any(c not in VIBES for c in clean):
+        raise ValueError(f"Categories must be from {VIBES}")
+    with db.session() as con:
+        if not con.execute("UPDATE tracks SET vibe=?, also=? WHERE id=?", (clean[0], db.dumps(clean[1:]), track_id)).rowcount:
+            raise ValueError("No such song")
+    return clean
+
+
 def vibe_scores(f: dict) -> dict:
     T = f["tempo"]
     L = float(np.clip((f["loudness_db"] + 30) / 20, 0, 1))

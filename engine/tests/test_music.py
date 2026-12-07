@@ -46,3 +46,53 @@ def test_change_octave():
     assert bpm == 70 and beats == [0, 0.86]
     bpm, beats = music.change_octave(70, [0, 0.86], "double")
     assert bpm == 140 and beats == [0, 0.43, 0.86]
+
+
+def test_song_in_several_categories(tmp_path, home):
+    """A song can be moved between categories or filed under several; stories pick from every one it is in."""
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from iss import db, server, story
+    d = tmp_path / "songs"
+    d.mkdir()
+    synth_song(d / "one.wav", bpm=120, seconds=30)
+    synth_song(d / "two.wav", bpm=90, seconds=30)
+    music.import_folder(d)
+    with db.session() as con:
+        one, two = (db.row(r) for r in con.execute("SELECT * FROM tracks ORDER BY title"))
+    assert music.categories(one) == [one["vibe"]]
+    assert music.set_categories(one["id"], ["chill", "dreamy", "chill"]) == ["chill", "dreamy"]
+    music.set_categories(two["id"], ["energetic"])
+    assert story.pick_track(20, vibe="dreamy")["id"] == one["id"]      # filed there as well
+    assert story.pick_track(20, vibe="chill")["id"] == one["id"]
+    assert story.pick_track(20, vibe="energetic")["id"] == two["id"]
+    assert story.pick_track(20, vibe="nostalgic")["id"] in (one["id"], two["id"])  # nothing filed there: any song
+    for bad in ([], ["loud"], ["chill", "nope"]):
+        with pytest.raises(ValueError):
+            music.set_categories(one["id"], bad)
+    with pytest.raises(ValueError, match="No such"):
+        music.set_categories(9999, ["chill"])
+    with TestClient(server.app) as client:
+        rows = {r["title"]: r for r in client.get("/api/music").json()}
+        assert rows[one["title"]]["categories"] == ["chill", "dreamy"] and rows[two["title"]]["categories"] == ["energetic"]
+        # move: the main category changes, the other one is kept
+        assert client.patch(f"/api/music/{one['id']}", json={"categories": ["adventure", "dreamy"]}).json()["ok"]
+        # the older single-vibe call still works and keeps the song's other categories
+        assert client.patch(f"/api/music/{one['id']}", json={"vibe": "dreamy"}).json()["ok"]
+        assert {r["title"]: r for r in client.get("/api/music").json()}[one["title"]]["categories"] == ["dreamy"]
+        assert client.patch(f"/api/music/{one['id']}", json={"vibe": "cinematic"}).json()["ok"]
+        assert client.patch(f"/api/music/{one['id']}", json={"categories": ["cinematic", "chill"]}).json()["ok"]
+        assert client.patch(f"/api/music/{one['id']}", json={"vibe": "nostalgic"}).json()["ok"]
+        assert {r["title"]: r for r in client.get("/api/music").json()}[one["title"]]["categories"] == ["nostalgic", "chill"]
+        assert client.patch(f"/api/music/{one['id']}", json={"categories": []}).status_code == 400
+        assert client.patch(f"/api/music/{one['id']}", json={"categories": ["loud"]}).status_code == 400
+        assert client.patch("/api/music/9999", json={"categories": ["chill"]}).status_code == 404
+        # the song file can be played from any point: the server answers a request for part of it
+        r = client.get(f"/api/music/{one['id']}/audio", headers={"Range": "bytes=1000-1999"})
+        assert r.status_code == 206 and len(r.content) == 1000
+    # analyzing the folder again keeps your filing
+    music.import_folder(d)
+    with db.session() as con:
+        again = db.row(con.execute("SELECT * FROM tracks WHERE id=?", (one["id"],)).fetchone())
+    assert music.categories(again) == ["nostalgic", "chill"]

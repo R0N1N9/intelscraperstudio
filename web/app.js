@@ -42,6 +42,7 @@ function route() {
   const view = VIEWS.includes(v) ? v : 'studio';
   if (view === 'review' && arg) state.shootId = +arg;
   if (view === 'photos' && arg) state.photoShoot = arg === 'all' ? 'all' : +arg;
+  if (view === 'music') state.vibe = VIBES[arg] ? arg : 'all';   // the plain Music link lists everything
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   setTimeout(drawJobs, 0);  // the tray and inline bars follow you to the new screen
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view)));
@@ -204,7 +205,7 @@ render.studio = () => {
       ${src.new_files ? `<button class="btn primary" data-import="${esc(src.path)}">Import &amp; analyze</button>` : '<span class="chip">Up to date</span>'}
     </div>`).join('') || `
     <div class="card-detect"><div class="ico">${ICON.card}</div><div class="txt"><b>No camera card detected</b><small>Insert your A7C or Mavic 3 card and it shows up here. You can also import any folder of clips.</small></div></div>`;
-  const vibeCounts = Object.entries(VIBES).map(([k, n]) => `<span class="chip">${n} <b>${analyzed.filter((t) => t.vibe === k).length}</b></span>`).join('');
+  const vibeCounts = Object.entries(VIBES).map(([k, n]) => `<a class="chip" href="#music/${k}" title="See the ${n} songs">${n} <b>${analyzed.filter((t) => inCat(t, k)).length}</b></a>`).join('');
   v.innerHTML = `
     <div class="head"><div class="t"><span class="eyebrow">${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</span><h1>Studio</h1></div>
       <span class="muted" style="font-size:13px">Import footage and music. Nothing is posted anywhere without your approval.</span></div>
@@ -737,6 +738,27 @@ render.stories = () => {
 const audio = new Audio();
 let playingTrack = null;
 audio.onended = () => { playingTrack = null; drawTracks(); };
+audio.ontimeupdate = () => drawPlayhead();
+function playFrom(id, seconds) {
+  const go = () => { audio.currentTime = seconds; audio.play().catch(() => toast('This file type can’t play in the browser, but it was still analyzed.')); };
+  if (playingTrack === id && audio.src) { go(); return; }
+  playingTrack = id;
+  audio.src = `/api/music/${id}/audio`;
+  if (seconds > 0) audio.addEventListener('loadedmetadata', go, { once: true }); else go();
+}
+function seek(id, seconds) { if (playingTrack === id && audio.readyState) audio.currentTime = Math.max(0, Math.min(seconds, (audio.duration || seconds))); drawPlayhead(); }
+function markPlaying() { $$('#trackList [data-play]').forEach((b) => { const on = +b.dataset.play === playingTrack; b.classList.toggle('on', on); b.textContent = on ? '■' : '▶'; }); }
+function drawPlayhead() {
+  $$('#trackList [data-seek]').forEach((r) => {
+    const on = +r.dataset.seek === playingTrack, ph = $('.ph', r);
+    ph.hidden = !on;
+    if (!on) return;
+    const d = audio.duration || state.tracks.find((x) => x.id === playingTrack)?.duration || 1;
+    ph.style.left = `${Math.min(100, (audio.currentTime / d) * 100)}%`;
+    r.setAttribute('aria-valuenow', Math.round(audio.currentTime));
+    r.setAttribute('aria-valuetext', `${fmtDur(audio.currentTime)} of ${fmtDur(d)}`);
+  });
+}
 
 render.music = () => {
   const v = $('#v-music');
@@ -748,13 +770,40 @@ render.music = () => {
     <div class="ai-note">${ICON.spark}<span>Each song's tempo, beat grid, sections and energy are measured, and its vibe is estimated. If a vibe looks wrong, change it here. The editor will use your choice when it picks songs for each edit.</span></div>
     <div class="vibe-filter" id="vibeFilter">
       <button class="chip ${state.vibe === 'all' ? 'on' : ''}" data-v="all">All <b>${ok.length}</b></button>
-      ${Object.entries(VIBES).map(([k, n]) => `<button class="chip ${state.vibe === k ? 'on' : ''}" data-v="${k}">${n} <b>${ok.filter((t) => t.vibe === k).length}</b></button>`).join('')}
+      ${Object.entries(VIBES).map(([k, n]) => `<button class="chip ${state.vibe === k ? 'on' : ''}" data-v="${k}">${n} <b>${ok.filter((t) => inCat(t, k)).length}</b></button>`).join('')}
     </div>
+    <span class="dim" style="font-size:12.5px">Click a category to list its songs. A song can be filed under more than one: use <b style="font-weight:500">Move or copy</b> on its row, or drag its name onto a category above (hold Ctrl to copy). Click anywhere on a song's timeline to play from there.</span>
     <div class="panel"><div class="tracks" id="trackList"></div></div>`;
   $('#addMusic').onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
-  $$('#vibeFilter button').forEach((b) => (b.onclick = () => { state.vibe = b.dataset.v; render.music(); }));
+  $$('#vibeFilter button').forEach((b) => {
+    b.onclick = () => { state.vibe = b.dataset.v; history.replaceState(null, '', '#music' + (state.vibe === 'all' ? '' : '/' + state.vibe)); render.music(); };
+    if (b.dataset.v === 'all') return;
+    b.ondragover = (e) => { if (dragTrack) { e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey || e.altKey ? 'copy' : 'move'; b.classList.add('drop'); } };
+    b.ondragleave = () => b.classList.remove('drop');
+    b.ondrop = (e) => { e.preventDefault(); b.classList.remove('drop'); const t = state.tracks.find((x) => x.id === dragTrack); dragTrack = null; if (t) fileSong(t, e.ctrlKey || e.altKey ? 'copy' : 'move', b.dataset.v); };
+  });
   drawTracks();
 };
+
+const inCat = (t, k) => (t.categories || [t.vibe]).includes(k);
+let dragTrack = null;
+// Move, copy or remove a song between categories. "Move" takes it out of the category being listed (or its main
+// one, when all songs are listed); "copy" files it under another as well. The first category is its main one.
+async function fileSong(t, how, to) {
+  const cats = [...(t.categories || [t.vibe])];
+  const from = state.vibe !== 'all' && cats.includes(state.vibe) ? state.vibe : cats[0];
+  let next;
+  if (how === 'remove') next = cats.filter((c) => c !== to);
+  else if (cats.includes(to)) { if (how === 'copy') { toast(`“${t.title}” is already in ${VIBES[to]}`); return; } next = cats.filter((c) => c !== from); }
+  else if (how === 'copy') next = [...cats, to];
+  else next = cats.map((c) => (c === from ? to : c));
+  if (!next.length) { toast('A song needs at least one category'); return; }
+  try {
+    await api(`/music/${t.id}`, { method: 'PATCH', body: { categories: next } });
+    await refreshTracks(); render.music();
+    toast(how === 'remove' ? `Removed “${t.title}” from ${VIBES[to]}` : how === 'copy' ? `“${t.title}” is now also in ${VIBES[to]}` : `Moved “${t.title}” from ${VIBES[from]} to ${VIBES[to]}`);
+  } catch (e) { toast(e.message); }
+}
 
 function ribbon(t) {
   const d = t.duration || 1;
@@ -762,19 +811,21 @@ function ribbon(t) {
   const n = 80;
   const curve = Array.from({ length: n }, (_, i) => { const a = Math.floor((i / n) * e.length), b = Math.max(a + 1, Math.floor(((i + 1) / n) * e.length)); const s = e.slice(a, b); return s.length ? s.reduce((x, y) => x + y, 0) / s.length : 0; });
   const secs = (t.sections || []).map((s) => `<span class="sec" style="left:${(s.start / d) * 100}%;width:${((s.end - s.start) / d) * 100}%;background:rgba(232,176,74,${(0.05 + s.energy * 0.22).toFixed(2)})" title="${esc(s.name)} · ${fmtDur(s.start)}–${fmtDur(s.end)}">${(s.end - s.start) / d > 0.09 ? esc(s.name) : ''}</span>`).join('');
-  return `<div class="ribbon">${secs}<div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div></div>`;
+  return `<div class="ribbon" data-seek="${t.id}" role="slider" tabindex="0" aria-label="Position in ${esc(t.title)}" aria-valuemin="0" aria-valuemax="${Math.round(d)}" aria-valuenow="0"><i class="ph" hidden></i><span class="at" hidden></span>${secs}<div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div></div>`;
 }
 
 function drawTracks() {
   const el = $('#trackList');
   if (!el) return;
-  const ts = state.tracks.filter((t) => state.vibe === 'all' || t.vibe === state.vibe);
+  const ts = state.tracks.filter((t) => state.vibe === 'all' || inCat(t, state.vibe));
+  if (state.tracks.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No ${VIBES[state.vibe]} songs yet</b><span>Open another category and move or copy a song here, or drag a song's name onto this category.</span></div>`; return; }
   if (!state.tracks.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No music yet</b><span>Import the folder with songs you like to edit to. Every song gets its tempo, sections and vibe measured.</span></div>`; return; }
-  el.innerHTML = `<div class="trk th"><span></span><span>Song</span><span>Vibe</span><span>Tempo</span><span class="len">Length</span><span class="ribbon-h">Sections &amp; energy</span></div>` +
+  el.innerHTML = `<div class="trk th"><span></span><span>Song</span><span>Categories</span><span>Tempo</span><span class="len">Length</span><span class="ribbon-h">Sections &amp; energy</span></div>` +
     ts.map((t) => `<div class="trk">
       <button class="pbtn ${playingTrack === t.id ? 'on' : ''}" data-play="${t.id}" aria-label="Play ${esc(t.title)}">${playingTrack === t.id ? '■' : '▶'}</button>
-      <span class="nm"><b title="${esc(t.title)}">${esc(t.title)}</b><small>${t.status === 'analyzed' ? esc((t.sections || []).map((s) => s.name).join(' → ')) : t.status === 'error' ? esc(t.error || 'Could not read this file') : 'Waiting to be analyzed'}</small></span>
-      ${t.status === 'analyzed' ? `<select class="input" data-vibe="${t.id}" aria-label="Vibe for ${esc(t.title)}">${Object.entries(VIBES).map(([k, n]) => `<option value="${k}" ${t.vibe === k ? 'selected' : ''}>${n}${t.vibe_auto === k ? ' (auto)' : ''}</option>`).join('')}</select>` : '<span></span>'}
+      <span class="nm" ${t.status === 'analyzed' ? `draggable="true" data-drag="${t.id}"` : ''}><b title="${esc(t.title)}">${esc(t.title)}</b><small>${t.status === 'analyzed' ? esc((t.sections || []).map((s) => s.name).join(' → ')) : t.status === 'error' ? esc(t.error || 'Could not read this file') : 'Waiting to be analyzed'}</small></span>
+      ${t.status === 'analyzed' ? `<span class="cats">${(t.categories || [t.vibe]).map((k, i, all) => `<span class="chip ${i === 0 ? 'amber' : ''}" title="${i === 0 ? 'Main category' : 'Also filed here'}${t.vibe_auto === k ? ' · the app’s own guess' : ''}">${VIBES[k]}${all.length > 1 ? `<button data-uncat="${t.id}" data-k="${k}" aria-label="Remove ${esc(t.title)} from ${VIBES[k]}" title="Remove from ${VIBES[k]}">×</button>` : ''}</span>`).join('')}
+        <select class="input" data-file="${t.id}" aria-label="Move or copy ${esc(t.title)}"><option value="">Move or copy…</option><optgroup label="Move to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="move:${k}">${n}</option>`).join('')}</optgroup><optgroup label="Copy to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="copy:${k}">${n}</option>`).join('')}</optgroup></select></span>` : '<span></span>'}
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button></span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? ribbon(t) : '<span></span>'}
@@ -782,16 +833,26 @@ function drawTracks() {
   $$('[data-play]', el).forEach((b) => (b.onclick = () => {
     const id = +b.dataset.play;
     if (playingTrack === id) { audio.pause(); playingTrack = null; }
-    else { audio.src = `/api/music/${id}/audio`; audio.play().catch(() => toast('This file type can’t play in the browser, but it was still analyzed.')); playingTrack = id; }
+    else playFrom(id, 0);
     drawTracks();
   }));
+  $$('[data-uncat]', el).forEach((b) => (b.onclick = () => fileSong(state.tracks.find((x) => x.id === +b.dataset.uncat), 'remove', b.dataset.k)));
+  $$('[data-file]', el).forEach((s) => (s.onchange = () => { const [how, to] = s.value.split(':'); if (to) fileSong(state.tracks.find((x) => x.id === +s.dataset.file), how, to); }));
+  $$('[data-drag]', el).forEach((n) => { n.ondragstart = (e) => { dragTrack = +n.dataset.drag; e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', n.textContent.trim()); }; n.ondragend = () => { dragTrack = null; }; });
+  // the timeline: click or drag anywhere on it to play from there
+  $$('[data-seek]', el).forEach((r) => {
+    const t = state.tracks.find((x) => x.id === +r.dataset.seek);
+    const at = (e) => { const b = r.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) * (t.duration || 0); };
+    const tip = $('.at', r);
+    r.onpointermove = (e) => { tip.hidden = false; tip.textContent = fmtDur(at(e)); tip.style.left = `${(at(e) / (t.duration || 1)) * 100}%`; if (r.dataset.down) seek(t.id, at(e)); };
+    r.onpointerleave = () => { tip.hidden = true; };
+    r.onpointerdown = (e) => { r.dataset.down = '1'; r.setPointerCapture(e.pointerId); const fresh = playingTrack !== t.id; playFrom(t.id, at(e)); if (fresh) markPlaying(); };
+    r.onpointerup = () => { delete r.dataset.down; };
+    r.onkeydown = (e) => { const step = e.key === 'ArrowRight' ? 5 : e.key === 'ArrowLeft' ? -5 : 0; if (!step) return; e.preventDefault(); const now = playingTrack === t.id ? audio.currentTime : 0; if (playingTrack === t.id) seek(t.id, now + step); else { playFrom(t.id, Math.max(0, step)); markPlaying(); } };
+  });
+  drawPlayhead();
   $$('[data-tempo]', el).forEach((b) => (b.onclick = async () => {
     try { await api(`/music/${b.dataset.t}`, { method: 'PATCH', body: { tempo: b.dataset.tempo } }); await refreshTracks(); drawTracks(); toast('Tempo corrected. Beats re-gridded'); } catch (e) { toast(e.message); }
-  }));
-  $$('[data-vibe]', el).forEach((s) => (s.onchange = async () => {
-    await api(`/music/${s.dataset.vibe}`, { method: 'PATCH', body: { vibe: s.value } });
-    const t = state.tracks.find((x) => x.id === +s.dataset.vibe); t.vibe = s.value;
-    toast(`Saved. “${t.title}” is now ${VIBES[s.value]}`); render.music();
   }));
 }
 

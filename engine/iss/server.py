@@ -1035,13 +1035,16 @@ def photos_export(sid: int, body: ExportIn | None = None):
 @app.get("/api/music")
 def list_tracks():
     with db.session() as con:
-        ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, energy, sections, vibe, vibe_auto, "
+        ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, energy, sections, vibe, also, vibe_auto, "
                                  "vibe_scores, features, status, error FROM tracks ORDER BY title COLLATE NOCASE"))
+    for t in ts:
+        t["categories"] = music.categories(t)
     return ts
 
 
 class TrackIn(BaseModel):
     vibe: str | None = None
+    categories: list[str] | None = None  # every category the song is filed under, main one first
     tempo: str | None = None  # "half" | "double": fix a tempo read at the wrong octave
 
 
@@ -1051,9 +1054,16 @@ def update_track(tid: int, body: TrackIn):
         raise HTTPException(400, f"vibe must be one of {music.VIBES}")
     if body.tempo not in (None, "half", "double"):
         raise HTTPException(400, "tempo must be half or double")
+    if body.categories is not None:
+        try:
+            music.set_categories(tid, body.categories)
+        except ValueError as e:
+            raise HTTPException(404 if "No such" in str(e) else 400, str(e))
     with db.session() as con:
-        if body.vibe:
-            con.execute("UPDATE tracks SET vibe=? WHERE id=?", (body.vibe, tid))
+        if body.vibe:  # a new main category; the song stays in its other ones
+            r = db.row(con.execute("SELECT also FROM tracks WHERE id=?", (tid,)).fetchone())
+            con.execute("UPDATE tracks SET vibe=?, also=? WHERE id=?",
+                        (body.vibe, db.dumps([v for v in ((r or {}).get("also") or []) if v != body.vibe]), tid))
         if body.tempo:
             r = db.row(con.execute("SELECT bpm, beats FROM tracks WHERE id=?", (tid,)).fetchone())
             if not r or not r["bpm"]:
