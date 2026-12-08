@@ -133,11 +133,12 @@ def _velocity(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return vel, conf
 
 
-def measure_moves(progress: Progress = _noop) -> dict:
-    """Measure the camera moves of clips analyzed before this was kept. Reads each file once; changes no file."""
+def measure_moves(progress: Progress = _noop, ids: list[int] | None = None) -> dict:
+    """Measure the camera moves of clips analyzed before this was kept (all of them, or only `ids`). Reads each
+    file once; changes no file."""
     with db.session() as con:
         todo = [c for c in db.rows(con.execute("SELECT id, path, width, height, duration, metrics FROM clips WHERE kind='video' AND status='analyzed'"))
-                if "moves" not in (c["metrics"] or {})]
+                if "moves" not in (c["metrics"] or {}) and (ids is None or c["id"] in set(ids))]
     done = missing = 0
     for i, c in enumerate(todo):
         progress(i, len(todo), f"Camera moves · {Path(c['path']).name}")

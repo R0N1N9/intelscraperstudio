@@ -38,6 +38,9 @@ def _defaults() -> dict:
         "story_arc": True,          # scenes open wide, kinds of shot alternate, the video ends on people leaving
         "title_color": "",          # the colour of titles set on the picture, as #RRGGBB; empty = white
         "title_font": "",           # the font of words set on the picture: an imported family or one on this PC; empty = Arial
+        "title_size": "huge",       # normal | big | huge: how large a title is set (it always fits the width)
+        "title_caps": True,         # titles are written in capitals
+        "photo_style": "card",      # card: a photo in a video is a print on white, at about half the frame; full: it fills the frame
         "title_on": "drop",         # drop: the title lands where the song opens up; start: on the opening shot
         "story_outro": False,       # close automatic videos with the dates and the music credits
         "story_bars": False,        # cinema bars (2.39:1) on automatic videos
@@ -50,6 +53,7 @@ def _defaults() -> dict:
         "trip_style": True,         # written with the first save, so the step up from "cinematic" below happens once
         "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
+        "moves_v": 0,           # 1 once the clips analyzed before camera moves were kept have had theirs measured
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other
         # A camera shutter sound as each photo comes in, for photo compilations made in bulk.
         "photo_shutter": False,

@@ -90,6 +90,18 @@ async def _lifespan(_app):
                 config.save({"sorted": sorting.VERSION})
     except Exception:
         pass
+    try:  # cuts are matched on camera moves, which older clips never had measured: measure them once, in the background
+        if int(config.load().get("moves_v") or 0) < 1:
+            if analyze.moves_waiting():
+                def _moves(progress):
+                    res = analyze.measure_moves(progress)
+                    config.save({"moves_v": 1})
+                    return res
+                jobs.submit("analyze", "Measuring camera moves (once, so cuts can match)", _moves)
+            else:
+                config.save({"moves_v": 1})
+    except Exception:
+        pass
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
     yield
@@ -169,7 +181,10 @@ class Settings(BaseModel):
     story_arc: bool | None = None           # shape the cut: open wide, alternate kinds of shot, end on people leaving
     story_words: str | None = None          # none | title | stamps | both
     title_color: str | None = None          # #RRGGBB, or empty for white
-    title_font: str | None = None           # a font family, or empty for Arial
+    title_font: str | None = None           # a font family, or empty for Arial (titles: Impact)
+    title_size: str | None = None           # normal | big | huge
+    title_caps: bool | None = None          # titles in capitals
+    photo_style: str | None = None          # card | full: how a photo is shown in a video that also has film
     title_on: str | None = None             # drop | start
     story_outro: bool | None = None         # close automatic videos with the dates and music credits
     story_bars: bool | None = None          # cinema bars on automatic videos
@@ -229,6 +244,10 @@ def put_config(s: Settings):
         raise HTTPException(400, "That font name cannot be used")
     if s.story_shapes not in (None, *story.STORY_SHAPES):
         raise HTTPException(400, f"story_shapes must be one of {', '.join(story.STORY_SHAPES)}")
+    if s.title_size not in (None, *story.TITLE_SIZES):
+        raise HTTPException(400, f"title_size must be one of {', '.join(story.TITLE_SIZES)}")
+    if s.photo_style not in (None, *story.PHOTO_STYLES):
+        raise HTTPException(400, f"photo_style must be one of {', '.join(story.PHOTO_STYLES)}")
     if s.story_style not in (None, *story.STYLES):
         raise HTTPException(400, f"story_style must be one of {', '.join(story.STYLES)}")
     if s.story_words is not None and s.story_words not in story.WORDS:
@@ -1675,6 +1694,9 @@ class SegIn(BaseModel):
     words: list[dict] | None = None   # words set on this shot: {text, role, place, at, hold}
     pin: bool = False                 # always keep this shot when the cut is reworked
     scene: str | None = None          # the scene this shot belongs to; shots that follow one another with the same name are one scene
+    dip: float = 0                    # seconds of fade-out at the end of this shot
+    rise: float = 0                   # seconds of fade-in at its start
+    tone: str | None = None           # black | white: what those fades go to and come from
 
 
 class StoryEditIn(BaseModel):
@@ -1695,7 +1717,10 @@ class StoryEditIn(BaseModel):
     shutter: bool | None = None    # a camera shutter sound as each photo comes in; None = as the story had it
     music: list[dict] | None = None  # the music laid out by hand: [{start, end, track_id, offset}]; gaps play the camera's sound
     title_auto: bool = False       # set the title where the song opens up, when no shot carries a title yet
-    outro: bool = False            # set the dates and the music credits over the last shot
+    outro: bool | None = None      # set the dates and the music credits over the last shot; None = yes for a trip vlog, else no
+    style: str | None = None       # "trip": hard cuts only (no scene fades) and closing credits unless outro is false
+    moves: bool | None = None      # /api/cut: slide in-points up to 1.5 s so cuts match on the camera's move; None = as set in Settings
+    photo_style: str | None = None  # card | full; None = as the video had it, else as set in Settings
 
 
 class RecutIn(BaseModel):

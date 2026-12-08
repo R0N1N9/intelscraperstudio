@@ -783,6 +783,13 @@ WORDS = {"none": "No words on the picture", "title": "The title over the opening
 WORD_ROLES = ("title", "stamp", "credits")
 WORD_PLACES = ("center", "left", "right", "corner", "bottom")
 WORD_MAX = 80
+TITLE_SIZES = {"normal": 0.105, "big": 0.17, "huge": 0.45}      # of the picture's shorter side
+TITLE_FIT = 0.86            # a title never takes more than this much of the width (a letter is about half its size wide)
+PHOTO_STYLES = ("card", "full")
+CARD = (0.56, 0.62)         # a photo card fits inside this much of the width and height
+CARD_FADE = 0.35            # film fades to and from the white a card sits on over this long
+CLICK_GAP = 0.3             # shutter sounds closer together than this are thinned to one
+TONES = ("black", "white")
 
 
 def clean_words(words) -> list[dict]:
@@ -969,16 +976,27 @@ def title_look() -> tuple[str, str]:
     return (font if font and "," not in font and "\n" not in font else "Arial"), colour
 
 
+def title_px(text: str, W: int, H: int, room: float = 1.0, size: str | None = None) -> int:
+    """How large a title is set, in pixels: the size from Settings, made smaller until it fits the width."""
+    size = size if size in TITLE_SIZES else config.load().get("title_size")
+    want = TITLE_SIZES.get(size, TITLE_SIZES["huge"]) * min(W, H)
+    longest = max((len(ln) for ln in text.split("\n")), default=1) or 1
+    return max(12, round(min(want, TITLE_FIT * W * room / (0.5 * longest))))
+
+
 def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
     """The words of one shot as a subtitle file the renderer draws."""
     base = min(W, H)
     font, colour = title_look()
+    cfg = config.load()
+    title_font = font if str(cfg.get("title_font") or "").strip() else "Impact"
+    caps = cfg.get("title_caps", True) is not False
     tm = lambda t: f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"  # noqa: E731
     head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"
             "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
             "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             f"Style: credits,{font},{round(base * 0.04)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},2,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.15)},1\n"
-            f"Style: title,{font},{round(base * 0.105)},{colour},{colour},&H60101010,&H80000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,{max(1, round(base * 0.004))},{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
+            f"Style: title,{title_font},{round(base * 0.105)},{colour},{colour},&H60101010,&H80000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,{max(1, round(base * 0.004))},{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
             f"Style: stamp,{font},{round(base * 0.036)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},1,{round(W * 0.045)},{round(W * 0.045)},{round(H * 0.055)},1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     lines = []
@@ -990,8 +1008,10 @@ def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
         ml = mr = 0
         size = ""
         if w["role"] == "title":
-            if len(text) > 14:   # longer titles are set smaller
-                size = f"\\fs{round(base * 0.105 * min(1.0, (14 / len(text)) ** 0.5 + 0.1))}"
+            if caps:
+                text = text.upper()
+            px = title_px(text, W, H, 0.5 if w["place"] in ("left", "right") else 1.0)
+            size = f"\\fs{px}\\bord{max(1, round(px * 0.06))}\\shad{max(1, round(px * 0.07))}"
             if w["place"] == "left":      # kept to the left third or so, beside the subject
                 mr = round(W * 0.5)
             elif w["place"] == "right":
@@ -1914,8 +1934,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             vary(scenes, {id(scenes[0]["segments"][0]), id(scenes[-1]["segments"][-1])}, drop=False, reach=4)
     if cfg.get("story_speed", False) if speed is None else speed:
         apply_speed(scenes, {c["id"]: c for c in usable}, hi, notes)
-    if cfg.get("story_moves", True) and not arranged:
-        match_moves(scenes, {c["id"]: c for c in usable}, hi, notes)
+    if cfg.get("story_moves", True):     # an order you asked for is kept: only the cut points move
+        match_moves(scenes, {c["id"]: c for c in usable}, hi, notes, reorder=not arranged)
     if mine and "look" not in d:  # move each clip's colour toward your finished look
         thumbs = {c["id"]: c["thumb"] if c["kind"] == "video" else c["path"] for c in clips}
         for sc in scenes:
@@ -2037,7 +2057,9 @@ def frame_counts(lengths: list[float]) -> list[int]:
 
 
 def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look: dict | None = None,
-                    frames: int | None = None) -> None:
+                    frames: int | None = None, tones: tuple[str | None, str | None] = (None, None)) -> None:
+    """One shot as a file of exactly `frames` frames. `tones` is what its fade-in comes from and its fade-out goes
+    to: black unless "white"."""
     n = frames / FPS if frames else seg["length"]
     look = look or {}
     W, H = SIZES[look.get("aspect") or "16:9"]
@@ -2049,8 +2071,14 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
     if seg["kind"] == "photo":
         frames = max(1, round(n * FPS))
         inputs = ["-loop", "1", "-framerate", str(FPS), "-t", f"{n:.3f}", "-i", seg["path"], *silence]
-        vf = [fit, f"scale={W * 2}:{H * 2}",
-              f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}"]
+        if look.get("photo_style") == "card":      # a print on white: about half the frame, still
+            vf = [f"scale={round(W * CARD[0])}:{round(H * CARD[1])}:force_original_aspect_ratio=decrease,"
+                  f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=white,setsar=1", f"fps={FPS}"]
+        else:
+            if look.get("photo_style") == "full":   # fills the frame, whatever its shape: no bars beside it
+                fit = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
+            vf = [fit, f"scale={W * 2}:{H * 2}",
+                  f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}"]
         audio = "1:a:0"
     else:
         hw = ["-hwaccel", "auto"] if sys.platform.startswith("win") else []
@@ -2082,9 +2110,9 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
             fdir = ""
         vf.append(f"subtitles={out.with_suffix('.ass').name}{fdir}")
     if fade_in:
-        vf.append(f"fade=t=in:st=0:d={fade_in}")
+        vf.append(f"fade=t=in:st=0:d={fade_in:.3f}" + (":color=white" if tones[0] == "white" else ""))
     if fade_out:
-        vf.append(f"fade=t=out:st={max(0.0, n - fade_out):.3f}:d={fade_out}")
+        vf.append(f"fade=t=out:st={max(0.0, n - fade_out):.3f}:d={fade_out:.3f}" + (":color=white" if tones[1] == "white" else ""))
     vf.append("format=yuv420p")
     af = ("volume=0," if look.get("camera_sound") is False else "") + (
           f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,"
@@ -2234,6 +2262,69 @@ def render_preview(plan: dict, at: float, key: str, seconds: float = PREVIEW_SEC
     return out
 
 
+def click_times(counts: list[int], segs: list[dict]) -> list[float]:
+    """When a shutter sounds: as each photo comes in, but not twice within CLICK_GAP seconds."""
+    clicks, t = [], 0.0
+    for n, s in zip(counts, segs):
+        if "skipped" not in s:
+            if s["kind"] == "photo" and (not clicks or t - clicks[-1] >= CLICK_GAP - 1e-6):
+                clicks.append(round(t, 4))
+            t += n / FPS
+    return clicks
+
+
+def photo_style_of(plan: dict) -> str | None:
+    """How photos are shown in this video: as the plan says; else, where photos sit among film, as Settings say
+    (a print on white unless changed). A video of photos alone keeps them full, moving gently."""
+    said = (plan.get("render") or {}).get("photo_style")
+    if said in PHOTO_STYLES:
+        return said
+    kinds = {s["kind"] for sc in plan.get("scenes") or [] for s in sc["segments"]}
+    if kinds == {"photo", "video"}:
+        how = config.load().get("photo_style")
+        return how if how in PHOTO_STYLES else "card"
+    return None
+
+
+def clean_fade(seg: dict, key: str) -> float:
+    try:
+        return round(min(10.0, max(0.0, float(seg.get(key) or 0))), 3)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def shot_fades(segs: list[dict], scene_of: list[int], photo_style: str | None, hard: bool = False) -> list[tuple]:
+    """For each shot: (fade-in seconds, fade-out seconds, (what it fades in from, what it fades out to)).
+
+    A scene opens and closes on a short fade unless `hard` (every cut a hard cut). A shot's own `rise` and `dip`
+    are used when longer, up to nine tenths of the shot, toward its `tone`. Around photo cards the film fades to
+    and from the white they sit on, and the cards themselves come in at once."""
+    out = []
+    card = lambda j: 0 <= j < len(segs) and photo_style == "card" and segs[j]["kind"] == "photo"  # noqa: E731
+    for i, s in enumerate(segs):
+        first = i == 0 or scene_of[i - 1] != scene_of[i]
+        last = i == len(segs) - 1 or scene_of[i + 1] != scene_of[i]
+        fin = 0.6 if i == 0 else 0 if hard else SCENE_FADE if first else 0
+        fout = 0.9 if i == len(segs) - 1 else 0 if hard else SCENE_FADE if last else 0
+        tone = s.get("tone") if s.get("tone") in TONES else "black"
+        t_in = t_out = tone
+        rise, dip = clean_fade(s, "rise"), clean_fade(s, "dip")
+        if card(i):                 # a card pops in and is replaced at once; only the very end of the video fades
+            fin, fout = 0, (fout if i == len(segs) - 1 else 0)
+        else:
+            if card(i - 1) and not rise:
+                rise, t_in = CARD_FADE, "white"
+            if card(i + 1) and not dip:
+                dip, t_out = CARD_FADE, "white"
+        half = s["length"] / 2
+        fin = min(max(fin, rise), s["length"] * 0.9) if rise > fin else min(fin, half)
+        fout = min(max(fout, dip), s["length"] * 0.9) if dip > fout else min(fout, half)
+        if fin + fout > s["length"]:
+            fout = max(0.0, s["length"] - fin)
+        out.append((round(fin, 3), round(fout, 3), (t_in, t_out)))
+    return out
+
+
 def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int, list[str]]:
     """Cut a plan into one MP4 at `out`. Returns its length, how many shots went in, and the names of any left out."""
     work = config.cache_dir("render") / uuid.uuid4().hex[:10]
@@ -2243,18 +2334,17 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
         parts: list[Path] = []
         skipped: list[str] = []
         counts = frame_counts([s["length"] for _, s in segs])
+        render = dict(plan.get("render") or {})
+        render["photo_style"] = photo_style_of(plan)
+        fades = shot_fades([s for _, s in segs], [si for si, _ in segs], render["photo_style"], hard=plan.get("style") == "trip")
         for i, (si, s) in enumerate(segs):
             progress(i, len(segs) + 1, f"Cutting {s['name']} ({i + 1} of {len(segs)})")
-            first_of_scene = i == 0 or segs[i - 1][0] != si
-            last_of_scene = i == len(segs) - 1 or segs[i + 1][0] != si
-            fade_in = 0.6 if i == 0 else SCENE_FADE if first_of_scene else 0
-            fade_out = 0.9 if i == len(segs) - 1 else SCENE_FADE if last_of_scene else 0
+            fade_in, fade_out, tones = fades[i]
             part = work / f"{i:04d}.mkv"
             try:
                 if s["kind"] == "photo" and s.get("edit"):
                     s = {**s, "path": _edited_photo(s, work / f"{i:04d}.jpg")}
-                _render_segment(s, part, min(fade_in, s["length"] / 2), min(fade_out, s["length"] / 2),
-                                plan.get("render"), counts[i])
+                _render_segment(s, part, fade_in, fade_out, render, counts[i], tones)
                 parts.append(part)
             except Exception as e:  # one unreadable file should not sink the whole story
                 s["skipped"] = str(e)[:200]
@@ -2268,12 +2358,7 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
         tmp = out.with_suffix(".part.mp4")
         cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
         track = plan.get("track")
-        clicks, t = [], 0.0
-        for n, (_, s) in zip(counts, segs):  # a shutter sound where each photo comes in
-            if "skipped" not in s:
-                if s["kind"] == "photo":
-                    clicks.append(t)
-                t += n / FPS
+        clicks = click_times(counts, [s for _, s in segs])
         shutter = bool((plan.get("render") or {}).get("shutter")) and clicks
         look = plan.get("render") or {}
         songs = plan.get("tracks") or ([{**track, "start": 0.0, "end": None}] if track else [])
@@ -2584,7 +2669,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
 
 # ---------------------------------------------------------------- hand edits
 
-MAX_SEGMENTS = 200
+MAX_SEGMENTS = 400
 
 
 def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = None, track_id: int | None = None) -> dict:
@@ -2787,6 +2872,76 @@ def match_moves(scenes: list[dict], clips: dict[int, dict], hi: float = MAX_SEG,
             i += 1
     if made and notes is not None:
         notes.append(f"{made} {'cut' if made == 1 else 'cuts'} made on a matching camera move: one shot pans out, the next pans in the same way")
+    return made
+
+
+MOVE_MIN = 0.04     # the camera drifts at least this many picture-widths a second: it is moving, and which way
+MOVE_WIN = 0.5      # a cut is matched on this much of the shot either side of it
+JITTER = 3.0        # the move changes direction more often than this a second: a shaky long lens, read as holding still
+
+
+def move_at(c: dict, t0: float, t1: float) -> str | None:
+    """Which way the camera moves between two moments of a clip: "right", "left", "up", "down", or None when it
+    holds still, shakes, or was never measured."""
+    pts = (c.get("metrics") or {}).get("moves") if isinstance(c.get("metrics"), dict) else None
+    dur = float(c.get("duration") or 0)
+    if c.get("kind") != "video" or not pts or len(pts) < 4 or dur <= 0:
+        return None
+    step = dur / len(pts)
+    i0 = max(0, min(len(pts) - 1, int(t0 / step)))
+    i1 = max(i0 + 1, min(len(pts), int(-(-t1 // step))))
+    x = sum(p[0] for p in pts[i0:i1]) / (i1 - i0)
+    y = sum(p[1] for p in pts[i0:i1]) / (i1 - i0)
+    if max(abs(x), abs(y)) < MOVE_MIN:
+        return None
+    axis = 0 if abs(x) >= abs(y) else 1
+    if step <= 1 / (2 * JITTER):       # fine enough to see shake: count how often the move turns round
+        j0, j1 = max(0, int((t0 - 0.5) / step)), min(len(pts), int(-(-(t1 + 0.5) // step)))
+        signs = [1 if p[axis] > 0 else -1 for p in pts[j0:j1] if abs(p[axis]) > MOVE_MIN / 4]
+        flips = sum(1 for a, b in zip(signs, signs[1:]) if a != b)
+        if flips / max(step * (j1 - j0), 1e-6) > JITTER:
+            return None
+    return ("right" if x > 0 else "left") if axis == 0 else ("down" if y > 0 else "up")
+
+
+def match_cuts(segs: list[dict], clips: dict[int, dict], slide: float | None = None, notes: list[str] | None = None,
+               ok=None) -> int:
+    """Match each cut on the camera's move: the last half second of the outgoing shot against the first half
+    second of the incoming one. Where they differ and the outgoing shot is moving, the incoming shot's in-point
+    slides inside its good stretch (`win`, else its best moment; at most `slide` seconds when given) to where it
+    moves the same way. Lengths and order stay. A pinned shot is not moved. `ok(seg, start)` may turn a new
+    in-point down. Returns how many cuts match."""
+    made = slid = 0
+    for a, b in zip(segs, segs[1:]):
+        ca, cb = clips.get(a["clip_id"]), clips.get(b["clip_id"])
+        if not ca or not cb or a["kind"] != "video" or b["kind"] != "video" or a["clip_id"] == b["clip_id"]:
+            continue
+        end = float(a["start"]) + float(a["length"]) * clean_speed(a.get("speed"))
+        out = move_at(ca, max(0.0, end - MOVE_WIN), end)
+        if not out:
+            continue
+        if move_at(cb, b["start"], b["start"] + MOVE_WIN) == out:
+            b["move"] = out
+            made += 1
+            continue
+        if b.get("pin"):
+            continue
+        need = float(b["length"]) * clean_speed(b.get("speed"))
+        dur = float(cb.get("duration") or 0)
+        lo, hi = b.get("win") or (cb.get("best_start") or 0.0, cb.get("best_end") or dur)
+        lo, hi = min(float(lo), float(b["start"])), min(dur, max(float(hi), float(b["start"]) + need)) - need
+        if slide is not None:    # an in-point set by hand: a little either way, wherever its good stretch lies
+            lo, hi = max(0.0, b["start"] - slide), min(dur - need, b["start"] + slide)
+        spots = [lo + 0.25 * k for k in range(int(max(0.0, hi - lo) / 0.25) + 1)]
+        spots = [t for t in spots if move_at(cb, t, t + MOVE_WIN) == out and (ok is None or ok(b, t))]
+        if spots:
+            b["start"] = round(min(spots, key=lambda t: (abs(t - b["start"]), t)), 3)
+            b["move"] = out
+            made += 1
+            slid += 1
+    if made and notes is not None:
+        notes.append(f"{made} {'cut matches' if made == 1 else 'cuts match'} on the camera's move (a pan into a pan the same way)"
+                     + (f"; {slid} in-{'point was' if slid == 1 else 'points were'} moved to get there" if slid else ""))
     return made
 
 
@@ -3442,7 +3597,7 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             if Path(c["path"]).suffix.lower() not in PHOTO_OK:
                 raise ValueError(f"{c['src_name']} is a photo format videos can't use yet")
             start, room = 0.0, 10.0
-            length = float(min(10.0, max(1.0, float(raw.get("length") or PHOTO_SEG))))
+            length = float(min(10.0, max(1.0 / FPS, float(raw.get("length") or PHOTO_SEG))))
         else:
             if c.get("status") != "analyzed":
                 raise ValueError(f"{c['src_name']} hasn't been analyzed yet")
@@ -3461,6 +3616,11 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             s["words"] = clean_words(raw["words"])
         if raw.get("pin"):      # pinned in the editor: tools that rework the cut leave this shot in
             s["pin"] = True
+        for key in ("dip", "rise"):     # this shot's own fade out and in, and what they go to
+            if clean_fade(raw, key):
+                s[key] = clean_fade(raw, key)
+        if raw.get("tone") in TONES and (s.get("dip") or s.get("rise")):
+            s["tone"] = raw["tone"]
         segs.append(s)
         labels.append(" ".join(str(raw.get("scene") or "").split())[:60] or label_of.get(c["id"]) or own_label.get(c["id"])
                       or (labels[-1] if labels else _scene_label([c])))
@@ -3516,6 +3676,8 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
                                  several=edit.get("songs") == "several")
         notes += said
 
+    if story_id is None and config.load().get("story_moves", True) and edit.get("moves") is not False:
+        match_cuts(segs, clips, slide=1.5, notes=notes)      # a cut written out by hand: in-points move a little, lengths never
     scenes: list[dict] = []
     t = 0.0
     for s, label in zip(segs, labels):
@@ -3533,11 +3695,18 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
         # music laid out by hand carries only where each song plays, so the song is read in full to find where it opens up
         song = {**(pick_track(0, tracks[0]["id"]) or {}), "offset": tracks[0].get("offset", 0)} if tracks and not tracks[0].get("start") else None
         add_words(scenes, clips, title, "title", song, notes)
+    trip_cut = old.get("style") == "trip" or edit.get("style") == "trip"
+    outro = trip_cut if edit.get("outro") is None else bool(edit["outro"])     # a trip vlog closes on its credits unless told not to
+    dropped = 0
     for s in every:     # credits are written afresh for the cut as it is now, so none stay on a shot that moved
         if any(w.get("role") == "credits" for w in s.get("words") or []):
+            dropped += 1
             s["words"] = [w for w in s["words"] if w.get("role") != "credits"]
-    if edit.get("outro"):
+    if outro:
         add_outro(scenes, clips, tracks, notes)
+    if dropped:
+        notes.append("Credits set by hand were taken off: " + ("the places, dates and music are written afresh over the last shot" if outro
+                     else "turn on the closing credits (outro) to have them written over the last shot"))
     effects = _effects(scenes, clips, camera_sound, track, bool(edit.get("sfx_auto")), edit.get("sfx"), notes)
     return {"shoot_id": src["shoot_id"], "title": title, "started_at": old.get("started_at"),
             "duration": round(t, 2), "scenes": scenes,
@@ -3547,6 +3716,9 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
                        "bars": bool(old_render.get("bars")) if edit.get("bars") is None else bool(edit["bars"]),
                        "even": bool(old_render.get("even")) if edit.get("even") is None else bool(edit["even"]),
                        "shutter": bool(old_render.get("shutter")) if edit.get("shutter") is None else bool(edit["shutter"]),
-                       "music_in": music_in, "music_out": music_out},
+                       "music_in": music_in, "music_out": music_out,
+                       **{k: old_render[k] for k in ("loudness", "photo_style") if old_render.get(k) is not None},
+                       **({"photo_style": edit["photo_style"]} if edit.get("photo_style") in PHOTO_STYLES else {})},
+            **({"style": "trip"} if trip_cut else {}),
             "mode": old.get("mode", "recommended"), "sync": sync if track else None, "edited_from": story_id,
             "prompt": None, "understood": [], "reader": None, "notes": ["Edited by hand", *notes]}
