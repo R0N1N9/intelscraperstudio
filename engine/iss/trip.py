@@ -572,7 +572,18 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             name = (title or "").strip()[:120] or shoot["name"]
     notes: list[str] = []
     FPS = story.out_fps({"fps": fps} if fps else None)      # frames a second of this video
-    level = musicality if musicality in MUSICALITY else config.load().get("story_musicality", "balanced")
+    level = musicality if musicality in (*MUSICALITY, "mine") else config.load().get("story_musicality", "balanced")
+    if level == "mine":     # as the videos you finished yourself are cut: their pace, and their length when none is asked for
+        from . import style
+        mine = style.profile()
+        level = style.level_for(mine) or "balanced"
+        if mine:
+            if target is None:
+                target = max(10.0, min(600.0, float(mine["seconds"])))
+            notes.append(f"Cut the way your own {mine['videos']} finished video(s) are: {level}, since you hold a shot about {mine['shot']['usual']:g} s"
+                         + (f", and about {round(target)} s long like them" if abs(target - float(mine["seconds"])) < 0.5 else ""))
+        else:
+            notes.append("No finished videos of yours have been studied yet (Learn from my style), so the cut is balanced")
     if look:    # how each drone clip moves, read now if it never was, so a yaw or a jerk is never cut in
         air = [c["id"] for c in clips if c["kind"] == "video" and c.get("status") == "analyzed" and story._aerial(c)
                and "drone_moves" not in (c.get("metrics") or {})]

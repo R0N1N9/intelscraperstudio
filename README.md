@@ -302,6 +302,13 @@ it before you paste it if that matters.
   moments, brings in the best unused footage shot within six hours when there are more shots than clips, and
   lets clips return with another moment after that. Check the list, then render; the song starts where you
   heard it. The same panel is in the editor for any story (*Cut to the song…*).
+- **Teaching it your style, video by video.** Finish a cut yourself (in the editor, or in Resolve from the
+  two-track timeline), export it, and add the finished file under *Learn from my style*. Each one is measured:
+  how long you hold a shot, how you open and close, how often your cuts keep time with the music, how long the
+  video is, and its colour. Under *How the cuts play with the song*, **My style** makes automatic trip vlogs and
+  the upper track of a Resolve timeline follow that: calm, balanced or lively by how long you hold a shot, and
+  as long as your videos usually are when you set no length. It learns pace and length, not yet which shots
+  you choose.
 - **A timeline for DaVinci Resolve, straight from Make.** In Find & build, the Make form ends with two tabs:
   *A finished video* and *A timeline for DaVinci Resolve*. The second renders nothing. It saves a folder in your
   Stories folder with a timeline of two video tracks: on the lower one (B) every good moment of everything you

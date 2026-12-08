@@ -347,3 +347,18 @@ def test_a_selection_goes_to_resolve_as_every_good_moment_under_the_cut(journey,
         assert s["clip_id"] not in long_ or s["start"] + s["length"] <= long_[s["clip_id"]] + 0.05
     c = TestClient(server.app)
     assert c.post("/api/find/resolve", json={"ids": []}).status_code == 400 and c.post("/api/find/resolve", json={"ids": [10 ** 9]}).status_code == 400
+
+
+def test_an_automatic_cut_can_follow_the_videos_you_finished_yourself(journey, monkeypatch):  # noqa: F811
+    from iss import style
+    assert style.level_for(None) is None and style.level_for({"shot": {"usual": 5.0}}) == "calm"
+    assert style.level_for({"shot": {"usual": 1.2}}) == "lively" and style.level_for({"shot": {"usual": 3.0}}) == "balanced"
+    plain = trip.plan_trip(shoot_id=1, look=False, musicality="mine")           # nothing learned yet: balanced, and it says so
+    assert plain["trip"]["musicality"] == "balanced" and any("Learn from my style" in n for n in plain["notes"])
+    monkeypatch.setattr(style, "profile", lambda: {"videos": 3, "seconds": 40.0, "shot": {"usual": 1.4}})
+    mine = trip.plan_trip(shoot_id=1, look=False, musicality="mine")
+    assert mine["trip"]["musicality"] == "lively" and any("your own 3 finished" in n for n in mine["notes"])
+    assert abs(mine["duration"] - 40) < 8 and abs(trip.plan_trip(shoot_id=1, look=False, musicality="mine", target=25)["duration"] - 25) < 8
+    c = TestClient(server.app)
+    assert c.put("/api/config", json={"story_musicality": "mine"}).status_code == 200 and config.load()["story_musicality"] == "mine"
+    c.put("/api/config", json={"story_musicality": "balanced"})

@@ -205,6 +205,15 @@ def profile() -> dict | None:
     return p
 
 
+def level_for(p: dict | None) -> str | None:
+    """How lively your finished videos are cut, as a level for the automatic cut: calm (you hold shots four seconds
+    or more), lively (under two) or balanced. None when nothing has been learned yet."""
+    if not p:
+        return None
+    usual = float(p["shot"]["usual"])
+    return "calm" if usual >= 4.0 else "lively" if usual < 2.0 else "balanced"
+
+
 def describe(p: dict) -> list[str]:
     out = [f"{p['shot']['usual']:g} s shots (mostly {p['shot']['short']:g}–{p['shot']['long']:g} s)",
            f"{p['cuts_per_minute']:g} cuts a minute"]

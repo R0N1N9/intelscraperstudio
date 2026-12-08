@@ -258,8 +258,8 @@ def put_config(s: Settings):
         raise HTTPException(400, f"photo_style must be one of {', '.join(story.PHOTO_STYLES)}")
     if s.story_fps not in (None, *story.FPS_CHOICES):
         raise HTTPException(400, "story_fps must be 24, 30 or 60")
-    if s.story_musicality not in (None, *cuts_lib.LEVELS):
-        raise HTTPException(400, f"story_musicality must be one of {', '.join(cuts_lib.LEVELS)}")
+    if s.story_musicality not in (None, *cuts_lib.LEVELS, "mine"):
+        raise HTTPException(400, f"story_musicality must be one of {', '.join(cuts_lib.LEVELS)}, mine")
     if s.story_style not in (None, *story.STYLES):
         raise HTTPException(400, f"story_style must be one of {', '.join(story.STYLES)}")
     if s.story_words is not None and s.story_words not in story.WORDS:
