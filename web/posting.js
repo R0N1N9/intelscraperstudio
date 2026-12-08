@@ -334,17 +334,21 @@ export function install(ctx) {
     winLoad(e);
   }
   const winIn = (e) => (e.win?.clips || []).filter((c) => { const t = tOf(c); return t >= e.win.sel[0] && t <= e.win.sel[1]; });
-  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)); return winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id)); };
+  // What More scenes may bring in: video clips unless told otherwise, photos only when switched on. Remembered.
+  const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
+  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)); };
   function winHtml(e) {
     const w = e.win;
     if (!w || w.none) return '';
     const [va, vb] = w.view, pos = (t) => Math.max(0, Math.min(100, ((t - va) / (vb - va)) * 100));
     const N = 72, bins = Array(N).fill(0), mine = Array(N).fill(0), used = new Set(e.segs.map((s) => s.clip_id));
     for (const c of w.clips || []) { const t = tOf(c); if (!(t >= va && t <= vb)) continue; const k = Math.min(N - 1, Math.floor(((t - va) / (vb - va)) * N)); bins[k] += 1; if (used.has(c.id)) mine[k] += 1; }
-    const top = Math.max(1, ...bins), inside = winIn(e), free = winFree(e).length;
+    const top = Math.max(1, ...bins), inside = winIn(e), free = winFree(e).length, kinds = winKinds();
+    const what = kinds.video && kinds.photo ? 'video clips and photos' : kinds.video ? 'video clips' : 'photos';
     return `<div class="panel ed-win" id="edWin">
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
-        <span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more shots from inside this time, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
+        <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button></span>
+        <button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
         <button class="btn sm" id="edWider" title="Shows twice as much time on the bar, to reach months further back or forward">Wider</button><button class="btn sm" id="edTighter" title="Shows the chosen time close up">Closer</button></span></div>
       <div class="ed-win-bar" id="edWinBar" title="Each column is footage shot at that time; bright where it is in the video. Drag either end of the box to take footage from earlier or later; drag it past the edge to reach further.">
@@ -356,7 +360,7 @@ export function install(ctx) {
   // More scenes: the best of what is left, spread through the time chosen, each placed by when it was filmed.
   function winFiner(e) {
     const free = winFree(e).sort((x, y) => tOf(x) - tOf(y));
-    if (!free.length) { toast('Everything usable from this time is already in. Drag an end of the bar to reach further.'); return; }
+    if (!free.length) { const k = winKinds(); toast(`Every usable ${k.video && k.photo ? 'file' : k.video ? 'video clip' : 'photo'} from this time is already in. Drag an end of the bar to reach further${k.video && k.photo ? '' : k.video ? ', or switch Photos on' : ', or switch Videos on'}.`); return; }
     const n = Math.min(free.length, Math.max(3, Math.ceil(e.segs.length * 0.25)));
     const got = Array.from({ length: n }, (_, k) => free.slice(Math.floor((k * free.length) / n), Math.floor(((k + 1) * free.length) / n)).sort((x, y) => (y.score || 0) - (x.score || 0))[0]).filter(Boolean);
     const lens = e.segs.map((s) => s.length).sort((x, y) => x - y), usual = lens.length ? lens[Math.floor(lens.length / 2)] : 3;
@@ -617,6 +621,12 @@ export function install(ctx) {
     if ($('#edWin')) {
       const w = e.win, bar = $('#edWinBar'), box = $('#edWinSel');
       $('#edFiner').onclick = () => winFiner(e);
+      $$('.ed-kinds [data-kind]').forEach((b) => (b.onclick = () => {
+        const k = winKinds(), other = b.dataset.kind === 'video' ? 'photo' : 'video';
+        k[b.dataset.kind] = !k[b.dataset.kind];
+        if (!k.video && !k.photo) k[other] = true;      // never neither: switching the last one off switches the other on
+        localStorage.setItem('iss.edKinds', JSON.stringify(k)); drawEditor();
+      }));
       $('#edCoarser').onclick = () => winCoarser(e);
       $('#edWider').onclick = () => { const mid = (w.view[0] + w.view[1]) / 2, half = Math.min(20 * 365 * DAY, w.view[1] - w.view[0]); w.view = [mid - half, mid + half]; drawEditor(); winLoad(e); };
       $('#edTighter').onclick = () => { w.view = winView(w.sel[0], w.sel[1]); drawEditor(); winLoad(e); };
