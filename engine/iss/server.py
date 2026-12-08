@@ -172,6 +172,7 @@ def _self_check() -> None:
         except Exception as e:  # noqa: BLE001
             bad.append(what)
             print(f"  self-check: {what} did NOT answer after {time.monotonic() - t:.1f} s: {type(e).__name__}: {e}", flush=True)
+    lifecycle.open_browser()
     if bad:
         print("  The app cannot serve its own page on this computer. What it is doing right now (send these lines):", flush=True)
         try:

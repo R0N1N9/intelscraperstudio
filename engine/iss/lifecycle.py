@@ -18,6 +18,20 @@ started = time.time()
 _server = None  # the running web server, set by `serve`
 _port = 8765
 _code: int | None = None
+open_url: str | None = None  # the address to open in the browser once the app answers; None: do not open one
+
+
+def open_browser() -> None:
+    """Open the app in the browser, once. Called when the server is up and has served its own page."""
+    global open_url
+    url, open_url = open_url, None
+    if url:
+        import webbrowser
+        print(f"  opening {url} in your browser (if a tab from before is still blank, reload it)", flush=True)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
 
 
 def serve(port: int) -> None:

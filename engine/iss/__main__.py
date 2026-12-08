@@ -65,8 +65,9 @@ def main() -> None:
         except EOFError:
             pass
         raise SystemExit(4)
-    if not getattr(args, "no_browser", False):
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    # The browser is opened only once the app can answer it (see server._lifespan): opened sooner, on a computer
+    # that takes a while to load the app, it found nothing there and showed a page that never filled in.
+    lifecycle.open_url = None if getattr(args, "no_browser", False) else url
     print(f"intelscraperstudio is running at {url}  (to stop it: Quit in the app, or close this window)")
     import faulthandler
     import sys
