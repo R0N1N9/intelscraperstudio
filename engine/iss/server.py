@@ -117,6 +117,17 @@ async def _lifespan(_app):
 app = FastAPI(title="intelscraperstudio", version=__version__, lifespan=_lifespan)
 
 
+@app.middleware("http")
+async def _slow(request, call_next):
+    """Say in the app's window when the app takes long to answer the page, so a slow screen can be traced."""
+    t = time.monotonic()
+    res = await call_next(request)
+    took = time.monotonic() - t
+    if took >= 2.0 and request.url.path.startswith("/api/") and not request.url.path.endswith(("/video", "/media", "/audio")):
+        print(f"  slow: {took:.1f} s for {request.method} {request.url.path}", flush=True)
+    return res
+
+
 def _eff(c: dict) -> str | None:
     return c.get("user_verdict") or c.get("verdict")
 

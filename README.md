@@ -149,6 +149,8 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **More scenes brings in video by default.** Next to *More scenes* in the Video editor are two switches, *Videos* and *Photos*. Videos is on and Photos is off to begin with, so pressing More scenes adds the best video clips from the chosen time. Switch Photos on to bring those in too, or Videos off for photos only; the choice is remembered. Rejected files are never brought in.
 
+**Big libraries stay quick.** The Music screen shows 100 songs at a time and Photos 240 pictures, each with a *Show more* button; search and the filters still look through everything. When the app takes two seconds or more to answer the page, it says so in its window (`slow: 3.2 s for GET /api/...`), which tells you which screen is waiting on what.
+
 **One copy at a time.** Starting the app while an earlier copy is still running no longer leaves two. The new start asks the old copy to close and takes its place, so you are always on the newest version; a copy that hangs and does not answer is stopped, together with the video tools it started. The one exception: when the old copy is in the middle of a task (a render, an index), it is left alone and the browser opens to it. The app's pages are also checked for changes each time they load, so an update never shows an old screen from the browser's memory.
 
 **Damaged photos.** A JPEG that stops before its picture is complete (it did not finish writing on the card, or a copy was interrupted) is marked *Damaged file* in the Photos screen and rejected, with the reason shown. What could be read is still displayed. If the card still has the photo, copy it again.

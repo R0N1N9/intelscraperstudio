@@ -116,7 +116,8 @@ function route() {
   const view = VIEWS.includes(v) ? v : 'studio';
   if (view === 'review' && arg) { state.shootId = arg === 'all' ? 'all' : +arg; state.shown = PAGE; }
   if (view === 'photos' && arg) state.photoShoot = arg === 'all' ? 'all' : +arg;
-  if (view === 'music') state.vibe = VIBES[arg] ? arg : 'all';   // the plain Music link lists everything
+  if (view === 'photos') state.pshown = PAGE;
+  if (view === 'music') { state.vibe = VIBES[arg] ? arg : 'all'; state.tshown = SONGS_PAGE; }   // the plain Music link lists everything
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   setTimeout(drawJobs, 0);  // the tray and inline bars follow you to the new screen
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view === 'cleanup' ? 'photos' : view)));
@@ -1048,6 +1049,7 @@ async function bulkVideo(marks, title) {
 }
 
 const PAGE = 240;  // clips drawn at a time, so a big library stays quick
+const SONGS_PAGE = 100;  // songs drawn at a time: each row carries its sections, marks and menus
 function drawClips() {
   const all = visible();
   state.shown = Math.max(state.shown || PAGE, Math.ceil((state.sel + 1) / PAGE) * PAGE);
@@ -1288,14 +1290,17 @@ render.photos = async () => {
 
 function drawPhotos() {
   const list = pVisible();
-  $('#photoGrid').innerHTML = list.map((c, i) => {
+  state.pshown = Math.max(state.pshown || PAGE, Math.ceil(((state.psel || 0) + 1) / PAGE) * PAGE);
+  const left = Math.max(0, list.length - state.pshown);
+  $('#photoGrid').innerHTML = list.slice(0, state.pshown).map((c, i) => {
     const mark = c.final === 'keep' ? '✓' : c.final === 'reject' ? '✕' : '?';
     return `<button class="clip ${i === state.psel ? 'sel' : ''} ${c.final === 'reject' ? 'rejected' : ''}" data-i="${i}">
       ${c.status === 'analyzed' ? `<span class="verdict ${c.final} ${c.user_verdict ? 'mine' : ''}">${mark}</span>` : ''}
       <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Cannot be read' : 'Analyzing…'}</div>`}${c.metrics?.damaged ? '<span class="badge b-tr b-bad" title="The file is cut short: part of the picture is missing. Copy it again from the card if you still have it.">Damaged file</span>' : ''}${c.exported ? '<span class="badge b-bl2">Exported</span>' : ''}${c.set_size > 1 ? `<span class="badge b-tl">${c.pick ? `★ Best of ${c.set_size}` : `Set of ${c.set_size}`}</span>` : ''}${c.genre_final && c.genre_final !== 'other' ? `<span class="badge b-bl">${esc(state.psum?.genre_names?.[c.genre_final] || c.genre_final)}</span>` : ''}${c.place ? `<span class="badge b-br" title="${esc(c.place)}">⛰ ${esc(c.place.replace(/ National (Park|Monument|Preserve|Seashore|Lakeshore|Recreation Area|Reserve)$/, ''))}</span>` : ''}</div>
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
       <div class="why">${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
-  }).join('') || '<p class="muted">No photos in this group.</p>';
+  }).join('') + (left ? `<button class="btn" id="morePhotos" style="grid-column:1/-1">Show ${Math.min(PAGE, left)} more (${left} not shown)</button>` : '') || '<p class="muted">No photos in this group.</p>';
+  if ($('#morePhotos')) $('#morePhotos').onclick = () => { state.pshown += PAGE; drawPhotos(); };
   state.pmarked ||= new Set();
   cardSelect($('#photoGrid'), list, state.pmarked, () => state.psel, (i) => { state.psel = i; }, drawPhotos);
   bulkBar($('#photoGrid'), state.pmarked, 'photos', [
@@ -2167,8 +2172,11 @@ function drawTracks() {
   const el = $('#trackList');
   if (!el) return;
   const inCategory = state.tracks.filter((t) => state.vibe === 'all' || inCat(t, state.vibe));
-  const ts = songsShown(inCategory);
-  if ($('#musCount')) $('#musCount').textContent = ts.length === inCategory.length ? '' : `${ts.length} of ${plural(inCategory.length, 'song')}`;
+  const every = songsShown(inCategory);
+  const need = Math.max(...[state.tapping, state.trackOpen, state.trackFoot, playingTrack].map((id) => (id ? every.findIndex((t) => t.id === id) : -1)));
+  state.tshown = Math.max(state.tshown || SONGS_PAGE, Math.ceil((need + 1) / SONGS_PAGE) * SONGS_PAGE);
+  const ts = every.slice(0, state.tshown), tleft = every.length - ts.length;
+  if ($('#musCount')) $('#musCount').textContent = every.length === inCategory.length ? '' : `${every.length} of ${plural(inCategory.length, 'song')}`;
   if (inCategory.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No song matches</b><span>Nothing here fits that search and those filters.</span><button class="btn sm" id="musReset">Show all songs</button></div>`; $('#musReset').onclick = () => { state.musQ = state.musTempo = state.musLen = ''; render.music(); }; return; }
   if (state.tracks.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No ${VIBES[state.vibe]} songs yet</b><span>Open another category and move or copy a song here, or drag a song's name onto this category.</span></div>`; return; }
   if (!state.tracks.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No music yet</b><span>Import the folder with songs you like to edit to. Every song gets its tempo, sections and vibe measured.</span></div>`; return; }
@@ -2181,7 +2189,8 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><button class="lnk cutbtn on" data-cutto="${t.id}" title="Opens Make (Find &amp; build) with this song and the cuts you marked on it. There you drag the bracket over as much of the song as you want, up to all of it, choose the clips, and make the video.">✂ Cut to this song →</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again. <button class="lnk" data-rmsong="' + t.id + '">Remove from the library</button></span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use. <button class="lnk" data-rmsong="${t.id}">Remove this copy from the library</button></span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' && t.foot ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song · ${t.foot.videos || t.foot.photos ? [t.foot.videos ? plural(t.foot.videos, 'video') : '', t.foot.photos ? plural(t.foot.photos, 'photo') : ''].filter(Boolean).join(', ') : 'none within 3 days, some within a month'}</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again. <button class="lnk" data-rmsong="' + t.id + '">Remove from the library</button></span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use. <button class="lnk" data-rmsong="${t.id}">Remove this copy from the library</button></span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' && t.foot ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song · ${t.foot.videos || t.foot.photos ? [t.foot.videos ? plural(t.foot.videos, 'video') : '', t.foot.photos ? plural(t.foot.photos, 'photo') : ''].filter(Boolean).join(', ') : 'none within 3 days, some within a month'}</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('') + (tleft > 0 ? `<button class="btn" id="moreSongs" style="margin:10px 0">Show ${Math.min(SONGS_PAGE, tleft)} more songs (${tleft} not shown; search finds any of them)</button>` : '');
+  if ($('#moreSongs')) $('#moreSongs').onclick = () => { state.tshown += SONGS_PAGE; drawTracks(); };
   $$('[data-rmsong]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); removeSong(+b.dataset.rmsong); }));
   $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
   // a click anywhere on a song's row (not on one of its buttons) opens or closes everything under it
