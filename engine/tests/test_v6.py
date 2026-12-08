@@ -122,6 +122,12 @@ def test_cuts_on_your_marks_place_photos_and_quick_cuts_where_asked(journey):  #
     plan, shots = cut(photos="fast")
     assert all((s["kind"] == "photo") == (s["length"] <= story.FAST_CUT) for _, s in shots)
     assert len({s["clip_id"] for t, s in shots if 8.9 < t < 9.9}) == 4 and any("Photos take the quick cuts" in n for n in plan["notes"])
+    # and the same when the shot before the quick cuts is a long one: it stays film, the quick cuts are photos
+    long_head = [m for m in marks if m["t"] != 8.0]
+    plan = story.plan_on_cuts(ids, long_head, [{"start": 0, "end": 22, "track_id": 1, "offset": 0}], total=22, title="Marks", photos="fast")
+    got = _shots(plan)
+    assert got[1]["kind"] == "video" and got[1]["length"] == 5.0 and [s["kind"] for s in got[2:6]] == ["photo"] * 4 and got[6]["kind"] == "video"
+    assert len({s["clip_id"] for s in got[2:6]}) == 4
     # one half each
     plan, shots = cut(photos="second")
     assert all((s["kind"] == "photo") == (t + s["length"] / 2 >= 11.0) for t, s in shots if s["length"] > story.FAST_CUT)
@@ -148,6 +154,15 @@ def test_speed_by_hand_down_to_an_eighth_and_the_frame_rate_of_an_edit(journey):
     assert any("frames are blended" in n and "24 frames a second" in n for n in plan["notes"])
     at30 = story.plan_from_edit(None, {**edit, "fps": 30})
     assert at30["render"]["fps"] == 30 and _shots(at30)[0]["blend"] and _shots(at30)[1]["blend"]
+
+
+def test_exports_count_frames_at_the_rate_of_the_video():
+    from iss import resolve, timeline
+    assert resolve._frame_counts([{"length": 1.0}, {"length": 0.5}], 24) == [24, 12]
+    assert resolve._frame_counts([{"length": 1.0, "frames": 31}], 24) == [31]
+    timeline._NOW.set(24)
+    assert timeline._frames(2.0) == 48
+    timeline._NOW.set(timeline.FPS)
 
 
 def test_the_api_generates_cuts_and_keeps_the_new_settings(journey):  # noqa: F811

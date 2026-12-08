@@ -102,7 +102,7 @@ export function install(ctx) {
     const byId = Object.fromEntries(d.clips.map((c) => [c.id, c]));
     state.ed = {
       id: +arg, clips: d.clips, byId,
-      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }))),
+      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(2), length: +(s.length || 3).toFixed(2), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }))),
       track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       fps: plan.render?.fps || null, aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
@@ -356,7 +356,7 @@ export function install(ctx) {
               <span class="ed-grip" title="Drag to move this clip" aria-hidden="true">⠿</span><span class="mono dim">${i + 1}</span><img src="/api/clips/${s.clip_id}/thumb" alt="" loading="lazy">
               <span class="ed-name"><b>${esc(c?.src_name || 'Missing clip')}</b><small class="dim">${esc(s.label || '')}</small></span>
               ${c?.kind === 'video' ? `<label class="ed-num">Start<input class="input mono" type="number" step="0.1" min="0" data-k="start" value="${s.start}"></label>` : '<span class="ed-num dim">Photo</span>'}
-              <label class="ed-num">Length<input class="input mono" type="number" step="0.1" min="0.5" max="30" data-k="length" value="${s.length}"></label>
+              <label class="ed-num">Length<input class="input mono" type="number" step="0.05" min="0.2" max="30" data-k="length" value="${s.length}"></label>
               ${c?.kind === 'video' ? `<label class="ed-num">Speed<select class="input" data-sp title="Slower than filmed plays without the camera's sound. Slow motion is smooth down to the video's frame rate divided by the clip's (60-frame film in a 30-frame video: 2× slower; in a 24-frame video: 40%). Slower than that, frames are blended, which is softer.">${[[0.125, '8× slower'], [0.25, '4× slower'], [0.4, '40% (60 → 24 frames)'], [0.5, '2× slower'], [0.75, '¾×'], [0.8, '80% (30 → 24 frames)'], [1, 'As filmed'], [1.5, '1½× faster'], [2, '2× faster'], [4, '4× faster'], [8, '8× faster']].map(([k, n]) => `<option value="${k}" ${(s.speed || 1) === k ? 'selected' : ''}>${n}</option>`).join('')}${[0.125, 0.25, 0.4, 0.5, 0.75, 0.8, 1, 1.5, 2, 4, 8].includes(s.speed || 1) ? '' : `<option value="${s.speed}" selected>${s.speed}×</option>`}</select></label>` : ''}
               <span class="ed-btns"><button class="btn ghost sm" data-mv="-1" title="Move earlier" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost sm" data-mv="1" title="Move later" ${i < e.segs.length - 1 ? '' : 'disabled'}>↓</button><button class="btn ghost sm" data-rm title="Take out of the video">✕</button></span>
             </div>`;

@@ -11,12 +11,14 @@ separately if you want them).
 """
 from __future__ import annotations
 
+import contextvars
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from . import db
 
-FPS = 30  # stories are cut at 30 frames a second
+FPS = 30  # frames a second when a video does not say
+_NOW: contextvars.ContextVar[int] = contextvars.ContextVar("timeline_fps", default=FPS)    # of the sequence being written
 
 
 def _rate(fps: float | None) -> tuple[int, str]:
@@ -31,7 +33,7 @@ def _rate_xml(fps: float | None) -> str:
 
 
 def _frames(seconds: float) -> int:
-    return round(seconds * FPS)
+    return round(seconds * _NOW.get())
 
 
 def _file_xml(seen: set[str], fid: str, name: str, path: str, fps, seconds, video: tuple[int, int] | None, audio: bool) -> str:
@@ -65,9 +67,9 @@ def _speed_xml(speed: float) -> str:
 
 def _sequence(sid: str, name: str, total: int, w: int, h: int, video_tracks: list[str], audio_tracks: list[str]) -> str:
     return (f'<sequence id="{sid}">'
-            f"<name>{escape(name)}</name><duration>{total}</duration>{_rate_xml(FPS)}"
-            f"<timecode>{_rate_xml(FPS)}<string>01:00:00:00</string><frame>{3600 * FPS}</frame><displayformat>NDF</displayformat></timecode>"
-            f"<media><video><format><samplecharacteristics><width>{w}</width><height>{h}</height>{_rate_xml(FPS)}"
+            f"<name>{escape(name)}</name><duration>{total}</duration>{_rate_xml(_NOW.get())}"
+            f"<timecode>{_rate_xml(_NOW.get())}<string>01:00:00:00</string><frame>{3600 * _NOW.get()}</frame><displayformat>NDF</displayformat></timecode>"
+            f"<media><video><format><samplecharacteristics><width>{w}</width><height>{h}</height>{_rate_xml(_NOW.get())}"
             f"<pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>"
             f"{''.join(f'<track>{t}</track>' for t in video_tracks)}</video>"
             f"<audio>{''.join(f'<track>{t}</track>' for t in audio_tracks)}</audio></media></sequence>")
@@ -81,6 +83,8 @@ def xmeml(story: dict) -> str:
 def sequence(story: dict, seen: set[str]) -> str:
     """One story as a sequence. `seen` holds the files already described in this document."""
     plan = story["plan"] or {}
+    from . import story as story_lib
+    _NOW.set(story_lib.out_fps(plan.get("render")))     # 24, 30 or 60: the rate the video was made at
     k = f"s{story['id']}-"   # ids are unique across a document that holds many stories
     segs = [s for sc in plan.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
     if not segs:
@@ -104,7 +108,7 @@ def sequence(story: dict, seen: set[str]) -> str:
         span = max(1, round(length * sp))       # how much of the source the shot covers
         seconds = s["length"] if still else (c["duration"] or s["length"])
         fid = f"file-{c['id']}"
-        common = (f"<name>{escape(c['src_name'])}</name><duration>{max(length, _frames(seconds))}</duration>{_rate_xml(FPS)}"
+        common = (f"<name>{escape(c['src_name'])}</name><duration>{max(length, _frames(seconds))}</duration>{_rate_xml(_NOW.get())}"
                   f"<start>{at}</start><end>{at + length}</end><in>{src_in}</in><out>{src_in + span}</out>")
         retimed = abs(sp - 1.0) > 0.001
         size = (c["width"], c["height"]) if c["width"] and c["height"] else (w, h)
@@ -130,8 +134,8 @@ def sequence(story: dict, seen: set[str]) -> str:
         off = _frames(x.get("offset") or 0)
         fid = "file-song-" + (str(x["id"]) if x.get("id") else str(abs(hash(x["path"]))))
         music_items.append(f'<clipitem id="{k}m{n}"><name>{escape(x.get("title") or "Music")}</name><duration>{off + b - a}</duration>'
-                           f"{_rate_xml(FPS)}<start>{a}</start><end>{b}</end><in>{off}</in><out>{off + b - a}</out>"
-                           f"{_file_xml(seen, fid, Path(x['path']).name, x['path'], FPS, (off + b - a) / FPS, None, True)}"
+                           f"{_rate_xml(_NOW.get())}<start>{a}</start><end>{b}</end><in>{off}</in><out>{off + b - a}</out>"
+                           f"{_file_xml(seen, fid, Path(x['path']).name, x['path'], _NOW.get(), (off + b - a) / _NOW.get(), None, True)}"
                            f"<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>")
     if music_items:
         tracks.append("".join(music_items))
@@ -209,6 +213,7 @@ def rough_cut(topic: str = "", shoot_id: int | None = None) -> dict:
     """A documentary rough cut for Resolve: what is said about the topic on V1 with its sound,
     matching B-roll as cutaways on V2. Nothing is rendered; it is a starting point to edit."""
     from . import config, speech
+    _NOW.set(FPS)
     found = speech.find(topic, shoot_id)
     picks = sorted(found["a"][:MAX_PASSAGES], key=lambda p: (p["id"], p["start"]))
     if not picks:
@@ -225,7 +230,7 @@ def rough_cut(topic: str = "", shoot_id: int | None = None) -> dict:
 
     def item(tag: str, c: dict, start: int, length: int, src_in: int, audio: bool, extra: str = "") -> str:
         return (f'<clipitem id="{tag}"><name>{escape(c["src_name"])}</name><duration>{max(1, _frames(c["duration"] or 0))}</duration>'
-                f"{_rate_xml(FPS)}<start>{start}</start><end>{start + length}</end><in>{src_in}</in><out>{src_in + length}</out>"
+                f"{_rate_xml(_NOW.get())}<start>{start}</start><end>{start + length}</end><in>{src_in}</in><out>{src_in + length}</out>"
                 f"{_file_xml(seen, 'file-' + str(c['id']), c['src_name'], c['path'], c['fps'], c['duration'], (c['width'] or 1920, c['height'] or 1080), True)}"
                 f"{'<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>' if audio else ''}{extra}</clipitem>")
 
@@ -255,5 +260,5 @@ def rough_cut(topic: str = "", shoot_id: int | None = None) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(f'{HEAD}{_sequence("rough-cut", name, at, 1920, 1080, ["".join(v1), "".join(v2)], ["".join(a1)])}</xmeml>\n', encoding="utf-8")
     missing = sorted({clips[i]["src_name"] for i in ids if ("file-" + str(i)) in seen and not Path(clips[i]["path"]).exists()})
-    return {"path": str(out), "passages": len(picks), "cutaways": used, "seconds": round(at / FPS, 1),
+    return {"path": str(out), "passages": len(picks), "cutaways": used, "seconds": round(at / _NOW.get(), 1),
             "missing": missing, "notes": found["notes"]}

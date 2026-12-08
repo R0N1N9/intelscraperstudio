@@ -1527,7 +1527,7 @@ def slow_speed(c: dict | None, fps: int | None = None) -> float:
     return max(0.4 if fps == 24 else 0.5, round(slow_floor(c, fps), 2))
 
 
-def speed_idea(c: dict) -> dict | None:
+def speed_idea(c: dict, out: int | None = None) -> dict | None:
     """Whether a clip suits slow motion or a speed-up, and why. None when it is best left as filmed.
 
     Slow motion: filmed at 60 frames a second or more, so every slowed frame is a real one.
@@ -1536,8 +1536,8 @@ def speed_idea(c: dict) -> dict | None:
         return None
     fps, dur = float(c.get("fps") or 0), float(c.get("duration") or 0)
     m = c.get("metrics") or {}
-    if can_slow(c):
-        sp = max(0.25, round(slow_floor(c), 2))
+    if can_slow(c, out):
+        sp = max(0.25, round(slow_floor(c, out), 2))
         return {"kind": "slow", "speed": sp, "why": f"Filmed at {round(fps)} frames a second: plays smoothly at {round(sp * 100)}% speed"}
     steady = float(m.get("steady") or 0)
     if dur >= 60 and steady >= 85:
@@ -2155,7 +2155,7 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
         inputs = [*hw, "-ss", f"{seg['start']:.3f}", "-t", f"{n * speed:.3f}", "-i", seg["path"]]
         vf = ([f"setpts=PTS/{speed}"] if speed != 1 else []) + [fit, f"fps={FPS}"]
         if speed < 1 and seg.get("blend"):      # slowed past what its frame rate gives: neighbouring frames are blended
-            vf[-1] = f"minterpolate=fps={FPS}:mi_mode=blend"
+            vf[-1] = f"minterpolate=fps={FPS}:mi_mode=blend,tpad=stop_mode=clone:stop_duration=1"     # blending ends a few frames early: the last one is held
         if seg["log"]:
             vf.append(analyze.LOG_PREVIEW)  # same quick normalise the previews use, until real LUTs land
         audio = "0:a:0"
@@ -3453,6 +3453,7 @@ CUT_STYLES = ("jump", "hold")       # a quick cut, and the held shot that answer
 PHOTO_PLACES = ("mixed", "fast", "first", "second", "none")     # where photos go in a video cut on your marks
 AIR_SIDES = ("mixed", "ground", "air")
 FAST_CUT = 1.2          # seconds: a shot this short is a quick cut
+SLOW_SHOT = 3.0         # seconds: a shot this long, or a held one, may play in slow motion on the timeline
 RUN_SECONDS = 6.0       # a run of photos in quick cuts lasts no longer than this when film could take them
 JUMP_SKIP = 0.6         # seconds of the clip skipped at each jump cut
 KIND_WORD = {"camera": "camera", "phone": "phone", "drone": "drone", "action": "action camera"}
@@ -3530,6 +3531,8 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
     edges = [0.0, *sorted(marks), total]
     slots = [(a, b, marks.get(a)) for a, b in zip(edges, edges[1:])]
 
+    rate = out_fps({"fps": fps} if fps else None)       # frames a second of this video: what may be slowed follows it
+    slows = {c["id"]: can_slow(c, rate) for c in pool}
     kind_of = lambda c: "photo" if c["kind"] == "photo" else (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))  # noqa: E731
     talks = lambda c: bool((c.get("speech") or {}).get("text") or (c.get("speech") or {}).get("lines"))  # noqa: E731
     stills = [c for c in pool if c["kind"] == "photo"]
@@ -3565,6 +3568,11 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
                     and (photos == "fast" or not films or ahead_s + length <= RUN_SECONDS):
                 near = sorted(sorted(free, key=lambda c: abs(pool.index(c) - aim))[:ahead + 1], key=pool.index)
                 run = near
+        elif photos == "fast" and films and not run and (not segs or prev is None or prev["kind"] == "video"):
+            free = [c for c in stills if not used.get(c["id"])]
+            n_run = 1 + ahead
+            if len(free) >= n_run:
+                run = sorted(sorted(free, key=lambda c: abs(pool.index(c) - aim))[:n_run], key=pool.index)
         if run:             # the next photo of the run
             c = run.pop(0)
             segs.append({"clip_id": c["id"], "length": round(length, 3), "start": 0.0})
@@ -3606,7 +3614,7 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
         left = length
         for part in range(8):
             need_s = left + (ahead_s + ahead * JUMP_SKIP if part == 0 else 0.0)     # with room for the quick cuts that follow
-            fits = lambda c: c["kind"] != "video" or can_slow(c) or float(c["duration"] or 0) >= left  # noqa: E731
+            fits = lambda c: c["kind"] != "video" or slows[c["id"]] or float(c["duration"] or 0) >= left  # noqa: E731
             roomy = lambda c: c["kind"] != "video" or float(c["duration"] or 0) >= need_s  # noqa: E731
             c = min(cands, key=lambda c: (c is prev, not fits(c), *((-float(c["duration"] or 0),) if not fits(c) else ()), not roomy(c), *cost(c)))
             take = left
@@ -3614,11 +3622,14 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
             if c["kind"] == "video":
                 dur, n = float(c["duration"] or 0), used.get(c["id"], 0)
                 sp = 1.0
-                idea = speed_idea(c) if speed else None
-                if idea and idea["kind"] == "slow" and not ahead:
+                idea = speed_idea(c, rate) if speed else None
+                # slow motion where it reads: on a held shot or a long one, never two in a row, never into quick cuts
+                if idea and idea["kind"] == "slow" and not ahead and (style == "hold" or take >= SLOW_SHOT) and not (segs and segs[-1].get("speed", 1) < 1):
+                    sp = idea["speed"]
+                elif idea and idea["kind"] == "fast":
                     sp = idea["speed"]
                 if dur < take * sp:
-                    if can_slow(c) and dur / take >= slow_floor(c) - 0.005:      # slowed to fill the place, every frame a real one
+                    if slows[c["id"]] and dur / take >= slow_floor(c, rate) - 0.005:      # slowed to fill the place, every frame a real one
                         sp = clean_speed(dur / take)
                     else:
                         sp, take = 1.0, (dur if left - dur >= 0.5 or part == 7 else max(0.2, left - 0.5))
@@ -3638,7 +3649,7 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
             if left < 0.05:
                 break
             shared += 1
-    plan = plan_from_edit(None, {"title": title or "Selection", "segments": segs, "music": lanes, "aspect": aspect, "fps": fps,
+    plan = plan_from_edit(None, {"title": title or "Selection", "segments": segs, "music": lanes, "aspect": aspect, "fps": rate,
                                  **({"moves": False} if jumps else {})})     # quick cuts inside a shot stay where they were put
     notes = [f"Cut on {len(marks) - filled} of your marks" if len(marks) > filled else "No cuts were marked: the app placed them"]
     if filled:

@@ -446,6 +446,8 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         a, b = start or "1900-01-01", end or "2999-01-01"
         when = {"start": a, "end": b, "label": (when or {}).get("label") if when and (when["start"], when["end"]) == (a, b) else _label(a, b)}
     clips = _all()
+    from . import story
+    rate = story.out_fps()      # frames a second videos are made at: what can play in slow motion follows it
     cameras = sorted({c["camera"] or "Unknown camera" for c in clips})
     if _SLOW_WORDS.search(rest or ""):       # "slow motion", "60fps": video that can be slowed
         rest = _SLOW_WORDS.sub(" ", rest)
@@ -565,7 +567,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
               "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
               "shape": story.orient(c) if c["kind"] == "video" else None,
-              "fps": round(float(c["fps"]), 2) if c["kind"] == "video" and c.get("fps") else None, "slow": story.can_slow(c),
+              "fps": round(float(c["fps"]), 2) if c["kind"] == "video" and c.get("fps") else None, "slow": story.can_slow(c, rate),
               "drone_moves": (c.get("metrics") or {}).get("drone_moves") if isinstance(c.get("metrics"), dict) else None,
               "type": sorts.get(c["id"], {}).get("type"), "moving": sorts.get(c["id"], {}).get("moving"),
               "why": why.get(c["id"], (None, None))[1]} for c in pool]

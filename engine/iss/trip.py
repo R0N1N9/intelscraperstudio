@@ -865,7 +865,7 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
     # when the shot itself is slowed); the shot the drop lands on is held (four beats, slowed when its film allows). "lively" does the same where the song picks up again after a
     # quiet part; "calm" never does it. Views from the air are never jump cut.
     bursts = 0
-    if level != "calm":
+    if level != "calm" and period / 2 >= 0.2:      # in a very fast song a half-beat is too short to read: no quick cuts
         cut_up: list[dict] = []
         for i, x in enumerate(shots):
             nxt = shots[i + 1] if i + 1 < len(shots) else None
@@ -995,7 +995,7 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             out_scenes.append({"label": label, "start": round(half_time(beats, x["a"]), 2), "segments": [], "section": s["part"], "role": s["kind"],
                                "key": key})
         out_scenes[-1]["segments"].append(seg)
-        if captions and key != -1 and key not in seen_scene and c["kind"] == "video" and not seg.get("words"):
+        if captions and key != -1 and key not in seen_scene and c["kind"] == "video" and not seg.get("words") and not x.get("jump"):
             text = _caption(names.get(place), home_scene)
             if text:
                 seg["words"] = [{"text": text[:story.WORD_MAX], "role": "stamp", "place": "corner", "at": 0.0, "hold": round(min(3.0, seg["length"]), 3)}]

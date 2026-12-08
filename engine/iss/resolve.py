@@ -95,7 +95,7 @@ def _frame_counts(segs: list[dict], fps: int) -> list[int]:
     if all(s.get("frames") for s in segs):
         return [int(s["frames"]) for s in segs]
     from . import story
-    return story.frame_counts([float(s["length"]) for s in segs])
+    return story.frame_counts([float(s["length"]) for s in segs], fps)
 
 
 def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None) -> tuple[str, dict]:
