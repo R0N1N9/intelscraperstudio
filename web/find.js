@@ -42,6 +42,8 @@ export function install(ctx) {
         <select class="input" id="stNext" aria-label="What the shot after this cut comes from" style="width:auto"><option value="">Next shot: the app chooses</option>${Object.entries(KIND_NAMES).map(([k, n]) => `<option value="${k}" ${st.next === k ? 'selected' : ''}>Next shot: ${n}</option>`).join('')}</select>
         <select class="input" id="stAdd" aria-label="Add a song to the timeline" style="width:auto;max-width:230px"><option value="">+ Add a song…</option>${songs.map((t) => `<option value="${t.id}">${esc(t.tags?.title || t.title)} (${fmtDur(t.duration)})</option>`).join('')}</select>
         <select class="input" id="stFill" aria-label="Place cuts for me" style="width:auto" ${st.lanes.length ? '' : 'disabled'}><option value="">Place cuts for me…</option><option value="4">Every bar under the songs</option><option value="8">Every 2 bars</option><option value="16">Every 4 bars</option></select>
+        ${st.lanes.length ? `<button class="btn sm" id="stWholeBtn" title="The first song from its first second to its last, and the video as long as the song">Whole song</button>` : ''}
+        ${st.lanes.some((l) => (trackOf(l.track_id)?.marks || []).length) ? `<button class="btn sm" id="stMarks" title="Puts a cut on every mark you tapped on these songs in the Music library">Use my marks</button>` : ''}
         <label class="fd-check">Video length <input class="input sm" id="stTotal" type="number" min="5" max="1800" step="1" value="${Math.round(st.total)}" style="width:76px"> s</label>
         <button class="btn ghost sm" id="stUndo" ${st.cuts.length ? '' : 'disabled'}>Undo cut</button><button class="btn ghost sm" id="stClear" ${st.cuts.length ? '' : 'disabled'}>Clear cuts</button>
         <span class="mono" id="stAt" style="font-size:12.5px;margin-left:auto">${fmtDur(st.at)} / ${fmtDur(st.total)} · ${plural(st.cuts.length, 'cut')}</span>
@@ -82,6 +84,31 @@ export function install(ctx) {
     st.cuts.push({ t, kind: st.next || null }); st.cuts.sort((a, b) => a.t - b.t); st.lastCut = t; st.next = '';
     stPaint();
   }
+  // A whole song on the timeline from its first second, with the cuts you marked on it in the Music library.
+  const marksOn = (l) => (trackOf(l.track_id)?.marks || []).map((m) => +(l.start + m - l.offset).toFixed(2)).filter((t) => t > l.start + 0.5 && t < l.end - 0.5 && t < st.total - 0.5);
+  function stWhole(id) {
+    const t = trackOf(id);
+    if (!t) return false;
+    st.total = Math.max(5, Math.min(1800, Math.round(t.duration || 60)));
+    const l = { track_id: id, start: 0, end: Math.min(st.total, t.duration || st.total), offset: 0 };
+    st.lanes = [l]; st.cuts = marksOn(l).map((x) => ({ t: x, kind: null })); st.at = 0;
+    return true;
+  }
+  // From the Music library: this song, whole, with its cuts, ready here; what is left is choosing the footage.
+  window.cutToSong = (id) => {
+    stStop();
+    if (!stWhole(id)) { toast('That song is not ready yet'); return; }
+    st.on = true; st.from = id; f.music = String(id);
+    if (location.hash.startsWith('#find')) draw(); else location.hash = 'find';
+  };
+  function cutBanner() {
+    const t = trackOf(st.from), n = f.picked.size;
+    return `<div class="panel pad stack" id="fdCutTo" style="border-color:var(--accent, #c8a24a)">
+      <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span><span class="eyebrow">Cut to this song</span><br><b style="font-weight:600">♪ ${esc(t?.tags?.title || t?.title || 'Song')}</b> <span class="dim" style="font-size:12.5px">the whole song, ${fmtDur(st.total)} · ${st.cuts.length ? `${plural(st.cuts.length, 'cut')} from your marks` : 'no cuts marked yet: play it and press Enter where each cut goes, or place them on the beat'}</span></span>
+        <span style="display:flex;gap:8px;align-items:center"><a class="btn sm" href="#music" title="Back to the Music library, to mark more cuts on this song">Mark cuts in the Music library</a><button class="btn ghost sm" id="fdCutStop">Stop cutting to this song</button></span></div>
+      ${stHtml()}
+      <span class="dim" style="font-size:12.5px"><b style="font-weight:600">${n ? `${plural(n, 'item')} chosen.` : 'Now choose the footage:'}</b> ${n ? 'Press <b style="font-weight:600">Make the video</b> below; it is cut on this timeline.' : 'a month or days, a place on the map, a device, or words in the box below. Then press <b style="font-weight:600">Make the video</b>; it is cut on this timeline.'} Stretches you leave without cuts are cut up by the app.</span></div>`;
+  }
   function stPaint() { const el = $('#fdSt'); if (!el) return; const focus = document.activeElement?.id; el.outerHTML = stHtml(); stWire(); if (focus && $('#' + focus)) $('#' + focus).focus(); stSync(); }
   async function stBest(l) { const t = trackOf(l.track_id); try { l.offset = (await api(`/music/${l.track_id}/part?seconds=${Math.round(l.end - l.start)}`)).offset; } catch { l.offset = 0; } if (t) l.offset = Math.max(0, Math.min(l.offset, Math.max(0, t.duration - (l.end - l.start)))); }
   function stWire() {
@@ -90,11 +117,15 @@ export function install(ctx) {
     $('#stOn').onchange = async (e) => {
       st.on = e.target.checked;
       if (st.on && !st.lanes.length && !st.cuts.length) {
-        st.total = +$('#fdLen')?.value || st.total || 60;
         const id = /^\d+$/.test($('#fdMusic')?.value || '') ? +$('#fdMusic').value : null;   // the song already chosen above starts on the timeline
-        if (id && trackOf(id)) { const l = { track_id: id, start: 0, end: Math.min(st.total, trackOf(id).duration || st.total), offset: 0 }; await stBest(l); st.lanes.push(l); }
+        const asked = +$('#fdLen')?.value || 0;
+        if (id && trackOf(id) && !asked) stWhole(id);       // no length asked for: the whole song, with the cuts marked on it
+        else {
+          st.total = asked || st.total || 60;
+          if (id && trackOf(id)) { const l = { track_id: id, start: 0, end: Math.min(st.total, trackOf(id).duration || st.total), offset: 0 }; await stBest(l); st.lanes.push(l); }
+        }
       }
-      if (!st.on) stStop();
+      if (!st.on) { stStop(); if (st.from) { st.from = null; draw(); return; } }
       stPaint();
     };
     if (!st.on) return;
@@ -109,11 +140,23 @@ export function install(ctx) {
       st.lanes = st.lanes.filter((l) => l.start < st.total - 0.5).map((l) => ({ ...l, end: Math.min(l.end, st.total) }));
       st.cuts = st.cuts.filter((c) => c.t <= st.total - 0.5); st.at = clampT(st.at); stPaint();
     };
+    if ($('#stWholeBtn')) $('#stWholeBtn').onclick = () => {
+      const l = st.lanes[0], t = trackOf(l.track_id); if (!t) return;
+      stStop(); l.start = 0; l.offset = 0; l.end = Math.min(1800, t.duration || 60);
+      st.total = Math.max(5, Math.min(1800, Math.round(Math.max(l.end, ...st.lanes.map((x) => x.end)))));
+      st.lanes = [l, ...st.lanes.slice(1).filter((x) => x.start >= l.end - 0.01)];
+      toast(`The whole of “${t.tags?.title || t.title}”: ${fmtDur(st.total)}`); if (st.from) draw(); else stPaint();
+    };
+    if ($('#stMarks')) $('#stMarks').onclick = () => {
+      let added = 0;
+      for (const l of st.lanes) for (const x of marksOn(l)) if (!st.cuts.some((c) => Math.abs(c.t - x) < 0.3)) { st.cuts.push({ t: x, kind: null }); added++; }
+      st.cuts.sort((a, b) => a.t - b.t); toast(added ? `${plural(added, 'cut')} placed on your marks` : 'Your marks are already on the timeline, or fall outside the part of the song that plays'); if (st.from) draw(); else stPaint();
+    };
     $('#stAdd').onchange = async (e) => {
       const id = +e.target.value, t = trackOf(id);
       if (!t) return;
       let start = st.lanes.length ? Math.max(...st.lanes.map((l) => l.end)) : 0;
-      if (start > st.total - 3) st.total = Math.min(1800, start + Math.min(60, t.duration || 60));   // the video grows to take it
+      if (start > st.total - 3) st.total = Math.min(1800, Math.round(start + (t.duration || 60)));   // the video grows to take all of it
       const l = { track_id: id, start, end: Math.min(st.total, start + (t.duration || 60)), offset: 0 };
       await stBest(l); st.lanes.push(l); stPaint();
     };
@@ -333,7 +376,7 @@ export function install(ctx) {
         <div id="fdTypes"></div>
         <div id="fdBrief"></div>
         <label class="fd-check"><input type="checkbox" id="fdSpeed" ${f.speed ?? state.status?.config?.story_speed ? 'checked' : ''}> Slow motion and speed-ups where a shot suits them <span class="dim">(slow motion for footage filmed at 50 frames a second or more; long steady moves at double speed)</span></label>
-        ${stHtml()}
+        ${st.from ? '<span class="dim" style="font-size:12.5px">The song and the cuts at the top of this page are used: <b style="font-weight:600">Make the video</b> cuts this footage on that timeline.</span>' : stHtml()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button class="btn primary" id="fdMake" ${chosen.length ? '' : 'disabled'}>Make the video</button>
           <button class="btn sm" id="fdGroups" ${chosen.length > 1 ? '' : 'disabled'} title="Splits your selection into groups shot together (no more than a day and a half apart, within 60 km) and makes one video of each, named for the place and the dates. Uses the choices above.">One video per place</button>
@@ -624,6 +667,7 @@ export function install(ctx) {
     const active = (ym) => f.start === ym + '-01' && f.end === nextMonth(ym);
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow">Whole library</span><h1>Find &amp; build</h1></div></div>
+      ${st.from && trackOf(st.from) ? cutBanner() : ''}
       <div class="panel pad stack">
         <form id="fdForm" class="row-in" style="display:flex;gap:8px"><input class="input" id="fdQ" value="${esc(f.q)}" placeholder="Try: Dec 2024 · surfing last summer · drone sunsets 2023 · photos of waterfalls" aria-label="What are you looking for?" autocomplete="off">
           <select class="input" id="fdKind" style="width:auto;flex:none" aria-label="Kind"><option value="">Videos and photos</option><option value="video" ${f.kind === 'video' ? 'selected' : ''}>Videos</option><option value="photo" ${f.kind === 'photo' ? 'selected' : ''}>Photos</option></select>
@@ -669,6 +713,7 @@ export function install(ctx) {
     $$('[data-device]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.device = f.device === b.dataset.device ? '' : b.dataset.device; run(); }));
     wireMap();
     drawResults();
+    if ($('#fdCutTo')) { stWire(); stSync(); $('#fdCutStop').onclick = () => { stStop(); st.from = null; st.on = false; st.lanes = []; st.cuts = []; draw(); }; }
   }
 
   render.find = async () => {

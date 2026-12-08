@@ -481,6 +481,14 @@ can be started again.
 - Under a song that videos use, *N videos cut to this song* opens a list: each video with the part of the song
   it plays and a bar showing where it cuts on the song. **Redo the cuts** opens the editor with the song ready
   to tap new cuts; **Open in the editor** opens it for everything else.
+- **Cut a video to this song**, beside every song (and *Cut a video to these marks* in the marking panel), opens
+  Find & build with the whole song on the timeline, from its first second to its last, and a cut on every
+  mark you tapped. It stays at the top of the page while you choose the footage: a month or days, a place on
+  the map, a device, or words. *Make the video* then cuts that footage on your timeline. You can still add,
+  move and remove cuts there, and stretches you leave without cuts are cut up by the app.
+- **The whole song, not a part of it.** The timeline in Find & build now takes the whole of a chosen song when
+  no length is asked for, and a song added later lengthens the video by all of itself (up to 30 minutes in
+  all). *Whole song* and *Use my marks* are buttons on that timeline and on *Cut to the song* in the editor.
 
 ### Playlists from Spotify, without a login
 

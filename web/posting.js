@@ -196,6 +196,8 @@ export function install(ctx) {
       ${t ? `<div class="st-bar"><button class="btn primary" id="ecPlay">▶ Play the song</button><button class="btn" id="ecCut" title="Or press Enter while it plays">✂ Cut here <kbd>Enter</kbd></button>
         <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Next shot from<select class="input sm" id="ecNext" style="width:auto"><option value="">anything</option><option value="drone">the drone</option><option value="camera">the camera</option><option value="phone">the phone</option><option value="action">the action camera</option></select></label>
         <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">On the beat<select class="input sm" id="ecBeat" style="width:auto" ${t.bpm ? '' : 'disabled'}><option value="">place cuts…</option><option value="4">every 4 beats</option><option value="8">every 8 beats</option><option value="16">every 16 beats</option></select></label>
+        <button class="btn sm" id="ecWhole" title="The song from its first second to its last, and the video as long as the song">Whole song</button>
+        ${(t.marks || []).length ? `<button class="btn sm" id="ecMarks" title="Puts a cut on every mark you tapped on this song in the Music library">Use my ${plural(t.marks.length, 'mark')}</button>` : ''}
         <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Length<input class="input sm mono" id="ecTotal" type="number" min="5" max="1800" step="1" value="${Math.round(c.total)}" style="width:76px"> s</label>
         <button class="btn ghost sm" id="ecUndo">Undo</button><button class="btn ghost sm" id="ecClear">Clear</button></div>
       <div class="st-tl" id="ecTl" tabindex="0" title="Click to move the playhead. Click a cut to remove it."><div id="ecCuts"></div><div class="st-ph" id="ecHead"></div></div>
@@ -223,6 +225,16 @@ export function install(ctx) {
     $('#ecUndo').onclick = () => { c.cuts.pop(); cutPaint(); };
     $('#ecClear').onclick = () => { c.cuts = []; cutPaint(); };
     $('#ecTotal').onchange = (ev) => { c.total = Math.max(5, Math.min(1800, +ev.target.value || c.total)); c.cuts = c.cuts.filter((x) => x.t < c.total - 0.5); c.at = Math.min(c.at, c.total); cutPaint(); };
+    $('#ecWhole').onclick = () => {
+      const t = state.tracks.find((x) => x.id === e.track_id); if (!t) return;
+      cutStop(); c.offset = 0; c.at = 0; c.total = Math.max(5, Math.min(1800, Math.round(t.duration || c.total)));
+      toast(`The whole song: ${Math.floor(c.total / 60)}:${String(c.total % 60).padStart(2, '0')}. Mark the cuts, then fill them with footage.`); drawEditor();
+    };
+    if ($('#ecMarks')) $('#ecMarks').onclick = () => {
+      const t = state.tracks.find((x) => x.id === e.track_id); let added = 0;
+      for (const m of t?.marks || []) { const x = +(m - (c.offset || 0)).toFixed(2); if (x > 0.5 && x < c.total - 0.5 && !c.cuts.some((y) => Math.abs(y.t - x) < 0.3)) { c.cuts.push({ t: x, kind: null }); added++; } }
+      c.cuts.sort((a, b) => a.t - b.t); toast(added ? `${plural(added, 'cut')} placed on your marks` : 'Your marks are already here, or fall outside the part of the song that plays (try Whole song first)'); cutPaint();
+    };
     $('#ecBeat').onchange = (ev) => {
       const n = +ev.target.value, t = state.tracks.find((x) => x.id === e.track_id); ev.target.value = '';
       if (!n || !t?.bpm) return;

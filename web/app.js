@@ -2167,7 +2167,7 @@ function drawTracks() {
         <select class="input" data-file="${t.id}" aria-label="Move or copy ${esc(t.title)}"><option value="">Move or copy…</option><optgroup label="Move to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="move:${k}">${n}</option>`).join('')}</optgroup><optgroup label="Copy to">${Object.entries(VIBES).filter(([k]) => !inCat(t, k)).map(([k, n]) => `<option value="copy:${k}">${n}</option>`).join('')}</optgroup></select></span>` : '<span></span>'}
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
-      ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
+      ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><button class="lnk cutbtn" data-cutto="${t.id}" title="Opens Find &amp; build with the whole of this song and the cuts you marked on it. Choose the footage there (a time, a place on the map, a device) and make the video.">▶ Cut a video to this song</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
     </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again. <button class="lnk" data-rmsong="' + t.id + '">Remove from the library</button></span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use. <button class="lnk" data-rmsong="${t.id}">Remove this copy from the library</button></span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' && t.foot ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song · ${t.foot.videos || t.foot.photos ? [t.foot.videos ? plural(t.foot.videos, 'video') : '', t.foot.photos ? plural(t.foot.photos, 'photo') : ''].filter(Boolean).join(', ') : 'none within 3 days, some within a month'}</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
   $$('[data-rmsong]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); removeSong(+b.dataset.rmsong); }));
   $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
@@ -2265,7 +2265,7 @@ function tapPanel(t) {
       <button class="btn sm" id="tapDone">Done</button>
       ${state.tapReturn ? `<button class="btn sm primary" id="tapRecut">Recut “${esc(state.tapReturn.title)}” on these marks</button>` : ''}
     </div>
-    <span class="dim" style="font-size:12.5px">To cut a video on these marks, choose <b style="font-weight:500">On my marks</b> under “How cuts follow the music” when you make it (Find &amp; build, the editor, or Settings for every video).</span>
+    <div class="tap-row"><button class="btn primary" id="tapCutTo" title="Opens Find &amp; build with the whole of this song and these marks as its cuts. Choose the footage there and make the video.">Cut a video to these marks →</button><span class="dim" style="font-size:12.5px">The whole song is used, from its first second to its last. Or choose <b style="font-weight:500">On my marks</b> under “How cuts follow the music” wherever a video is made.</span></div>
   </div>`;
 }
 function drawMarks() {
@@ -2312,6 +2312,7 @@ function dropLast() {
 }
 function closeTap() { state.tapping = null; tapHistory.length = 0; tapOrder.length = 0; audio.playbackRate = audio.defaultPlaybackRate = 1; state.tapRate = 1; }
 function wireTap(el) {
+  $$('[data-cutto]', el).forEach((b) => (b.onclick = () => { audio.pause(); window.cutToSong(+b.dataset.cutto); }));
   $$('[data-tap]', el).forEach((b) => (b.onclick = async () => {
     const id = +b.dataset.tap;
     if (state.tapping === id) { closeTap(); drawTracks(); return; }
@@ -2342,6 +2343,7 @@ function wireTap(el) {
     const back = state.tapReturn;
     if (await recut(back.id, 'marks', back.shutter, ev.target)) { state.tapReturn = null; audio.pause(); closeTap(); location.hash = '#stories'; }
   };
+  $('#tapCutTo').onclick = () => { clearTimeout(tapTimer); api(`/music/${t.id}`, { method: 'PATCH', body: { marks: t.marks || [] } }).catch(() => {}); const id = t.id; state.tapReturn = null; closeTap(); audio.pause(); window.cutToSong(id); };
   $('#tapDone').onclick = () => { const n = (t.marks || []).length; state.tapReturn = null; closeTap(); drawTracks(); toast(n ? `${plural(n, 'cut mark')} saved for this song` : 'No marks on this song'); };
 }
 document.addEventListener('keydown', (e) => {
