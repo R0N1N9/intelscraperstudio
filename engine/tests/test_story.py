@@ -280,6 +280,7 @@ def test_slow_motion_speed_ups_and_stretches_without_music(tmp_path, cards, home
     with db.session() as con:
         ids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND status='analyzed' AND best_end IS NOT NULL ORDER BY id LIMIT 3")]
         tid = con.execute("SELECT id FROM tracks").fetchone()[0]
+        con.execute("UPDATE clips SET fps=59.94 WHERE id=?", (ids[0],))      # half speed is only for film shot at 60 frames a second
     edit = {"title": "By hand", "segments": [{"clip_id": ids[0], "start": 0, "length": 2.0, "speed": 0.5},
                                               {"clip_id": ids[1], "start": 0, "length": 2.0},
                                               {"clip_id": ids[2], "start": 0, "length": 1.0, "speed": 2.0}],

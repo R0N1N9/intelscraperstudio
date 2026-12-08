@@ -325,6 +325,10 @@ it before you paste it if that matters.
 
 ### Selecting many, counts, and the map
 
+- **By frames a second.** Find & build has a row of chips for the frame rates in your library, with *Can play
+  in slow motion* for everything filmed at 60 frames a second or more. Typing "slow motion" or "60fps" in
+  the box does the same, and `/api/find` takes `fps=` (that many or more) and `slow=true`.
+
 - In Review clips and Photos: click one card, **Shift-click** another to take everything between, **Ctrl-click**
   to add or remove one, or drag across cards. Keep, reject or make a video from the whole selection. In Videos,
   Ctrl- and Shift-click select cards for a joint Resolve export or removal from the list.
@@ -402,12 +406,30 @@ It works from what the library already knows about each file; no AI is asked and
 same footage and song always give the same edit. Cinematic, vlog and raw are still in the same list, and
 videos made before keep the style they were made in.
 
-- **It chooses, and film is the edit.** Photos take at most 5% of the screen time: up to three photos on
-  their own (one beat each, two where the song is quiet, each in front of a different background) and a quick
-  run, half a beat a photo, only where a part of the trip was photographed and never filmed. A burst of
-  someone walking into the frame gives one frame, the one where the person is nearest the middle and whole
-  and sharp. A subject is shown once. RAW photos, clips of the other shape and stretches with a whip-pan or
-  a blur inside are left out.
+- **It chooses, and film is the edit.** Photos take at most 8% of the screen time. Three photos stand on
+  their own when the trip has them, each from a different place, each held two beats on its card, and never
+  a soft or a dim one. A part of the trip that was photographed and never filmed gets a run of up to seven:
+  the first and the last are held two beats and the ones between cut every half beat (2 + 5 × ½ + 2), so
+  the run breathes. The film shots beside the photos give up the time and keep two beats at least. A burst
+  of someone walking into the frame gives one frame: from the middle of the series, the person within about
+  13% of the middle of the frame and not touching its edge, and sharp. Sharpness is the crispness inside
+  the person's own box, compared only within that burst; a frame under 60% of the burst's crispest is left
+  out. A subject is shown once. RAW photos, clips of the other shape and stretches with a whip-pan or a blur
+  inside are left out.
+- **Drone shots: orbits, hovers and smooth rises; never a yaw.** Every drone clip is read a second at a time
+  from the picture alone, by comparing how the top, middle and bottom of the frame move. A letter a second
+  is kept with the clip (`metrics.drone_moves`, for example `SSSOOOOVVY`): **S** static (a hover), **V**
+  rising, descending, flying forward or tilting, **O** an orbit or a sideways pass (near and far move at
+  different speeds), **Y** a yaw (the drone turns on the spot, so the whole picture slides together) and
+  **J** jerky. A shot never includes a Y or a J second, and cut matching never slides onto one. Orbits and
+  hovers are preferred, then smooth vertical moves; a steady hover is good material and is kept. A clip that
+  yaws or jerks all the way through is left out and the notes say so. A shot that looks straight down (no
+  sky in the top of the frame) is marked so. Each drone shot in the plan carries `drone` (orbit, static or
+  rise) and `drone_moves`, its `why` names the class, and `bins.csv` in the Resolve export lists every drone
+  clip's moves ("orbit 6 s, static 3 s"), so similar takes are easy to find in the bins.
+- **A dronie starts once the drone is pulling away.** A clip that opens with a person filling at least 8% of
+  the frame, who then shrinks, starts where they are a third of how they began, and not before two seconds
+  in. It plays at half speed when it was filmed at 60 frames a second.
 - **A camera whose steadiness cannot be read** (every clip reads the same, or zero) is scored on focus and
   light instead, and clips turned down only for that reading are back in. Your own *reject* always stands.
 - **Order.** Strictly the order it happened: day by day, place by place, with no look ahead. A camera or
@@ -425,10 +447,11 @@ videos made before keep the style they were made in.
   holds in slow motion in a breakdown; a dip to black on a dropout with a hard cut back in. The biggest part
   of the trip starts on the strongest drop it can reach without changing the order, and the last hit takes
   the strongest shot with the credits. A song with no drops is cut as one even stretch.
-- **Slow motion** is half speed, and only on film shot at 50 frames a second or more: in the opening and the
-  breakdowns, on the first shot of a drop or after a dip, and on the last shot. Film at 30 frames a second
-  is never slowed, apart from 0.7× on a clip too short for its place. The slowed stretch always stays inside
-  the clip and inside its calm part.
+- **Slow motion** is half speed, and only on film shot at 60 frames a second (59.94) or more: in the opening
+  and the breakdowns, on the first shot of a drop or after a dip, and on the last shot. Film at 30 frames a
+  second is never slowed, not even a little: a clip too short for its place is passed over for one that
+  fits, and half speed written by hand on such a clip is taken off, with a note. Every automatic cut gets at
+  least one slowed shot when any of its film allows it. The slowed stretch always stays inside the clip.
 - **Photos as cards on white.** In a video with film, a photo is shown as a card in the middle of a white
   frame (56% of the width, 62% of the height), with no zoom: the shot before fades to white, the photo pops
   in with a shutter sound, and the next shot fades in from white. Settings has `photo_style`: `card` or
@@ -442,16 +465,20 @@ videos made before keep the style they were made in.
   before, each shot could run a frame long and thirty cuts put the picture a tenth of a second behind.
 - **Sound.** The song comes in at once when it starts at its beginning and goes out softly; camera sound sits
   under it. The mix is levelled to about −13 LUFS with peaks under −1 dBTP.
-- **Words.** The title, in capitals and as large as fits 86% of the width (`title_size`: `normal`, `big` or
-  `huge`; `title_caps`), on the first drop, one caption a scene at most with the
+- **Words.** The title is in capitals in Arial Black (any family can be set in Settings), with no outline and
+  a soft drop shadow. `huge` is 0.31 of the picture's shorter side, held to 86% of the width by how wide
+  that font's letters are (`title_size`: `normal`, `big` or `huge`; `title_caps`). It comes in on the first
+  drop: count 16 or count 32 of the song, whichever is where the loudness really steps up to the song's full
+  level, else the first drop found. One caption a scene at most with the
   place and the date, and credits over the last shot: places, dates, and "Music: title — artists". Captions
   off: `"words": "none"`.
 - **When it cannot.** With too little footage (or enough for less than half the length asked for) or no song
   in the library, the standard cut is made instead and the video's notes say why.
 - **Not done yet.** A drone clip that opens on you is not yet preferred over a photo on its own; of two
   takes that fit a place equally the one whose movement matches is not yet chosen (only the start slides);
-  burst frames are picked by what differs from the empty background, without the face finder; the editor
-  keeps a shot's dip or rise but has no control to set one. The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
+  people in bursts and dronies are found by what stands out from the background, without the face finder;
+  the editor keeps a shot's dip or rise but has no control to set one; a cut you tap by hand in Find & build
+  still slows a clip of any frame rate that is shorter than its place. The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
   up from the footage alone, which needs one device with positions. A clip filmed sideways is left out rather
   than turned. Town names are used in captions and credits only; the library's *place* filter still lists
   national parks.
@@ -486,9 +513,12 @@ can be started again.
   mark you tapped. It stays at the top of the page while you choose the footage: a month or days, a place on
   the map, a device, or words. *Make the video* then cuts that footage on your timeline. You can still add,
   move and remove cuts there, and stretches you leave without cuts are cut up by the app.
-- **The whole song, not a part of it.** The timeline in Find & build now takes the whole of a chosen song when
-  no length is asked for, and a song added later lengthens the video by all of itself (up to 30 minutes in
-  all). *Whole song* and *Use my marks* are buttons on that timeline and on *Cut to the song* in the editor.
+- **As much of the song as you want.** On the timeline in Find & build, the bracket on a song shows the part
+  that plays. Drag it along the song, or drag either end to take more or less, up to the whole song (or
+  double-click it, or press *Whole song*). The video is as long as what plays, up to 30 minutes, and the
+  marks you tapped on the newly covered part come in as cuts. A first song put on the timeline is taken
+  whole, and a later one adds all of itself. *Whole song* and *Use my marks* are also on *Cut to the song*
+  in the editor.
 
 ### Playlists from Spotify, without a login
 
@@ -743,6 +773,7 @@ engine/iss/
   timeline.py  timeline export for DaVinci Resolve (FCP7 XML), rough cuts from A-roll and B-roll
   resolve.py   export for Resolve: FCPXML 1.9, the script that sorts a trip into bins, bins.csv
   shape.py     the shape of a song read from its sound: opening, drops, breakdowns, dropouts
+  drone.py     how a drone clip moves, a second at a time: static, rise, orbit, yaw, jerky; dronies
   photo.py     photo scoring, edits, export
   sorting.py   photo genres, looks score, best of each set
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)
