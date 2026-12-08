@@ -517,6 +517,20 @@ it before you paste it if that matters.
   up* and *Outro*, beside cinema bars.
 - **When you filmed** (Studio): a square for each day of the year, brighter the more was shot. Hover a day for
   its videos, photos, minutes of film and which camera each came from; click it to open that day in Find & build.
+- **The new menu, and the way back.** The menu has five sections, each holding the screens it replaced as tabs:
+  *Library* (Studio, Review clips, Photos), *Music*, *Make* (Find & build, Plan with Claude, A person, A-roll &
+  B-roll), *Videos* (Stories, Video editor) and *Publish* (Approve posts, Blog, Schedule). **Classic menu** at
+  the bottom of the menu puts every screen back in the list as it was, and **New menu** switches back. Only the
+  menu changes; every screen and link works in both.
+- **Drafts.** A video the app makes on its own (after indexing, importing or *Check for new files*) is a draft:
+  Stories shows *Finished* and *Drafts*, and each draft has **Keep** and **Discard** (which takes it off the
+  list; the file stays in the Stories folder).
+- **In the Video editor**: **Undo** takes back the last change to the cut, including a whole Extend or
+  Regenerate. **Pin this shot** keeps a shot as it is when Extend / shorten or Regenerate rework the cut in the
+  editor. **Why this shot** says how the clip scored and what the app saw in it. Under the timeline, the song's
+  sections and a tick on every bar are lined up with the video. **Preview 10 seconds** renders ten seconds from
+  the selected shot as the finished video would be (look, words, fades, music) without saving anything.
+  **Title look** sets the colour and font of titles as your default.
 - **Music library rows**: *Footage to edit to this song* shows how many videos and photos were shot around the
   day the song joined a playlist, and is left out for songs with none until footage comes in. Click anywhere on
   a song's row to open or close what is under it.

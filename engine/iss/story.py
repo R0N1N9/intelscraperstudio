@@ -2126,6 +2126,68 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
             f"SELECT DISTINCT source_root FROM clips WHERE source_root IS NOT NULL AND id IN ({','.join('?' * len(used[i:i + 500]))})",
             used[i:i + 500])}
     out = _output_path(plan, sources)
+    total, n_parts, skipped = _cut(plan, out, progress)
+    return _save_story(plan, out, total, n_parts, skipped, progress)
+
+
+def render_draft(plan: dict, progress: Progress = _noop) -> dict:
+    """Render a video the app made on its own. It is marked a draft until you keep it."""
+    plan["draft"] = True
+    return render_story(plan, progress)
+
+
+PREVIEW_SECONDS = 10.0
+
+
+def preview_plan(plan: dict, at: float, seconds: float = PREVIEW_SECONDS) -> dict:
+    """The part of a plan from `at` for `seconds`: the shots that play then, cut to the window, with the music
+    that plays under them. For a quick look at a title, a cut or the look without rendering the whole video."""
+    total = sum(s["length"] for sc in plan["scenes"] for s in sc["segments"])
+    a = max(0.0, min(float(at), max(0.0, total - 1.0)))
+    b = min(total, a + max(2.0, float(seconds)))
+    scenes, t = [], 0.0
+    for sc in plan["scenes"]:
+        kept = []
+        for s in sc["segments"]:
+            s0, s1 = t, t + s["length"]
+            t = s1
+            if s1 <= a + 0.05 or s0 >= b - 0.05:
+                continue
+            head, n = max(0.0, a - s0), min(s1, b) - max(s0, a)
+            cut = {**s, "length": round(n, 3)}
+            if s["kind"] == "video":
+                cut["start"] = round(s["start"] + head * clean_speed(s.get("speed")), 3)
+            if s.get("words"):  # words keep their place in time; one that had already gone out is left off
+                cut["words"] = [{**w, "at": round(max(0.0, float(w.get("at") or 0) - head), 3)} for w in s["words"]
+                                if w.get("hold") is None or float(w.get("at") or 0) + float(w.get("hold") or 0) > head]
+            kept.append(cut)
+        if kept:
+            scenes.append({**sc, "segments": kept})
+    songs = plan.get("tracks") or ([{**plan["track"], "start": 0.0, "end": None}] if plan.get("track") else [])
+    tracks = []
+    for x in songs:
+        s0 = float(x.get("start") or 0)
+        s1 = total if x.get("end") is None else float(x["end"])
+        if s1 <= a or s0 >= b:
+            continue
+        tracks.append({**x, "start": round(max(0.0, s0 - a), 3), "end": round(min(s1, b) - a, 3),
+                       "offset": round(float(x.get("offset") or 0) + max(0.0, a - s0), 3)})
+    return {**plan, "scenes": scenes, "tracks": tracks, "track": tracks[0] if tracks else None, "sfx": [],
+            "lanes": True if tracks else plan.get("lanes"), "duration": round(b - a, 2)}
+
+
+def render_preview(plan: dict, at: float, key: str, seconds: float = PREVIEW_SECONDS) -> Path:
+    """Render that part of a plan into the app's cache and return the file. No story is saved."""
+    part = preview_plan(plan, at, seconds)
+    if not part["scenes"]:
+        raise ValueError("There is nothing to preview at that point")
+    out = config.cache_dir("preview") / f"{_safe_name(key)}.mp4"
+    _cut(part, out)
+    return out
+
+
+def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int, list[str]]:
+    """Cut a plan into one MP4 at `out`. Returns its length, how many shots went in, and the names of any left out."""
     work = config.cache_dir("render") / uuid.uuid4().hex[:10]
     work.mkdir(parents=True)
     try:
@@ -2219,6 +2281,12 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
         os.replace(tmp, out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return total, len(parts), skipped
+
+
+def _save_story(plan: dict, out: Path, total: float, n_parts: int, skipped: list[str], progress: Progress = _noop) -> dict:
+    track = plan.get("track")
+    n_segs = sum(len(sc["segments"]) for sc in plan["scenes"])
     plan["duration"] = round(total, 2)
     with db.session() as con:
         sid = con.execute("INSERT INTO stories(shoot_id, title, path, duration, track_id, plan) VALUES (?,?,?,?,?,?)",
@@ -2227,13 +2295,13 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
     pack = None
     try:  # thumbnail, title, caption and hashtags; a problem here never costs you the video
         from . import publish
-        progress(len(segs), len(segs) + 1, "Writing the thumbnail and caption")
+        progress(n_segs, n_segs + 1, "Writing the thumbnail and caption")
         pack = publish.build_pack(sid)
     except Exception as e:
         plan.setdefault("notes", []).append(f"The post pack could not be made: {str(e)[:120]}")
-    progress(len(segs) + 1, len(segs) + 1, f"Story saved: {out.name}")
+    progress(n_segs + 1, n_segs + 1, f"Story saved: {out.name}")
     return {"id": sid, "shoot_id": plan["shoot_id"], "title": plan["title"], "path": str(out),
-            "duration": plan["duration"], "clips": len(parts), "scenes": len(plan["scenes"]), "skipped": skipped,
+            "duration": plan["duration"], "clips": n_parts, "scenes": len(plan["scenes"]), "skipped": skipped,
             "understood": plan.get("understood", []), "notes": plan.get("notes", []), "pack": pack}
 
 
@@ -2387,7 +2455,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                             raise
                         continue
                     plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
-                    res["stories"].append(render_story(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
+                    res["stories"].append(render_draft(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
                     made_here += 1
                 if not made_here:
                     raise ValueError(f"{title}: not enough usable clips of one shape for a video")
@@ -2438,11 +2506,11 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                         plan["title"] = f"{plan['title']} (vertical)"
                     if shp is not shapes[-1]:
                         if sum(len(sc["segments"]) for sc in plan["scenes"]) >= 2:
-                            res["stories"].append(render_story(plan, sub))
+                            res["stories"].append(render_draft(plan, sub))
             if sum(len(sc["segments"]) for sc in plan["scenes"]) < 2:
                 res["story_notes"].append(f"{plan['title']}: only one usable clip, no story made")
                 continue
-            res["stories"].append(render_story(plan, sub))
+            res["stories"].append(render_draft(plan, sub))
         except ValueError as e:
             res["story_notes"].append(str(e))
     return res
@@ -3315,6 +3383,8 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             s["grade"] = grade_of[c["id"]]
         if clean_words(raw.get("words")):
             s["words"] = clean_words(raw["words"])
+        if raw.get("pin"):      # pinned in the editor: tools that rework the cut leave this shot in
+            s["pin"] = True
         segs.append(s)
         labels.append(label_of.get(c["id"]) or (labels[-1] if labels else _scene_label([c])))
 

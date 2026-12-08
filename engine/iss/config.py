@@ -43,6 +43,7 @@ def _defaults() -> dict:
         "story_bars": False,        # cinema bars (2.39:1) on automatic videos
         "story_words": "none",      # none | title | stamps | both: words set on the picture of automatic stories
         "music_amount": "breaks",   # breaks | full | little | vary: how much of a story the music covers
+        "layout": "new",             # the menu: "new" = five sections with tabs, "classic" = every screen listed
         "defaults_v": 0,             # which round of changed defaults this setup has been moved to
         "story_shapes": "both",      # both | wide | tall: which shapes automatic videos are made in
         "story_style": "cinematic",  # cinematic | vlog | raw: how much the music carries an automatic video

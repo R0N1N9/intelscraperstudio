@@ -49,11 +49,13 @@
         </div>
         <div class="row dim"><span>Library drive</span><span class="mono" id="diskTxt">–</span></div>
       </div>
+      <div class="app-btns"><button class="btn sm" id="layoutSwitch" title="Switch between the new menu (five sections with tabs) and the classic menu (every screen listed). Nothing else changes, and you can switch back at any time.">Classic menu</button></div>
       <div class="app-btns"><button class="btn sm" id="appRestart" title="Stop the app and start it again, for example after an update">Restart</button><button class="btn sm" id="appQuit" title="Stop the app. Start it again with run.bat (Windows) or Start intelscraperstudio.command (Mac).">Quit</button></div>
     </div>
   </aside>
 
   <main class="main" id="main">
+    <div id="grpTabs" class="grp-tabs" hidden></div>
     <section class="view" id="v-studio"></section>
     <section class="view" id="v-review" hidden></section>
     <section class="view" id="v-photos" hidden></section>

@@ -102,13 +102,14 @@ export function install(ctx) {
     const byId = Object.fromEntries(d.clips.map((c) => [c.id, c]));
     state.ed = {
       id: +arg, clips: d.clips, byId,
-      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), speed: s.speed || 1, label: sc.label, words: s.words || [] }))),
+      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin }))),
       track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
       camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
       music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
+      manySongs: new Set((plan.tracks || []).map((x) => x.id)).size > 1,
       outro: (plan.scenes || []).some((sc) => sc.segments.some((s) => (s.words || []).some((w) => w.role === 'credits'))),
     };
     state.ed.lib = (await api('/sfx').catch(() => ({ sounds: [] }))).sounds;
@@ -255,24 +256,53 @@ export function install(ctx) {
     const plan = d.plan || {};
     for (const c of d.clips || []) if (!e.byId[c.id]) { e.byId[c.id] = c; e.clips.push(c); }
     const next = (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(+s.start || 0).toFixed(2), length: +(+s.length || 3).toFixed(2), speed: s.speed || 1, label: sc.label, words: (s.words || []).filter((w) => w.role !== 'credits') })));
+    const pins = e.segs.map((s, i) => [s, i]).filter(([s]) => s.pin);
+    for (const [pn, i] of pins) {    // a pinned shot stays as you set it; one the new cut left out goes back in
+      const k = next.findIndex((s) => s.clip_id === pn.clip_id);
+      if (k >= 0) next[k] = { ...pn }; else next.splice(Math.min(next.length, Math.round((i / Math.max(1, e.segs.length)) * next.length)), 0, { ...pn });
+    }
     const had = new Set(e.segs.map((s) => `${s.clip_id}@${s.start.toFixed(1)}`));
     const fresh = next.filter((s) => !had.has(`${s.clip_id}@${s.start.toFixed(1)}`)).length;
-    e.lane = null; e.sel = 0; e.draft = (plan.notes || []).slice(0, 6); e.segs = [];
+    e.lane = null; e.sel = 0; e.draft = (plan.notes || []).slice(0, 6); e.noHist = true; e.segs = [];
     const step = Math.max(1, Math.ceil(next.length / 30));
     for (let i = 0; i < next.length; i += step) {
-      if (state.ed !== e || !location.hash.startsWith('#editor/')) return;
+      if (state.ed !== e || !location.hash.startsWith('#editor/')) { e.noHist = false; return; }
       e.segs = next.slice(0, i + step); e.sel = Math.min(e.segs.length - 1, i + step - 1);
       drawEditor();
       await new Promise((r) => setTimeout(r, 45));
     }
-    e.segs = next; e.sel = 0; drawEditor();
+    e.segs = next; e.sel = 0; e.noHist = false; drawEditor();
     const secs = next.reduce((a, s) => a + s.length, 0);
     toast(`The timeline now runs ${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, '0')} with ${plural(next.length, 'shot')}${fresh ? `, ${fresh} of them new or moved` : ''}. Play it, change it, then press Render new version.`);
   };
 
+  // The song under the shots: its sections by name and a tick on every bar, lined up with the video's time.
+  const songRuler = (e, total) => {
+    const t = state.tracks.find((x) => x.id === e.track_id);
+    if (!t || !total || e.manySongs) return '';
+    const off = +(e.lane?.offset ?? (e.track_id === e.track0 ? e.offset0 : 0) ?? 0);
+    const parts = (t.sections || []).map((x) => ({ n: x.name, a: (x.start - off) / total, b: (x.end - off) / total, e: x.energy || 0 })).filter((x) => x.b > 0 && x.a < 1);
+    const bar = t.bpm ? ((240 / t.bpm) / total) * 100 : 0;
+    return `<div class="ed-song" title="“${esc(t.title)}” under this cut: its sections, and a tick on every bar (four beats). Brighter sections are louder.">${parts.map((x) => `<span style="left:${Math.max(0, x.a) * 100}%;width:${(Math.min(1, x.b) - Math.max(0, x.a)) * 100}%;background:rgba(232,176,74,${(0.12 + 0.6 * Math.min(1, x.e)).toFixed(2)})">${esc(x.n)}</span>`).join('')}</div>
+      ${bar ? `<div class="ed-bars" style="background-size:${bar.toFixed(3)}% 100%"></div>` : ''}`;
+  };
+  // In plain words: how good the clip is, what the app saw in it, and what job the shot does in this cut.
+  const whyShot = (e, c, i) => {
+    if (!c) return 'The clip is missing.';
+    const job = i === 0 ? 'It opens the video.' : i === e.segs.length - 1 ? 'It closes the video.' : '';
+    const again = e.segs.filter((x) => x.clip_id === c.id).length > 1 ? 'Another good moment of a clip used more than once.' : '';
+    const verdict = { keep: 'a keeper', review: 'a close call', reject: 'rejected' }[c.final || c.verdict] || '';
+    return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
+  };
+  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
   function drawEditor() {
     const v = $('#v-editor');
     const e = state.ed;
+    // every change to the cut is remembered, so Undo can take it back
+    const key = JSON.stringify(e.segs.map((x) => [x.clip_id, x.start, x.length, x.speed || 1, x.words || [], !!x.pin]));
+    e.hist ||= [];
+    if (e.lastKey && key !== e.lastKey && !e.noHist) { e.hist.push(e.lastSegs); if (e.hist.length > 40) e.hist.shift(); }
+    if (!e.noHist) { e.lastKey = key; e.lastSegs = JSON.parse(JSON.stringify(e.segs)); }
     const total = e.segs.reduce((a, s) => a + s.length, 0);
     const songs = state.tracks.filter((t) => (t.status === 'analyzed' && !t.dup_of && !t.missing) || t.id === state.ed?.track_id);
     const usable = e.clips.filter((c) => c.usable);
@@ -280,7 +310,7 @@ export function install(ctx) {
     const sc = sel && e.byId[sel.clip_id];
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
-        <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Cancel</a><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="#stories">Cancel</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''}</button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
         <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render new version.">Regenerate…</button>
@@ -289,13 +319,16 @@ export function install(ctx) {
         <button class="btn sm" id="edResolve" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Export to Resolve</button>
         <button class="btn sm" id="edFiles" title="Opens the video and the folders of its source clips">Show files and sources</button>
         <a class="btn sm" href="#script/${e.id}" title="Narration, subtitles and voiceover">Script</a></div>
-      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}</span></button>`).join('')}</div>
-      <div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
+      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}</span></button>`).join('')}</div>
+      <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
+      ${songRuler(e, total)}</div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
           ${sel ? `<div class="row-sw dim" style="font-size:12.5px"><span>Clip ${e.sel + 1}: <b style="color:var(--fg);font-weight:500">${esc(sc?.src_name || 'missing clip')}</b>${sc?.kind === 'video' ? ` · ${fmtDur(sc.duration)} long` : ' · photo'}</span>
             ${sc?.kind === 'video' ? '<span style="display:flex;gap:6px"><button class="btn sm" id="edIn">Set start here</button><button class="btn sm" id="edOut">Set end here</button><button class="btn sm" id="edPlay">Play this cut</button></span>' : ''}</div>` : ''}
+          ${sel ? `<div class="panel pad ed-why"><span><span class="eyebrow">Why this shot</span> ${whyShot(e, sc, e.sel)}</span>
+            <button class="btn sm ${sel.pin ? 'key' : ''}" id="edPin" aria-pressed="${!!sel.pin}" title="A pinned shot is never dropped, moved or retimed by Extend / shorten or Regenerate in this editor">${sel.pin ? 'Pinned · unpin' : 'Pin this shot'}</button></div>` : ''}
           ${sel ? `<div class="panel pad stack" id="edWords" style="gap:8px"><div class="row-sw"><span class="eyebrow">Words on this shot</span><button class="btn sm" id="edWordAdd" ${(sel.words || []).length >= 4 ? 'disabled' : ''}>+ Add words</button></div>
             ${(sel.words || []).map((w, k) => `<div class="row-in" data-w="${k}" style="flex-wrap:wrap"><input class="input" data-wk="text" maxlength="80" placeholder="Title, place or date" value="${esc(w.text || '')}" style="flex:2;min-width:160px">
               <select class="input" data-wk="role" style="width:auto" aria-label="Size"><option value="title" ${w.role !== 'stamp' ? 'selected' : ''}>Big title</option><option value="stamp" ${w.role === 'stamp' ? 'selected' : ''}>Small stamp</option></select>
@@ -335,7 +368,8 @@ export function install(ctx) {
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="edEven" ${e.even ? 'checked' : ''}> Match the clips to each other</label>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="edBars" ${e.bars ? 'checked' : ''}> Cinema bars (2.39:1)</label>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="Sets the video’s title on the shot playing where the song opens up, beside the subject or in the middle of a wide shot. Skipped when a shot already carries a title. Colour and font come from the Automatic videos bar on the Studio screen."><input type="checkbox" id="edTitleAuto" ${e.title_auto ? 'checked' : ''}> Add the title where the song opens up</label>
-            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="When and where it was shot and the music credits, over the last shot"><input type="checkbox" id="edOutro" ${e.outro ? 'checked' : ''}> Outro: dates and music credits</label></div>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="When and where it was shot and the music credits, over the last shot"><input type="checkbox" id="edOutro" ${e.outro ? 'checked' : ''}> Outro: dates and music credits</label>
+            <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap" title="The colour and font of titles. Saved as your default: every new title uses them, here and in automatic videos.">Title look (your default) <input type="color" id="edTColor" value="${esc(state.status?.config?.title_color || '#ffffff')}" style="width:34px;height:24px;padding:0;border:0;background:none"> <input class="input sm" id="edTFont" placeholder="Font (empty is Arial)" value="${esc(state.status?.config?.title_font || '')}" style="width:160px"></label></div>
           <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select></div>
           <div class="field"><label for="edSync">Cuts and the beat</label><select class="input" id="edSync" ${e.track_id ? '' : 'disabled'}>${Object.entries(SYNC_NAMES).map(([k, n]) => `<option value="${k}" ${e.sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <span class="dim" style="font-size:11.5px">Anything but “Ignore the beat” moves your cut points onto the song’s beats, so lengths may shift a little.</span></div>
@@ -447,6 +481,23 @@ export function install(ctx) {
     $('#edBars').onchange = (ev) => (e.bars = ev.target.checked);
     $('#edTitleAuto').onchange = (ev) => (e.title_auto = ev.target.checked);
     $('#edOutro').onchange = (ev) => (e.outro = ev.target.checked);
+    const saveLook = async () => { const body = { title_color: $('#edTColor').value.toLowerCase() === '#ffffff' ? '' : $('#edTColor').value, title_font: $('#edTFont').value.trim() }; try { await api('/config', { method: 'PUT', body }); if (state.status?.config) Object.assign(state.status.config, body); toast('Saved as your title look. Every new title uses it.'); } catch (err) { toast(err.message); } };
+    $('#edTColor').onchange = saveLook; $('#edTFont').onchange = saveLook;
+    $('#edUndo').onclick = () => { const last = e.hist.pop(); if (!last) return; e.segs = last; e.sel = Math.min(e.sel, e.segs.length - 1); e.lastKey = null; drawEditor(); toast('Undone.'); };
+    if ($('#edPin')) $('#edPin').onclick = () => { e.segs[e.sel].pin = !e.segs[e.sel].pin; drawEditor(); };
+    $('#edPreview').onclick = async (ev) => {
+      const at = Math.max(0, e.segs.slice(0, e.sel).reduce((a, x) => a + x.length, 0) - 2);
+      ev.target.disabled = true; ev.target.textContent = 'Rendering the preview…';
+      try {
+        const r = await api(`/stories/${e.id}/preview`, { method: 'POST', body: { ...editBody(e), at } });
+        const bg = document.createElement('div'); bg.className = 'modal-bg';
+        bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Preview" style="max-width:880px"><div class="head"><div class="t"><h2>Preview</h2><span class="dim" style="font-size:12.5px">Ten seconds from ${fmtDur(at)}, as the finished video would look and sound. Nothing was saved.</span></div><button class="btn" data-x>Close</button></div><video controls autoplay playsinline src="${r.url}" style="width:100%;max-height:70vh;background:#000;border-radius:8px"></video></div>`;
+        document.body.append(bg);
+        const close = () => bg.remove();
+        $('[data-x]', bg).onclick = close; bg.onclick = (x) => { if (x.target === bg) close(); };
+      } catch (err) { toast(err.message); }
+      ev.target.disabled = false; ev.target.textContent = 'Preview 10 seconds';
+    };
     $('#edTouch').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a touch-up is made from the saved one'); window.touchDialog(s.id, s.title, { look: e.look, bars: e.bars, even: e.even }); } catch (err) { toast(err.message); } };
     window.songFinder($('#edSong'));
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); };
@@ -474,7 +525,7 @@ export function install(ctx) {
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
-        await api(`/stories/${e.id}/edit`, { method: 'POST', body: { title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text) })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto } });
+        await api(`/stories/${e.id}/edit`, { method: 'POST', body: editBody(e) });
         toast('Rendering the new version. It appears on the Stories screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }

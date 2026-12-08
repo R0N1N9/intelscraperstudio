@@ -195,6 +195,7 @@ class Settings(BaseModel):
     scene_gap_minutes: float | None = None
     story_mode: str | None = None
     music_sync: str | None = None
+    layout: str | None = None       # new | classic: how the menu is laid out
     music_in: str | None = None      # quick | soft | slow
     music_out: str | None = None
     music_songs: str | None = None   # one | several
@@ -251,6 +252,8 @@ def put_config(s: Settings):
         raise HTTPException(400, "That sound effects folder does not exist")
     if s.story_mode not in (None, "recommended", "mine"):
         raise HTTPException(400, "story_mode must be recommended or mine")
+    if s.layout is not None and s.layout not in ("new", "classic"):
+        raise HTTPException(400, "layout must be new or classic")
     if s.music_sync is not None and s.music_sync not in story.SYNCS:
         raise HTTPException(400, f"music_sync must be one of {', '.join(story.SYNCS)}")
     before = config.load().get("shake_rule", "best")
@@ -1218,6 +1221,7 @@ def list_stories():
         s["track"] = " → ".join(x["title"] for x in plan.get("tracks") or []) or (plan.get("track") or {}).get("title")
         s["songs"] = list(dict.fromkeys(x["title"] for x in plan.get("tracks") or [])) or [t for t in [(plan.get("track") or {}).get("title")] if t]
         s["sfx"] = len(plan.get("sfx") or [])
+        s["draft"] = bool(plan.get("draft"))    # made by the app on its own and not kept yet
         s.update({k: plan.get(k) for k in ("prompt", "understood", "reader", "notes", "mode", "sync")})
         s["aspect"] = (plan.get("render") or {}).get("aspect", "16:9")
         s["scenes"] = [{"label": sc["label"], "start": sc.get("start", 0), "clips": len(sc["segments"]),
@@ -1538,6 +1542,7 @@ class SegIn(BaseModel):
     length: float = 4
     speed: float = 1   # 1 = as filmed, 0.5 = half speed, 2 = double; a quarter to four times
     words: list[dict] | None = None   # words set on this shot: {text, role, place, at, hold}
+    pin: bool = False                 # always keep this shot when the cut is reworked
 
 
 class StoryEditIn(BaseModel):
@@ -1606,14 +1611,14 @@ def story_full_plan(story_id: int):
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not st:
             raise HTTPException(404, "No such story")
-        clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, "
+        clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, reasons, "
                                     "best_start, best_end, recorded_at, path FROM clips WHERE shoot_id=? ORDER BY recorded_at",
                                     (st["shoot_id"],)))
         # a story cut from a selection across shoots: the clips it uses from elsewhere belong in the editor too
         used = sorted({s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]} - {c["id"] for c in clips})
         for i in range(0, len(used), 500):
             clips += db.rows(con.execute(
-                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, best_start, best_end, "
+                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, reasons, best_start, best_end, "
                 f"recorded_at, path FROM clips WHERE id IN ({','.join('?' * len(used[i:i + 500]))})", used[i:i + 500]))
         clips.sort(key=lambda c: c["recorded_at"] or "")
     for c in clips:
@@ -1921,6 +1926,45 @@ def edit_story(story_id: int, body: StoryEditIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Story · {plan['title']} (edited)", lambda p: story.render_story(plan, p))
+
+
+class PreviewIn(StoryEditIn):
+    at: float = 0       # seconds into the edit where the preview starts
+
+
+@app.post("/api/stories/{story_id}/preview")
+def preview_story(story_id: int, body: PreviewIn):
+    """Ten seconds of the edit as it stands, rendered as the finished video would be: the look, the words on the
+    picture, the fades and the music. Kept in the app's cache; no story is saved."""
+    try:
+        plan = story.plan_from_edit(story_id, body.model_dump())
+        out = story.render_preview(plan, body.at, f"story{story_id}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+    return {"url": f"/api/stories/{story_id}/preview/video?v={int(out.stat().st_mtime * 1000)}", "seconds": plan and story.PREVIEW_SECONDS}
+
+
+@app.get("/api/stories/{story_id}/preview/video")
+def preview_video(story_id: int):
+    p = config.cache_dir("preview") / f"story{story_id}.mp4"
+    if not p.exists():
+        raise HTTPException(404, "No preview has been made yet")
+    return FileResponse(p, media_type="video/mp4")
+
+
+@app.post("/api/stories/{story_id}/keep")
+def keep_story(story_id: int):
+    """A video the app made on its own is yours now: it leaves the drafts."""
+    with db.session() as con:
+        row = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not row:
+            raise HTTPException(404, "No such story")
+        plan = row["plan"] or {}
+        plan.pop("draft", None)
+        con.execute("UPDATE stories SET plan=? WHERE id=?", (db.dumps(plan), story_id))
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- script, subtitles, voiceover

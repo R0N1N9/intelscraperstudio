@@ -78,6 +78,39 @@ window.navCount = navCount;
 
 // ------------------------------------------------------------ router
 const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+// The new menu: five sections, each holding the screens it replaced as tabs. The classic menu lists every screen.
+const GROUPS = [
+  { name: 'Library', views: [['studio', 'Overview'], ['review', 'Review clips'], ['photos', 'Photos']], also: ['cleanup'] },
+  { name: 'Music', views: [['music', 'Songs & playlists']] },
+  { name: 'Make', views: [['find', 'Find & build'], ['plan', 'Plan with Claude'], ['tribute', 'A person'], ['roll', 'A-roll & B-roll']] },
+  { name: 'Videos', views: [['stories', 'Videos'], ['editor', 'Editor']], also: ['script'] },
+  { name: 'Publish', views: [['approve', 'Approve posts'], ['blog', 'Blog & portfolio'], ['schedule', 'Schedule']] },
+];
+function drawLayout(view) {
+  const neu = (state.status?.config?.layout || 'new') !== 'classic';
+  document.body.classList.toggle('lay-new', neu);
+  const mine = (g, v) => g.views.some(([x]) => x === v) || (g.also || []).includes(v);
+  const g = GROUPS.find((x) => mine(x, view));
+  $$('#nav a').forEach((a) => {
+    const head = GROUPS.find((x) => x.views[0][0] === a.dataset.v), grouped = GROUPS.some((x) => mine(x, a.dataset.v));
+    const lbl = $('.lbl', a);
+    if (lbl) { a.dataset.old ||= lbl.textContent; lbl.textContent = neu && head ? head.name : a.dataset.old; }
+    a.hidden = neu && grouped && !head;
+    a.classList.toggle('on', neu ? (head ? head === g : a.dataset.v === view) : a.dataset.v === (view === 'script' ? 'stories' : view === 'cleanup' ? 'photos' : view));
+  });
+  const tabs = $('#grpTabs');
+  tabs.hidden = !(neu && g && g.views.length > 1);
+  if (!tabs.hidden) tabs.innerHTML = `<b>${g.name}</b>` + g.views.map(([v, n]) => `<a class="${v === view || (g.also || []).includes(view) && v === (view === 'cleanup' ? 'photos' : 'stories') ? 'on' : ''}" href="#${v}">${n}</a>`).join('');
+  const sw = $('#layoutSwitch');
+  if (sw) {
+    sw.textContent = neu ? 'Classic menu' : 'New menu';
+    sw.onclick = async () => {
+      const layout = neu ? 'classic' : 'new';
+      try { await api('/config', { method: 'PUT', body: { layout } }); if (state.status?.config) state.status.config.layout = layout; drawLayout(current()); toast(layout === 'new' ? 'The new menu: five sections, each with tabs.' : 'Back to the classic menu, with every screen listed.'); } catch (e) { toast(e.message); }
+    };
+  }
+}
+window.drawLayout = drawLayout;
 function route() {
   const [v, arg] = (location.hash.slice(1) || 'studio').split('/');
   const view = VIEWS.includes(v) ? v : 'studio';
@@ -87,6 +120,7 @@ function route() {
   VIEWS.forEach((n) => ($('#v-' + n).hidden = n !== view));
   setTimeout(drawJobs, 0);  // the tray and inline bars follow you to the new screen
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.v === (view === 'script' ? 'stories' : view === 'cleanup' ? 'photos' : view)));
+  drawLayout(view);
   render[view](arg);
   if (navTotals[view]) navCount(view, navTotals[view].total, navTotals[view].what);   // you are looking at it now
   $('#main').scrollTop = 0;
@@ -1683,7 +1717,9 @@ render.stories = () => {
   const songCount = {};
   every.forEach((s) => songsOf(s).forEach((t) => { songCount[t] = (songCount[t] || 0) + 1; }));
   if (state.ssong != null && !(state.ssong in songCount)) state.ssong = null;
-  const made = every.filter((s) => (!state.skind || s.made_of === state.skind) && (state.ssong == null || songsOf(s).includes(state.ssong))).sort(SORTS[state.ssort || 'newest'][1]);
+  const nDrafts = every.filter((s) => s.draft).length;
+  if (!nDrafts) state.sdraft = false;
+  const made = every.filter((s) => !!s.draft === !!state.sdraft && (!state.skind || s.made_of === state.skind) && (state.ssong == null || songsOf(s).includes(state.ssong))).sort(SORTS[state.ssort || 'newest'][1]);
   const busy = new Set(state.jobs.filter((j) => j.kind === 'story' && (j.status === 'running' || j.status === 'queued')).map((j) => j.title));
   const ps = state.promptStatus;
   state.smarked ||= new Set();
@@ -1698,6 +1734,7 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
+        ${s.draft ? `<div class="draft-row"><span class="dim">The app made this on its own.</span><button class="btn sm primary" data-keep="${s.id}">Keep</button><button class="btn sm" data-forget="${s.id}" title="Takes it off the list. The video file stays in your Stories folder.">Discard</button></div>` : ''}
         <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
         <div class="st-btns"><a class="btn sm" href="#editor/${s.id}/cut" title="Opens the editor with the song ready to play: tap where each cut goes and the app fills the cuts with footage, bringing in more from around that time if needed. You can change the song there too.">Recut to the song</a><button class="btn sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, without opening the editor">Quick recut</button><button class="btn sm key" data-touch="${s.id}" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars">Touch up</button><button class="btn sm key" data-fresh="${s.id}" title="A fresh version with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed.">Regenerate</button><button class="btn sm key" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn sm key" href="#editor/${s.id}">Open in the editor</a><a class="btn sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn sm key" data-reveal="${s.id}" title="Opens the video in Explorer or Finder, and the folders holding the clips it was cut from, with the first clip of each selected">Show files and sources</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
@@ -1734,6 +1771,7 @@ render.stories = () => {
     <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every story comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
     ${every.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><select class="input" id="sSong" aria-label="Show only the videos that use a song" style="width:auto;max-width:300px"><option value="\u0000">Any song</option>${Object.keys(songCount).sort((a, b) => (a === '') - (b === '') || a.localeCompare(b)).map((t) => `<option value="${esc(t)}" ${state.ssong === t ? 'selected' : ''}>${t ? esc(t) : 'No music'} (${songCount[t]})</option>`).join('')}</select><div class="seg" id="sKinds"><button data-k="" class="${state.skind ? '' : 'on'}">All <span class="mono dim">${every.length}</span></button>${Object.entries(KINDS).map(([k, l]) => `<button data-k="${k}" class="${state.skind === k ? 'on' : ''}" ${every.some((s) => s.made_of === k) ? '' : 'disabled'}>${l} <span class="mono dim">${every.filter((s) => s.made_of === k).length}</span></button>`).join('')}</div>
       <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-left:auto">Order<select class="input sm" id="sSort" style="width:auto">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${(state.ssort || 'newest') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>` : ''}
+    ${nDrafts ? `<div class="grp-tabs in"><a class="${state.sdraft ? '' : 'on'}" href="#stories" data-sdraft="0">Finished (${every.length - nDrafts})</a><a class="${state.sdraft ? 'on' : ''}" href="#stories" data-sdraft="1">Drafts (${nDrafts})</a><span class="dim" style="font-size:12.5px">${state.sdraft ? 'Videos the app made on its own wait here until you keep or discard them.' : ''}</span></div>` : ''}
     ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
     ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build the standard cut</h2></div>${rows}</div>` : ''}`;
 
@@ -1795,6 +1833,8 @@ render.stories = () => {
     try { await api('/stories/photo-reels', { method: 'POST', body: { shutter } }); toast('Making the photo compilations. They appear here as each one is done.'); pollJobs(true); } catch (e) { toast(e.message); ev.target.disabled = false; }
   };
   api('/stories/photo-reels').then((r) => { const b = $('#photoReels'); if (b && r.waiting) { b.hidden = false; b.textContent = `Make photo compilations (${plural(r.waiting, 'photo shoot')})`; } }).catch(() => {});
+  $$('[data-sdraft]', v).forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); state.sdraft = a.dataset.sdraft === '1'; render.stories(); }));
+  $$('[data-keep]', v).forEach((b) => (b.onclick = async () => { try { await api(`/stories/${b.dataset.keep}/keep`, { method: 'POST' }); await refreshStories(); render.stories(); toast('Kept. It is with your finished videos now.'); } catch (e) { toast(e.message); } }));
   $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in your Stories folder.'); }));
   $$('[data-pack]', v).forEach((el) => {
     const id = el.dataset.pack;
@@ -2392,7 +2432,9 @@ $('#appRestart').onclick = () => stopApp(true);
 // ------------------------------------------------------------ polling
 async function refreshStatus() {
   try {
+    const hadLayout = state.status?.config?.layout;
     const s = (state.status = await api('/status'));
+    if (s.config?.layout !== hadLayout) drawLayout(current());
     $('#devOs').textContent = s.platform.startsWith('win') ? 'Windows' : s.platform === 'darwin' ? 'macOS' : 'Linux';
     $('#gpuName').textContent = s.gpu ? s.gpu.name.replace('NVIDIA GeForce ', '') : 'No NVIDIA GPU found';
     $('#gpuPct').textContent = s.gpu ? s.gpu.util + '%' : '';
