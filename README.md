@@ -324,6 +324,14 @@ it before you paste it if that matters.
   it. **+ More scenes** brings in the best of what is left inside that time, spread through it, each shot put
   where it belongs by when it was filmed; press again for more. **− Fewer** takes the weakest out. Pulling an
   end in asks before it takes out shots filmed outside the time.
+- **The strip of shots** is where most of the editing happens. Click a shot to select it; Ctrl-click adds one;
+  Shift-click or Shift-drag takes a stretch. Drag a shot to move it, and every chosen shot moves with it, in
+  order. Backspace or Delete removes the chosen shots, or the one you are on. Right-click a shot (or the chosen
+  ones) for its speed, pin, use again and remove. A ◐ in the corner marks film shot fast enough to play in
+  smooth slow motion at this video's frame rate; *◐ Smooth slow motion* in the menu, or *◐ Slow motion* on the
+  bar under the strip, slows those as far as they go while staying smooth.
+- **♪ Cut everything to the beat**, the filled button in the toolbar, retimes every shot onto the beat of the
+  song chosen in the box beside it.
 - **Several shots at once**: Ctrl-click shots on the strip or in the list, or Shift-click the last of a stretch,
   then *Remove them* or the Delete key. Undo brings them back.
 - **Cut to the new song**: choose another song and the button appears. Your shots stay in their order and every

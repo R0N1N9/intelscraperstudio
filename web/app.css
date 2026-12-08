@@ -651,6 +651,15 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .ed-blk.pk{outline:2px solid #e5484d;outline-offset:-1px}.ed-blk.pk::after{content:"";position:absolute;inset:0;background:rgba(229,72,77,.28)}
 .ed-blk.fresh{box-shadow:inset 0 0 0 2px #46a758}
 .ed-row.pk{background:rgba(229,72,77,.12);box-shadow:inset 3px 0 0 #e5484d}
+.ed-blk .slo{position:absolute;right:2px;top:1px;font-style:normal;font-size:11px;color:#fff;text-shadow:0 1px 2px #000;opacity:.85}
+.ed-blk .slo.on{color:var(--accent);opacity:1}
+.ed-menu{position:fixed;z-index:60;min-width:230px;padding:6px;display:flex;flex-direction:column;gap:1px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.ed-menu b{font-size:12px;padding:4px 8px;font-weight:600}
+.ed-menu hr{border:0;border-top:1px solid var(--line);margin:4px 0;width:100%}
+.ed-menu button{all:unset;display:flex;justify-content:space-between;gap:14px;align-items:baseline;padding:6px 8px;border-radius:5px;font-size:13px;cursor:pointer}
+.ed-menu button:hover,.ed-menu button:focus-visible{background:var(--raise)}
+.ed-menu button[disabled]{opacity:.4;cursor:default}
+.ed-menu small{font-size:11.5px}
 .fd-out{display:flex;gap:6px;flex-wrap:wrap}
 .ed-pickbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin:6px 2px 10px}
 .ed-pickbar #edPickAll{margin-left:auto}
