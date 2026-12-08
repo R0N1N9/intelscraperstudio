@@ -477,8 +477,9 @@ videos made before keep the style they were made in.
 - **Not done yet.** A drone clip that opens on you is not yet preferred over a photo on its own; of two
   takes that fit a place equally the one whose movement matches is not yet chosen (only the start slides);
   people in bursts and dronies are found by what stands out from the background, without the face finder;
-  the editor keeps a shot's dip or rise but has no control to set one; a cut you tap by hand in Find & build
-  still slows a clip of any frame rate that is shorter than its place. The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
+  the editor keeps a shot's dip or rise but has no control to set one. A cut you tap by hand in Find & build follows the same
+  slow-motion rule: a clip not filmed at 60 frames a second that is shorter than its place is passed over for
+  one that fits, or shares the place with a second clip. The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
   up from the footage alone, which needs one device with positions. A clip filmed sideways is left out rather
   than turned. Town names are used in captions and credits only; the library's *place* filter still lists
   national parks.

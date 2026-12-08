@@ -3462,7 +3462,7 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
     kind_of = lambda c: "photo" if c["kind"] == "photo" else (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))  # noqa: E731
     talks = lambda c: bool((c.get("speech") or {}).get("text") or (c.get("speech") or {}).get("lines"))  # noqa: E731
     used: dict[int, int] = {}
-    segs, prev, missing = [], None, set()
+    segs, prev, missing, shared = [], None, set(), 0
     for i, (a, b, want) in enumerate(slots):
         length = b - a
         cands = [c for c in pool if c["kind"] == "video" or length <= PHOTO_HOLD_MAX]
@@ -3481,25 +3481,39 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
             alike = bool(prev and sorts[c["id"]]["type"] != "other" and sorts[c["id"]] == sorts[prev["id"]])
             return (c is prev, used.get(c["id"], 0), bool(prev and _aerial(c) and _aerial(prev)), alike,
                     quiet and c["kind"] == "video" and not talks(c), abs(pool.index(c) - aim), -(c.get("score") or 0))
-        c = min(cands, key=cost)
-        seg = {"clip_id": c["id"], "length": round(length, 3), "start": 0.0}
-        if c["kind"] == "video":
-            dur, n = float(c["duration"] or 0), used.get(c["id"], 0)
-            sp = 1.0
-            idea = speed_idea(c) if speed else None
-            if idea and idea["kind"] == "slow":
-                sp = idea["speed"]
-            if dur < length * sp:               # the clip is shorter than its slot: slow it to fill the slot
-                sp = clean_speed(max(SPEED_MIN, dur / length))
-            need = length * sp
-            a0, b0 = float(c["best_start"] or 0), float(c["best_end"] or dur)
-            start = max(0.0, min(dur - need, (a0 + b0 - need) / 2 + n * (need + 1.0)))   # a later moment each time it returns
-            if n and start + need > dur:
-                start = max(0.0, (start + need) % max(0.5, dur - need))
-            seg.update(start=round(start, 3), speed=sp)
-        used[c["id"]] = used.get(c["id"], 0) + 1
-        segs.append(seg)
-        prev = c
+        # Film at 30 frames a second is never slowed. A clip that cannot be slowed and is shorter than its place is passed
+        # over for one that fits; when none fits, the place is shared: this clip as filmed, then another for the rest.
+        left = length
+        for part in range(8):
+            fits = lambda c: c["kind"] != "video" or can_slow(c) or float(c["duration"] or 0) >= left  # noqa: E731
+            c = min(cands, key=lambda c: (c is prev, not fits(c), *((-float(c["duration"] or 0),) if not fits(c) else ()), *cost(c)))
+            take = left
+            seg = {"clip_id": c["id"], "start": 0.0}
+            if c["kind"] == "video":
+                dur, n = float(c["duration"] or 0), used.get(c["id"], 0)
+                sp = 1.0
+                idea = speed_idea(c) if speed else None
+                if idea and idea["kind"] == "slow":
+                    sp = idea["speed"]
+                if dur < take * sp:
+                    if can_slow(c):                 # filmed at 60 frames a second: slow it to fill the place
+                        sp = clean_speed(max(SPEED_MIN, dur / take))
+                    else:
+                        sp, take = 1.0, (dur if left - dur >= 0.5 or part == 7 else max(0.2, left - 0.5))
+                need = take * sp
+                a0, b0 = float(c["best_start"] or 0), float(c["best_end"] or dur)
+                start = max(0.0, min(dur - need, (a0 + b0 - need) / 2 + n * (need + 1.0)))   # a later moment each time it returns
+                if n and start + need > dur:
+                    start = max(0.0, (start + need) % max(0.5, dur - need))
+                seg.update(start=round(start, 3), speed=sp)
+            seg["length"] = round(take, 3)
+            used[c["id"]] = used.get(c["id"], 0) + 1
+            segs.append(seg)
+            prev = c
+            left = round(left - take, 3)
+            if left < 0.05:
+                break
+            shared += 1
     plan = plan_from_edit(None, {"title": title or "Selection", "segments": segs, "music": lanes, "aspect": aspect})
     notes = [f"Cut on {len(marks) - filled} of your marks" if len(marks) > filled else "No cuts were marked: the app placed them"]
     if filled:
@@ -3510,6 +3524,9 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
     slowed = sum(1 for s in segs if s.get("speed", 1) < 1)
     if slowed:
         notes.append(f"{slowed} {'shot' if slowed == 1 else 'shots'} slowed down")
+    if shared:
+        notes.append(f"{shared} {'place is' if shared == 1 else 'places are'} shared by two clips: the clip there is shorter than its place and, "
+                     "not being filmed at 60 frames a second, is not slowed")
     for k in sorted(missing):
         notes.append(f"No {KIND_WORD[k]} footage in the selection, so other footage was used where you asked for it")
     plan["notes"] = notes + kept_notes + [n for n in plan["notes"] if n != "Edited by hand"]

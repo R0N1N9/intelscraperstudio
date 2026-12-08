@@ -312,6 +312,9 @@ def test_slow_motion_speed_ups_and_stretches_without_music(tmp_path, cards, home
     assert edges[:4] == [0.0, 2.0, 5.0, 7.5] and abs(at - 30) < 0.05                    # the cuts fall where they were put
     assert media.is_drone(cam[shots[2]["clip_id"]])                                     # the shot you asked to be a drone shot
     assert all(a["clip_id"] != b["clip_id"] for a, b in zip(shots, shots[1:]))          # no clip follows itself
+    with db.session() as con:
+        rate = {r["id"]: float(r["fps"] or 0) for r in con.execute("SELECT id, fps FROM clips")}
+    assert all(rate[s["clip_id"]] >= 59.9 for s in shots if s.get("speed", 1) < 1)      # only film shot at 60 frames a second is slowed
     assert plan["tracks"][0]["offset"] == 4.0 and plan["tracks"][0]["end"] == 5.0 and plan["lanes"] and plan["mode"] == "cuts"
     assert any("stretches you left open" in n for n in plan["notes"]) and plan["notes"][0] == "Cut on 3 of your marks"
     assert all(s["length"] <= story.AUTO_GAP + 0.01 for s in shots)
