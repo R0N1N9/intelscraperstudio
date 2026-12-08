@@ -307,6 +307,102 @@ export function install(ctx) {
     return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
   };
   const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
+  // ---- the time the footage comes from: a bar over the shots. Its two ends are dragged to reach further back or
+  // forward (hours, days, months); More scenes brings in shots from inside it, each where it belongs in time.
+  const DAY = 864e5;
+  const tOf = (c) => (c && c.recorded_at ? +new Date(c.recorded_at) : NaN);
+  const ymd = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const winSay = (a, b) => {
+    const o = b - a > 300 * DAY ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' };
+    const x = new Date(a).toLocaleDateString(undefined, o), y = new Date(b).toLocaleDateString(undefined, o);
+    const span = b - a < 36 * 36e5 ? `${Math.max(1, Math.round((b - a) / 36e5))} hours` : b - a < 60 * DAY ? `${Math.round((b - a) / DAY)} days` : `${Math.round((b - a) / (30.4 * DAY))} months`;
+    return `${x === y ? x : `${x} to ${y}`} · ${span}`;
+  };
+  const winView = (a, b) => { const pad = Math.max(DAY, (b - a) * 0.6); return [a - pad, b + pad]; };
+  async function winLoad(e) {
+    const w = e.win, turn = (w.turn = (w.turn || 0) + 1);
+    w.loading = true;
+    try { const r = await api(`/stories/${e.id}/nearby?since=${ymd(w.view[0])}&until=${ymd(w.view[1])}&limit=3000`); if (w.turn === turn) { w.clips = r.clips; w.total = r.total; } }
+    catch (err) { if (w.turn === turn) w.clips = w.clips || []; }
+    if (w.turn === turn) { w.loading = false; if (state.ed === e && location.hash.startsWith('#editor/')) drawEditor(); }
+  }
+  function winStart(e) {
+    const ts = e.segs.map((s) => tOf(e.byId[s.clip_id])).filter(Number.isFinite);
+    if (!ts.length) { e.win = { none: true }; return; }
+    const a = Math.min(...ts) - 36e5, b = Math.max(...ts) + 36e5;
+    e.win = { sel: [a, b], view: winView(a, b), clips: [] };
+    winLoad(e);
+  }
+  const winIn = (e) => (e.win?.clips || []).filter((c) => { const t = tOf(c); return t >= e.win.sel[0] && t <= e.win.sel[1]; });
+  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)); return winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id)); };
+  function winHtml(e) {
+    const w = e.win;
+    if (!w || w.none) return '';
+    const [va, vb] = w.view, pos = (t) => Math.max(0, Math.min(100, ((t - va) / (vb - va)) * 100));
+    const N = 72, bins = Array(N).fill(0), mine = Array(N).fill(0), used = new Set(e.segs.map((s) => s.clip_id));
+    for (const c of w.clips || []) { const t = tOf(c); if (!(t >= va && t <= vb)) continue; const k = Math.min(N - 1, Math.floor(((t - va) / (vb - va)) * N)); bins[k] += 1; if (used.has(c.id)) mine[k] += 1; }
+    const top = Math.max(1, ...bins), inside = winIn(e), free = winFree(e).length;
+    return `<div class="panel ed-win" id="edWin">
+      <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more shots from inside this time, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
+        <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
+        <button class="btn sm" id="edWider" title="Shows twice as much time on the bar, to reach months further back or forward">Wider</button><button class="btn sm" id="edTighter" title="Shows the chosen time close up">Closer</button></span></div>
+      <div class="ed-win-bar" id="edWinBar" title="Each column is footage shot at that time; bright where it is in the video. Drag either end of the box to take footage from earlier or later; drag it past the edge to reach further.">
+        ${bins.map((n, k) => (n ? `<i style="left:${(k / N) * 100}%;width:${100 / N}%;height:${Math.max(8, (n / top) * 100)}%" class="${mine[k] ? 'in' : ''}"></i>` : '')).join('')}
+        <div class="ed-win-sel" id="edWinSel" style="left:${pos(w.sel[0])}%;width:${Math.max(0.6, pos(w.sel[1]) - pos(w.sel[0]))}%"><span class="h l" data-h="0" role="slider" aria-label="Footage from this time on" tabindex="0"></span><span class="h r" data-h="1" role="slider" aria-label="Footage up to this time" tabindex="0"></span></div></div>
+      <div class="ed-scale mono dim"><span>${new Date(va).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span><span>${new Date(vb).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span></div>
+    </div>`;
+  }
+  // More scenes: the best of what is left, spread through the time chosen, each placed by when it was filmed.
+  function winFiner(e) {
+    const free = winFree(e).sort((x, y) => tOf(x) - tOf(y));
+    if (!free.length) { toast('Everything usable from this time is already in. Drag an end of the bar to reach further.'); return; }
+    const n = Math.min(free.length, Math.max(3, Math.ceil(e.segs.length * 0.25)));
+    const got = Array.from({ length: n }, (_, k) => free.slice(Math.floor((k * free.length) / n), Math.floor(((k + 1) * free.length) / n)).sort((x, y) => (y.score || 0) - (x.score || 0))[0]).filter(Boolean);
+    const lens = e.segs.map((s) => s.length).sort((x, y) => x - y), usual = lens.length ? lens[Math.floor(lens.length / 2)] : 3;
+    for (const c of got) {
+      e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c);
+      const start = c.kind === 'video' ? +(c.best_start || 0).toFixed(2) : 0;
+      const room = c.kind === 'video' ? Math.max(0.5, (c.best_end || c.duration || usual) - start) : usual;
+      let at = e.segs.findIndex((s) => tOf(e.byId[s.clip_id]) > tOf(c));
+      if (at < 0) at = e.segs.length;
+      e.segs.splice(at, 0, { clip_id: c.id, start, length: +Math.max(0.5, Math.min(usual, room, 30)).toFixed(2), label: e.segs[Math.min(at, e.segs.length - 1)]?.label || '', fresh: true });
+    }
+    drawEditor();
+    const secs = e.segs.reduce((a, s) => a + s.length, 0);
+    toast(`${plural(got.length, 'shot')} added where they were filmed (outlined on the timeline). The video now runs ${fmtDur(secs)}. Press again for more, or Undo.`);
+  }
+  function winCoarser(e) {
+    const can = e.segs.map((s, i) => [s, i]).filter(([s, i]) => !s.pin && i > 0 && i < e.segs.length - 1).sort((x, y) => (e.byId[x[0].clip_id]?.score || 0) - (e.byId[y[0].clip_id]?.score || 0));
+    const out = new Set(can.slice(0, Math.max(1, Math.ceil(e.segs.length * 0.2))).map(([s]) => s));
+    if (!out.size) { toast('Nothing left to take out: pinned shots, the first and the last stay'); return; }
+    e.segs = e.segs.filter((s) => !out.has(s)); e.sel = Math.min(e.sel, e.segs.length - 1); drawEditor();
+    toast(`${plural(out.size, 'shot')} taken out, the weakest first. Undo brings them back.`);
+  }
+  // Several shots at once: Ctrl-click to add or drop one, Shift-click for everything up to it.
+  const pickOf = (e) => { e.pick = new Set([...(e.pick || [])].filter((s) => e.segs.includes(s))); return e.pick; };
+  function pickClick(e, i, ev) {
+    const p = pickOf(e), s = e.segs[i];
+    if (ev.shiftKey) { if (!p.size && e.segs[e.sel]) p.add(e.segs[e.sel]); for (const x of e.segs.slice(Math.min(e.sel, i), Math.max(e.sel, i) + 1)) p.add(x); }
+    else if (ev.ctrlKey || ev.metaKey) { p.has(s) ? p.delete(s) : p.add(s); }
+    else { p.clear(); return false; }
+    return true;
+  }
+  function pickRemove(e) {
+    const p = pickOf(e);
+    if (!p.size) return;
+    const n = p.size;
+    e.segs = e.segs.filter((s) => !p.has(s)); p.clear(); e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
+    toast(`${plural(n, 'shot')} taken out of the video. Undo brings them back.`);
+  }
+  addEventListener('keydown', (ev) => {
+    const e = state.ed;
+    if ((ev.key !== 'Delete' && ev.key !== 'Backspace' && ev.key !== 'Escape') || !e || !location.hash.startsWith('#editor/') || !$('#edStrip') || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) || ev.target.isContentEditable) return;
+    if (!pickOf(e).size) return;
+    ev.preventDefault();
+    if (ev.key === 'Escape') { e.pick.clear(); drawEditor(); } else pickRemove(e);
+  });
+
   function drawEditor() {
     const v = $('#v-editor');
     const e = state.ed;
@@ -315,6 +411,8 @@ export function install(ctx) {
     e.hist ||= [];
     if (e.lastKey && key !== e.lastKey && !e.noHist) { e.hist.push(e.lastSegs); if (e.hist.length > 40) e.hist.shift(); }
     if (!e.noHist) { e.lastKey = key; e.lastSegs = JSON.parse(JSON.stringify(e.segs)); }
+    if (!e.win) winStart(e);
+    const picked = pickOf(e);
     const total = e.segs.reduce((a, s) => a + s.length, 0);
     const songs = state.tracks.filter((t) => (t.status === 'analyzed' && !t.dup_of && !t.missing) || t.id === state.ed?.track_id);
     const usable = e.clips.filter((c) => c.usable);
@@ -327,14 +425,17 @@ export function install(ctx) {
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
         <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render new version.">Regenerate…</button>
         <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. The timeline here changes as you watch; nothing is written until you press Render new version. It starts from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
+        ${e.track_id && e.track_id !== (e.cutFor ?? e.track0) && e.segs.length ? '<button class="btn sm primary" data-recut title="Keeps your shots in their order and moves every cut onto the beat of the song now chosen: long shots where it is calm, quick cuts where it builds, a held shot after them. The part of the song that suits this length is chosen for you.">♪ Cut to the new song</button>' : ''}
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
         <button class="btn sm" id="edResolve" title="Saves a folder beside the saved video that opens in DaVinci Resolve (the free version too): the cut with your original files, slow motion and the song, and a script that sorts every file of the trip into bins by day and place. It exports the saved video, so render your changes first.">Export for Resolve</button>
         <button class="btn sm" id="edResolve" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Export to Resolve</button>
         <button class="btn sm" id="edFiles" title="Opens the video and the folders of its source clips">Show files and sources</button>
         <a class="btn sm" href="#script/${e.id}" title="Narration, subtitles and voiceover">Script</a></div>
-      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}</span></button>`).join('')}</div>
+      ${winHtml(e)}
+      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}</span></button>`).join('')}</div>
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}</div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">To take out several shots at once: <kbd>Ctrl</kbd>-click each, or <kbd>Shift</kbd>-click the last of a stretch, on the strip or in the list, then press <kbd>Del</kbd>.</span>'}<button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>Choose all</button></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
@@ -352,7 +453,7 @@ export function install(ctx) {
           ${cutHtml(e)}
           <div class="panel"><div class="ed-list" id="edList">${e.segs.map((s, i) => {
             const c = e.byId[s.clip_id];
-            return `<div class="ed-row ${i === e.sel ? 'on' : ''}" data-i="${i}" draggable="true">
+            return `<div class="ed-row ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''}" data-i="${i}" draggable="true">
               <span class="ed-grip" title="Drag to move this clip" aria-hidden="true">⠿</span><span class="mono dim">${i + 1}</span><img src="/api/clips/${s.clip_id}/thumb" alt="" loading="lazy">
               <span class="ed-name"><b>${esc(c?.src_name || 'Missing clip')}</b><small class="dim">${esc(s.label || '')}</small></span>
               ${c?.kind === 'video' ? `<label class="ed-num">Start<input class="input mono" type="number" step="0.1" min="0" data-k="start" value="${s.start}"></label>` : '<span class="ed-num dim">Photo</span>'}
@@ -384,7 +485,8 @@ export function install(ctx) {
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="Sets the video’s title on the shot playing where the song opens up, beside the subject or in the middle of a wide shot. Skipped when a shot already carries a title. Colour and font come from the Automatic videos bar on the Studio screen."><input type="checkbox" id="edTitleAuto" ${e.title_auto ? 'checked' : ''}> Add the title where the song opens up</label>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="When and where it was shot and the music credits, over the last shot"><input type="checkbox" id="edOutro" ${e.outro ? 'checked' : ''}> Outro: dates and music credits</label>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;flex-wrap:wrap" title="The colour and font of titles. Saved as your default: every new title uses them, here and in automatic videos.">Title look (your default) <input type="color" id="edTColor" value="${esc(state.status?.config?.title_color || '#ffffff')}" style="width:34px;height:24px;padding:0;border:0;background:none"> <input class="input sm" id="edTFont" placeholder="Font (empty is Arial)" value="${esc(state.status?.config?.title_font || '')}" style="width:160px"></label></div>
-          <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select></div>
+          <div class="field"><label for="edSong">Song</label><select class="input" id="edSong"><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select>
+            ${e.track_id && e.segs.length ? `<button class="btn sm ${e.track_id !== (e.cutFor ?? e.track0) ? 'primary' : ''}" data-recut style="margin-top:6px" title="Keeps your shots in their order and moves every cut onto the beat of this song: long shots where it is calm, quick cuts where it builds, a held shot after them.">♪ ${e.track_id !== (e.cutFor ?? e.track0) ? 'Cut to the new song' : 'Cut to this song again'}</button>` : ''}</div>
           <div class="field"><label for="edSync">Cuts and the beat</label><select class="input" id="edSync" ${e.track_id ? '' : 'disabled'}>${Object.entries(SYNC_NAMES).map(([k, n]) => `<option value="${k}" ${e.sync === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <span class="dim" style="font-size:11.5px">Anything but “Ignore the beat” moves your cut points onto the song’s beats, so lengths may shift a little.</span></div>
           <div class="field"><label for="edSongs">Songs</label><select class="input" id="edSongs" ${e.track_id ? '' : 'disabled'}>${SONGS.map(([k, n]) => `<option value="${k}" ${e.songs === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
@@ -430,7 +532,49 @@ export function install(ctx) {
       b.ondrop = (ev) => { ev.preventDefault(); const from = e.dragBlk; e.dragBlk = null; if (from == null) return; const r = b.getBoundingClientRect(); let to = +b.dataset.blk + (ev.clientX >= r.left + r.width / 2 ? 1 : 0); if (to > from) to -= 1; const [m] = e.segs.splice(from, 1); e.segs.splice(to, 0, m); e.sel = to; drawEditor(); };
     });
     $('#edPlayAll').onclick = () => playAll(e);
-    $$('[data-blk]', v).forEach((b) => (b.onclick = () => { e.sel = +b.dataset.blk; drawEditor(); const r = $(`.ed-row[data-i="${e.sel}"]`); if (r) r.scrollIntoView({ block: 'nearest' }); }));
+    // several shots at once
+    if ($('#edPickRm')) { $('#edPickRm').onclick = () => pickRemove(e); $('#edPickNone').onclick = () => { e.pick.clear(); drawEditor(); }; }
+    $('#edPickAll').onclick = () => { e.pick = new Set(e.segs); drawEditor(); };
+    // the time the footage comes from
+    if ($('#edWin')) {
+      const w = e.win, bar = $('#edWinBar'), box = $('#edWinSel');
+      $('#edFiner').onclick = () => winFiner(e);
+      $('#edCoarser').onclick = () => winCoarser(e);
+      $('#edWider').onclick = () => { const mid = (w.view[0] + w.view[1]) / 2, half = Math.min(20 * 365 * DAY, w.view[1] - w.view[0]); w.view = [mid - half, mid + half]; drawEditor(); winLoad(e); };
+      $('#edTighter').onclick = () => { w.view = winView(w.sel[0], w.sel[1]); drawEditor(); winLoad(e); };
+      const settle = (was) => {       // an end was let go: past the edge reaches further; shots now outside the time go
+        const [va, vb] = w.view, edge = (vb - va) * 0.02;
+        const grew = w.sel[0] < was[0] || w.sel[1] > was[1];
+        if (w.sel[0] <= va + edge || w.sel[1] >= vb - edge) { w.view = winView(Math.min(w.sel[0], va), Math.max(w.sel[1], vb)); if (w.sel[0] <= va + edge) w.sel[0] = va - (vb - va) * 0.25; if (w.sel[1] >= vb - edge) w.sel[1] = vb + (vb - va) * 0.25; winLoad(e); }
+        const out = e.segs.filter((s) => { const t = tOf(e.byId[s.clip_id]); return !s.pin && Number.isFinite(t) && (t < w.sel[0] || t > w.sel[1]); });
+        const drop = out.length > 0 && out.length < e.segs.length && confirm(`${plural(out.length, 'shot')} of the ${e.segs.length} in the video ${out.length === 1 ? 'was' : 'were'} filmed outside that time. Take ${out.length === 1 ? 'it' : 'them'} out? (Cancel keeps them; Undo brings them back.)`);
+        if (drop) { e.segs = e.segs.filter((s) => !out.includes(s)); e.sel = Math.min(e.sel, e.segs.length - 1); }
+        drawEditor();
+        const free = winFree(e).length;
+        toast(drop ? `${plural(out.length, 'shot')} from outside that time taken out. Undo brings them back.` : grew ? (w.loading ? 'Looking for footage from the time added…' : `${plural(free, 'file')} from this time not yet in the video. Press More scenes to bring some in.`) : `Footage now comes from ${winSay(w.sel[0], w.sel[1])}.`);
+      };
+      $$('.h', box).forEach((h) => {
+        const k = +h.dataset.h;
+        h.onpointerdown = (ev) => {
+          ev.preventDefault(); h.setPointerCapture(ev.pointerId);
+          const r = bar.getBoundingClientRect(), was = [...w.sel], [va, vb] = w.view;
+          h.onpointermove = (mv) => {
+            const t = va + Math.max(0, Math.min(1, (mv.clientX - r.left) / r.width)) * (vb - va);
+            w.sel[k] = k ? Math.max(t, w.sel[0] + 36e5) : Math.min(t, w.sel[1] - 36e5);
+            const a = ((w.sel[0] - va) / (vb - va)) * 100, b = ((w.sel[1] - va) / (vb - va)) * 100;
+            box.style.left = `${a}%`; box.style.width = `${Math.max(0.6, b - a)}%`; $('#edWinSay').textContent = winSay(w.sel[0], w.sel[1]);
+          };
+          h.onpointerup = () => { h.onpointermove = h.onpointerup = null; settle(was); };
+        };
+        h.onkeydown = (ev) => {       // arrow keys move an end by a twentieth of the bar
+          if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+          ev.preventDefault(); const was = [...w.sel], step = (w.view[1] - w.view[0]) / 20 * (ev.key === 'ArrowLeft' ? -1 : 1);
+          w.sel[k] = k ? Math.max(w.sel[1] + step, w.sel[0] + 36e5) : Math.min(w.sel[0] + step, w.sel[1] - 36e5);
+          settle(was); $(`#edWinSel .h.${k ? 'r' : 'l'}`)?.focus();
+        };
+      });
+    }
+    $$('[data-blk]', v).forEach((b) => (b.onclick = (ev) => { if (pickClick(e, +b.dataset.blk, ev)) { drawEditor(); return; } e.sel = +b.dataset.blk; drawEditor(); const r = $(`.ed-row[data-i="${e.sel}"]`); if (r) r.scrollIntoView({ block: 'nearest' }); }));
     $('#edFresh').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a fresh version is made from the saved one'); window.freshDialog(s.id, s.title, (d) => takeDraft(e, d)); } catch (err) { toast(err.message); } };
     $('#edLen').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: the new length is cut from the saved version'); window.lengthDialog(s.id, s.duration, s.title, (d) => takeDraft(e, d)); } catch (err) { toast(err.message); } };
     $('#edResolve').onclick = async () => {
@@ -444,7 +588,7 @@ export function install(ctx) {
     $('#edFiles').onclick = () => api(`/stories/${e.id}/reveal?sources=1`, { method: 'POST' }).then((r) => toast(`Opened the video${r.opened ? ` and ${plural(r.opened, 'folder')} of source clips` : ''}.`)).catch((err) => toast(err.message));
     $$('.ed-row', v).forEach((row) => {
       const i = +row.dataset.i;
-      row.onclick = (ev) => { if (ev.target.closest('input,button,select')) return; e.sel = i; drawEditor(); };
+      row.onclick = (ev) => { if (ev.target.closest('input,button,select')) return; if (pickClick(e, i, ev)) { drawEditor(); return; } e.sel = i; drawEditor(); };
       if ($('[data-sp]', row)) $('[data-sp]', row).onchange = (ev) => { const sp = +ev.target.value; if (sp === 1) delete e.segs[i].speed; else e.segs[i].speed = sp; e.sel = i; drawEditor(); };
       $$('input', row).forEach((inp) => (inp.onchange = () => { const n = +inp.value; if (Number.isFinite(n)) e.segs[i][inp.dataset.k] = Math.max(inp.dataset.k === 'length' ? 0.5 : 0, Math.min(inp.dataset.k === 'length' ? 30 : 1e5, n)); e.sel = i; drawEditor(); }));
       $$('[data-mv]', row).forEach((b) => (b.onclick = () => { const j = i + +b.dataset.mv; [e.segs[i], e.segs[j]] = [e.segs[j], e.segs[i]]; e.sel = j; drawEditor(); }));
@@ -521,7 +665,18 @@ export function install(ctx) {
     };
     $('#edTouch').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a touch-up is made from the saved one'); window.touchDialog(s.id, s.title, { look: e.look, bars: e.bars, even: e.even }); } catch (err) { toast(err.message); } };
     window.songFinder($('#edSong'));
-    $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); };
+    $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); if (e.track_id && e.track_id !== (e.cutFor ?? e.track0)) toast('New song chosen. Press “Cut to the new song” to move the cuts onto its beat.'); };
+    $$('[data-recut]', v).forEach((b) => (b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Listening to the song…';
+      try {
+        const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id } });
+        const labels = Object.fromEntries(e.segs.map((s) => [s.clip_id, s.label]));
+        e.segs = r.segments.map((s) => ({ clip_id: s.clip_id, start: +(+s.start).toFixed(2), length: +(+s.length).toFixed(2), speed: s.speed || 1, label: labels[s.clip_id] || '', words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }));
+        e.sel = 0; e.sync = 'off'; e.lane = { track_id: e.track_id, offset: r.offset, total: r.total }; e.cutFor = e.track_id; e.draft = r.notes;
+        drawEditor();
+        toast(`${r.notes[0]}. ${plural(e.segs.length, 'shot')}, ${fmtDur(r.total)}. Play the whole edit to hear it, then render. Undo puts the old cuts back.`);
+      } catch (err) { toast(err.message); drawEditor(); }
+    }));
     cutWire(e);
     $('#edSync').onchange = (ev) => (e.sync = ev.target.value);
     $('#edSongs').onchange = (ev) => (e.songs = ev.target.value);

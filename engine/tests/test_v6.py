@@ -281,3 +281,35 @@ def test_the_photo_shown_for_a_set_comes_from_its_middle_and_is_well_composed():
     # a blurred middle gives way to a sharp frame elsewhere in the set
     assert sorting.set_pick([p(1), p(2, 30), p(3, 30), p(4)])["id"] in (1, 4)
     assert sorting.set_pick([p(1), p(2, 90)])["id"] == 2
+
+
+def test_the_same_shots_cut_to_another_song(journey):  # noqa: F811
+    with db.session() as con:
+        vids = db.rows(con.execute("SELECT id, kind, duration, score FROM clips WHERE kind='video' AND verdict='keep' ORDER BY recorded_at LIMIT 10"))
+        pic = db.row(con.execute("SELECT id, kind, duration, score FROM clips WHERE kind='photo' LIMIT 1").fetchone())
+    clips = {c["id"]: c for c in vids + [pic]}
+    segs = [{"clip_id": c["id"], "start": 0.0, "length": 3.1, "speed": 1, "pin": i == 2, "words": [{"text": "Hi"}] if i == 0 else None} for i, c in enumerate(vids)]
+    segs.insert(4, {"clip_id": pic["id"], "start": 0, "length": 2.3, "speed": 1})
+    was = sum(s["length"] for s in segs)
+    r = cuts.refit(segs, clips, _song())
+    out = r["segments"]
+    order = [s["clip_id"] for s in out]
+    seen = [i for k, i in enumerate(order) if k == 0 or order[k - 1] != i]
+    asked = [s["clip_id"] for s in segs]
+    assert seen == [i for i in asked if i in seen] and vids[2]["id"] in seen                  # the same order; the pinned shot stays
+    assert abs(r["total"] - was) < 0.5 and r["level"] in cuts.LEVELS and "BPM" in r["notes"][0]
+    assert out[0].get("words") and all(s["length"] >= 0.2 for s in out)
+    period = 0.5                                                                                 # the made-up song has a beat every half second
+    t, on = 0.0, 0
+    for s in out[:-1]:
+        t += s["length"]
+        beats = t / period
+        on += abs(beats - round(beats * 2) / 2) < 0.12                                           # on a beat or a half beat of the new song
+    assert on >= 0.8 * (len(out) - 1)
+    for s in out:                                                                                # never past the end of its clip
+        c = clips[s["clip_id"]]
+        assert c["kind"] != "video" or s["start"] + s["length"] * s["speed"] <= float(c["duration"]) + 0.05
+    c = TestClient(server.app)
+    got = c.post("/api/stories/1/refit", json={"segments": [{"clip_id": s["clip_id"], "start": s["start"], "length": s["length"]} for s in segs], "track_id": 1})
+    assert got.status_code == 200 and got.json()["segments"] and c.post("/api/stories/1/refit", json={"segments": [], "track_id": 1}).status_code == 400
+    assert c.post("/api/stories/1/refit", json={"segments": [], "track_id": 999}).status_code == 404

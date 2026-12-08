@@ -302,6 +302,18 @@ it before you paste it if that matters.
   moments, brings in the best unused footage shot within six hours when there are more shots than clips, and
   lets clips return with another moment after that. Check the list, then render; the song starts where you
   heard it. The same panel is in the editor for any story (*Cut to the song…*).
+- **Footage from** is a bar at the top of the editor, over the shots and the song's sections: every column is
+  footage shot at that time, bright where it is in the video. Drag either end of the box to take footage from
+  earlier or later (hours, days or months); dragged past the edge, the bar reaches further, and *Wider* doubles
+  it. **+ More scenes** brings in the best of what is left inside that time, spread through it, each shot put
+  where it belongs by when it was filmed; press again for more. **− Fewer** takes the weakest out. Pulling an
+  end in asks before it takes out shots filmed outside the time.
+- **Several shots at once**: Ctrl-click shots on the strip or in the list, or Shift-click the last of a stretch,
+  then *Remove them* or the Delete key. Undo brings them back.
+- **Cut to the new song**: choose another song and the button appears. Your shots stay in their order and every
+  cut moves onto that song's beat: the app makes cuts from the song at the level (calm, balanced, lively) that
+  asks for about as many shots as you have, with quick cuts jumping forward inside a shot where the song builds
+  and a held shot after them. Nothing is saved until you render.
 - **Extend / shorten** opens a slider for the length. Longer adds the best unused footage shot within six hours,
   each shot where it belongs in time, then lets shots run longer; shorter drops the weakest shots (never the
   first or last) and trims the rest. A new version is made; the old one stays. The same button is on posts.

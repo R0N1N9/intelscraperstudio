@@ -87,3 +87,113 @@ def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "
     return {"cuts": cuts, "level": level, "variation": int(variation), "bursts": sum(1 for c, d in zip(cuts, cuts[1:]) if c["kind"] != "jump" and d["kind"] == "jump"),
             "parts": [{"kind": p["kind"], "start": round(_time(beats, p["a"]), 2), "end": round(_time(beats, p["b"]), 2)} for p in parts],
             "bpm": round(60.0 / period, 1)}
+
+
+# ---------------------------------------------------------------- the shots you have, cut to another song
+
+REFIT_SKIP = 0.6        # a quick cut jumps this far forward inside its shot
+REFIT_MIN = 0.4         # no shot is made shorter than this when one is split to make room
+
+
+def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None) -> dict:
+    """The same shots, in the same order, retimed onto another song.
+
+    The video keeps its length (or the song's, when that is shorter). Cuts are made from the song itself at the
+    level (calm, balanced, lively) whose number of shots is nearest to the number you have, so little has to be
+    bent: where the song asks for fewer, neighbouring short shots share one; where it asks for more, the longest
+    are split on the half; only when that is not enough are the weakest unpinned shots left out. A run of quick
+    cuts is one video shot jumping forward (a photo simply holds through it), and the held shot after it stays long.
+    Returns {"segments", "offset", "total", "level", "notes"}; nothing is saved."""
+    from . import story
+    segs = [dict(s) for s in segments if s.get("clip_id") in clips]
+    if not segs:
+        raise ValueError("There are no shots to cut to the song")
+    total = sum(float(s.get("length") or 0) for s in segs)
+    dur = float(track.get("duration") or 0)
+    if dur > 5:
+        total = min(total, dur)
+    if offset is None:
+        offset = story.best_part(track, total, story.song_uses().get(track["id"]))
+    offset = max(0.0, min(float(offset), max(0.0, dur - total))) if dur else 0.0
+
+    def units_for(level: str) -> list[dict]:
+        got = generate(track, offset, offset + total, level, 0)
+        marks = sorted((round(c["t"] - offset, 3), c.get("kind")) for c in got["cuts"] if 0.25 < c["t"] - offset < total - 0.25)
+        edges = [(0.0, None)] + marks + [(round(total, 3), None)]
+        out: list[dict] = []
+        for (a, kind), (b, _) in zip(edges, edges[1:]):
+            if kind == "jump" and out:
+                out[-1]["pieces"].append((a, b))
+            else:
+                out.append({"pieces": [(a, b)], "hold": kind == "hold"})
+        return out
+
+    n = len(segs)
+    tried = {lv: units_for(lv) for lv in LEVELS}
+    level = min(LEVELS, key=lambda lv: (abs(len(tried[lv]) - n), lv != "balanced"))
+    units = tried[level]
+    span = lambda u: u["pieces"][-1][1] - u["pieces"][0][0]  # noqa: E731
+    merged = split = 0
+    while len(units) > n and len(units) > 1:        # the song asks for fewer shots than there are cuts: short neighbours share
+        k = min(range(len(units)), key=lambda i: (units[i]["hold"], span(units[i])))
+        j = k - 1 if k and (k == len(units) - 1 or span(units[k - 1]) <= span(units[k + 1])) else k + 1
+        a, b = sorted((k, j))
+        units[a] = {"pieces": [(units[a]["pieces"][0][0], units[b]["pieces"][-1][1])], "hold": units[a]["hold"] or units[b]["hold"]}
+        del units[b]
+        merged += 1
+    while len(units) < n:                           # more shots than the song has cuts: the longest is split on the half
+        k = max(range(len(units)), key=lambda i: span(units[i]))
+        if span(units[k]) < 2 * REFIT_MIN:
+            break
+        a, b = units[k]["pieces"][0][0], units[k]["pieces"][-1][1]
+        mid = round((a + b) / 2, 3)
+        units[k:k + 1] = [{"pieces": [(a, mid)], "hold": False}, {"pieces": [(mid, b)], "hold": units[k]["hold"]}]
+        split += 1
+    dropped = 0
+    while len(segs) > len(units):                   # still too many: the weakest shot that is not pinned goes
+        can = [i for i, s in enumerate(segs) if not s.get("pin") and 0 < i < len(segs) - 1] or [i for i, s in enumerate(segs) if not s.get("pin")] \
+            or list(range(len(segs)))
+        del segs[min(can, key=lambda i: (clips[segs[i]["clip_id"]].get("score") or 0, -i))]
+        dropped += 1
+
+    out, slowed, jumps = [], 0, 0
+    for s, u in zip(segs, units):
+        c = clips[s["clip_id"]]
+        a, b = u["pieces"][0][0], u["pieces"][-1][1]
+        base = {k: s.get(k) for k in ("clip_id", "words", "pin", "dip", "rise", "tone", "label") if s.get(k) is not None}
+        if c.get("kind") != "video":
+            out.append({**base, "start": 0.0, "length": round(b - a, 2), "speed": 1})
+            continue
+        sp = float(s.get("speed") or 1)
+        long_ = float(c.get("duration") or 0) or (float(s.get("start") or 0) + (b - a) * sp)
+        start = float(s.get("start") or 0)
+        pieces = u["pieces"]
+        need = (b - a) * sp + REFIT_SKIP * (len(pieces) - 1)
+        if len(pieces) > 1 and need > long_:        # not enough film to jump through: it plays straight
+            pieces, need = [(a, b)], (b - a) * sp
+        if need > long_:                            # shorter than its place in the song: slowed to fill it
+            sp = max(0.125, round(long_ / (b - a), 3))
+            need = (b - a) * sp
+            slowed += 1
+        start = max(0.0, min(start, long_ - need))
+        at = start
+        for i, (x, y) in enumerate(pieces):
+            seg = {**(base if i == 0 else {k: base[k] for k in ("clip_id", "label") if k in base}), "start": round(at, 2),
+                   "length": round(y - x, 2), "speed": sp}
+            if i:
+                seg["jump"] = True
+                jumps += 1
+            out.append(seg)
+            at += (y - x) * sp + REFIT_SKIP
+    notes = [f"Cut to “{track.get('title') or 'the song'}” at {round(float(track.get('bpm') or 0))} BPM, {level}: {LEVEL_WORDS[level]}"]
+    if jumps:
+        notes.append(f"{jumps} quick cuts jump forward inside their shot, where the song builds")
+    if merged:
+        notes.append(f"{merged} places where the song wants one longer shot: two short cuts became one")
+    if split:
+        notes.append(f"{split} long stretches split on the half, so every shot has a place")
+    if dropped:
+        notes.append(f"{dropped} of the weakest shots left out: the song has no room for them at this length")
+    if slowed:
+        notes.append(f"{slowed} short clips slowed to fill their place")
+    return {"segments": out, "offset": round(offset, 2), "total": round(sum(x["length"] for x in out), 2), "level": level, "notes": notes}

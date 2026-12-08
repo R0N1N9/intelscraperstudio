@@ -1847,11 +1847,16 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600, since: str 
     for c in clips:
         if (day_a or day_b) and not story.in_days(c, day_a, day_b):
             continue
-        if not Path(c.pop("path")).exists() or not (c["kind"] == "video" or c["src_name"].lower().endswith(tuple(story.PHOTO_OK))):
+        if not Path(c.pop("path") or "").is_file() or not (c["kind"] == "video" or (c["src_name"] or "").lower().endswith(tuple(story.PHOTO_OK))):
             continue
         c.update(final=_eff(c), usable=True, used=c["id"] in used, thumb=bool(c["thumb"]), sort=media.device_kind(c["camera"]))
         out.append(c)
-    return {"clips": out[:max(1, min(limit, 3000))], "total": len(out)}
+    n = max(1, min(limit, 3000))
+    if len(out) > n:        # too many for the page: thinned evenly through the time, never cut short at the end
+        out, total = [out[int(k * len(out) / n)] for k in range(n)], len(out)
+    else:
+        total = len(out)
+    return {"clips": out, "total": total}
 
 
 class CutMark(BaseModel):
@@ -1994,6 +1999,29 @@ def story_fill_cuts(story_id: int, body: FillCutsIn):
         c["final"] = _eff(c)
         c["usable"] = c["status"] == "analyzed" and Path(c.pop("path")).exists()
     return {**res, "clips": clips}
+
+
+class RefitIn(BaseModel):
+    segments: list[SegIn]
+    track_id: int
+
+
+@app.post("/api/stories/{story_id}/refit")
+def story_refit(story_id: int, body: RefitIn):
+    """The editor's shots as they are now, in the same order, retimed onto another song. Nothing is saved."""
+    t = story.pick_track(0, body.track_id)
+    if not t:
+        raise HTTPException(404, "No such song")
+    ids = sorted({s.clip_id for s in body.segments})
+    clips: dict[int, dict] = {}
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            for c in db.rows(con.execute(f"SELECT id, kind, duration, score FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])):
+                clips[c["id"]] = c
+    try:
+        return cuts_lib.refit([s.model_dump() for s in body.segments], clips, t)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 def _draft(plan: dict) -> dict:
