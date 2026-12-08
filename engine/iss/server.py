@@ -75,39 +75,46 @@ async def _lifespan(_app):
             config.save({"defaults_v": 1, **({"story_span_days": 3} if not config.load().get("story_span_days") else {})})
     except Exception:
         pass
-    if int(config.load().get("judged") or 0) < analyze.JUDGED:
-        try:  # the scoring rules changed: score the clips already in the catalog again (seconds, nothing is decoded)
-            analyze.rejudge()
-            config.save({"judged": analyze.JUDGED})
+    def _chores():      # once-only upkeep of the catalog: after the app is up, so a big library never holds the page back
+        t0 = time.monotonic()
+        if int(config.load().get("judged") or 0) < analyze.JUDGED:
+            try:  # the scoring rules changed: score the clips already in the catalog again (seconds, nothing is decoded)
+                analyze.rejudge()
+                config.save({"judged": analyze.JUDGED})
+            except Exception:
+                pass
+        try:  # sorting learned to see people and to rate the subject: sort the photos already in the catalog again, once
+            if int(config.load().get("sorted") or 0) < sorting.VERSION and vision.ready():
+                with db.session() as con:
+                    some = con.execute("SELECT 1 FROM clips WHERE kind='photo' AND status='analyzed' LIMIT 1").fetchone()
+                if some:
+                    jobs.submit("sort", "Sorting photos again (people and standouts)", sorting.sort_all)
+                else:
+                    config.save({"sorted": sorting.VERSION})
         except Exception:
             pass
-    try:  # sorting learned to see people and to rate the subject: sort the photos already in the catalog again, once
-        if int(config.load().get("sorted") or 0) < sorting.VERSION and vision.ready():
-            with db.session() as con:
-                some = con.execute("SELECT 1 FROM clips WHERE kind='photo' AND status='analyzed' LIMIT 1").fetchone()
-            if some:
-                jobs.submit("sort", "Sorting photos again (people and standouts)", sorting.sort_all)
-            else:
-                config.save({"sorted": sorting.VERSION})
-    except Exception:
-        pass
-    try:  # cuts are matched on camera moves, which older clips never had measured: measure them once, in the background
-        if int(config.load().get("moves_v") or 0) < 1:
-            if analyze.moves_waiting():
-                def _moves(progress):
-                    res = analyze.measure_moves(progress)
+        try:  # cuts are matched on camera moves, which older clips never had measured: measure them once, in the background
+            if int(config.load().get("moves_v") or 0) < 1:
+                if analyze.moves_waiting():
+                    def _moves(progress):
+                        res = analyze.measure_moves(progress)
+                        config.save({"moves_v": 1})
+                        return res
+                    jobs.submit("analyze", "Measuring camera moves (once, so cuts can match)", _moves)
+                else:
                     config.save({"moves_v": 1})
-                    return res
-                jobs.submit("analyze", "Measuring camera moves (once, so cuts can match)", _moves)
-            else:
-                config.save({"moves_v": 1})
-    except Exception:
-        pass
-    try:  # how each drone clip moves (orbit, hover, rise, yaw), for the clips that were never read
-        if drone.waiting():
-            jobs.submit("analyze", "Reading how drone clips move (orbits and hovers are kept, yaw pans left out)", drone.measure)
-    except Exception:
-        pass
+        except Exception:
+            pass
+        try:  # how each drone clip moves (orbit, hover, rise, yaw), for the clips that were never read
+            if drone.waiting():
+                jobs.submit("analyze", "Reading how drone clips move (orbits and hovers are kept, yaw pans left out)", drone.measure)
+        except Exception:
+            pass
+        if time.monotonic() - t0 >= 2.0:
+            print(f"  start-up checks of the library took {time.monotonic() - t0:.1f} s (in the background)", flush=True)
+    threading.Thread(target=_chores, daemon=True).start()
+    threading.Thread(target=_stuck_watch, daemon=True).start()
+    print("  ready: the app is answering the page", flush=True)
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
     yield
@@ -117,11 +124,40 @@ async def _lifespan(_app):
 app = FastAPI(title="intelscraperstudio", version=__version__, lifespan=_lifespan)
 
 
+_waiting: dict[int, tuple[float, str]] = {}     # calls from the page not yet answered: when each began and what it asked
+
+
+def _stuck_watch() -> None:
+    """Name a call the page has waited on for ten seconds, with what every part of the app is doing just then."""
+    import faulthandler
+    told: set[int] = set()
+    while True:
+        time.sleep(5)
+        now = time.monotonic()
+        late = [(k, now - t, what) for k, (t, what) in list(_waiting.items()) if now - t >= 10 and k not in told]
+        if not late:
+            continue
+        for k, took, what in late:
+            told.add(k)
+            print(f"  stuck: {what} has had no answer for {took:.0f} s", flush=True)
+        try:
+            print("  what the app is doing right now (send these lines if you report this):", flush=True)
+            faulthandler.dump_traceback(all_threads=True)
+        except Exception:
+            pass
+
+
 @app.middleware("http")
 async def _slow(request, call_next):
     """Say in the app's window when the app takes long to answer the page, so a slow screen can be traced."""
     t = time.monotonic()
-    res = await call_next(request)
+    key = id(request)
+    if request.url.path.startswith("/api/") and not request.url.path.endswith(("/video", "/media", "/audio")):
+        _waiting[key] = (t, f"{request.method} {request.url.path}")
+    try:
+        res = await call_next(request)
+    finally:
+        _waiting.pop(key, None)
     took = time.monotonic() - t
     if took >= 2.0 and request.url.path.startswith("/api/") and not request.url.path.endswith(("/video", "/media", "/audio")):
         print(f"  slow: {took:.1f} s for {request.method} {request.url.path}", flush=True)
