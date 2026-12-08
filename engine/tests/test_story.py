@@ -616,7 +616,7 @@ def test_words_on_the_picture(tmp_path, home):
         {"text": "Boise Idaho", "role": "title", "place": "center", "at": 0.0, "hold": 2.0}]
     ass = story._words_ass(story.clean_words([{"text": "A {long} title for the opening", "place": "left", "at": 0.5, "hold": 2},
                                               {"text": "Boise · July 4, 2025", "role": "stamp"}]), 1920, 1080, 4.0)
-    assert "Dialogue: 0,0:00:00.50,0:00:02.50,title,,0,960,0,," in ass and "A (long) title" in ass and "\\an4" in ass
+    assert "Dialogue: 0,0:00:00.50,0:00:02.50,title,,0,960,0,," in ass and "A (LONG) TITLE" in ass and "\\an4" in ass       # a title is in capitals unless that is turned off
     assert "Dialogue: 0,0:00:00.00,0:00:04.00,stamp,,0,0,0,,{\\an1" in ass
     d = tmp_path / "CARD" / "DCIM"
     d.mkdir(parents=True)
