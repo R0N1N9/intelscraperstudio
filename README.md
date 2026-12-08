@@ -309,6 +309,16 @@ it before you paste it if that matters.
   thumbnail, `Description.txt` with caption and hashtags, and the subtitles `.srt` when the story has a script,
   in `Stories/Ready to upload/<title>/` and opens it. Drag the video onto the upload page; add the `.srt` under
   Subtitles. Nothing is uploaded by the app.
+- **Export for Resolve** (in the Video editor) writes a folder `<video> - Resolve` beside the saved video. It
+  holds the cut as `.fcpxml` (FCPXML 1.9) pointing at your original files at their real frame rates, every
+  shot on its exact frame, slow motion as a retime, photos as stills (scaled down where they were cards),
+  the song under the cut at full length and the finished video over it, switched off, to compare. It also
+  holds `Import <video> into Resolve.py`, which the free version of Resolve runs (Workspace → Console, choose
+  Py3, drag the file in): it makes the project, brings in every file of the trip, not only the ones in the
+  cut, in a bin for each day and place (`03 Dec 29 · Road to Hāna`, with *Video*, *Photos – keepers* and
+  *Photos – more* inside; anything more than four hours from every shot of the cut goes to `99 Unsorted`),
+  and opens the timeline. `bins.csv` is the same sorting as a list. The white behind a photo card, fades,
+  captions and the look do not carry over. No original file is moved or changed.
 - **Export to Resolve** writes a timeline (`.xml`) that DaVinci Resolve and Premiere Pro open with your original
   clips, the cuts, speed changes and each music stretch on its own track. *Export all to Resolve* writes one
   project file with a timeline per story, in `Stories/For editing/`.
@@ -392,34 +402,56 @@ It works from what the library already knows about each file; no AI is asked and
 same footage and song always give the same edit. Cinematic, vlog and raw are still in the same list, and
 videos made before keep the style they were made in.
 
-- **It chooses.** About 55% of the screen time is camera film, 20–25% drone and the rest photos. Most files
-  stay out. A subject is shown once (look-alike frames count as one subject); only a quick run of photos may
-  return to one. RAW photos, clips of the other shape (a sideways phone clip in a horizontal video) and
-  stretches with a whip-pan or a blur inside are left out.
+- **It chooses, and film is the edit.** Photos take at most 5% of the screen time: up to three photos on
+  their own (one beat each, two where the song is quiet, each in front of a different background) and a quick
+  run, half a beat a photo, only where a part of the trip was photographed and never filmed. A burst of
+  someone walking into the frame gives one frame, the one where the person is nearest the middle and whole
+  and sharp. A subject is shown once. RAW photos, clips of the other shape and stretches with a whip-pan or
+  a blur inside are left out.
 - **A camera whose steadiness cannot be read** (every clip reads the same, or zero) is scored on focus and
   light instead, and clips turned down only for that reading are back in. Your own *reject* always stands.
-- **Order.** Shots are grouped by place, then by time. A camera or phone whose clock was off is lined up with
-  the device whose files carry a position: the shift (in half hours, up to 14 h) that brings the most of its
-  files beside the other device's. The plan's notes say what was shifted. Each place opens on its best view
-  from the air, then goes wide, medium, detail. Two views from the air follow one another only when the angle
-  differs, and a place does not end on one when anything else fits.
-- **The song.** One song from your library carries the video. The first photos of the trip open it, four beats
-  each. The first chorus or drop gets the first view from the air with the title. Later sections take one or
-  two places each; the song's strongest section gets the biggest part of the trip when there are places enough
-  to go round, otherwise the places follow one another for as long as each has footage. The last section ends
-  on the strongest calm shot, held. Drone shots are 8 beats (12 in the light around sunrise or sunset), camera
-  shots 4 or 8, photos 2 beats in runs of 3 to 6. Every section's beats add up exactly.
+- **Order.** Strictly the order it happened: day by day, place by place, with no look ahead. A camera or
+  phone whose clock was off is lined up with the device whose files carry a position: the shift (in half
+  hours, up to 14 h) that brings the most of its files beside the other device's; within one device its own
+  clock decides. The plan's notes say what was shifted. Each place opens on its best view from the air. One
+  exception: when the last days were only photographed, the final shot may go back to the trip's strongest
+  moment, under the credits.
+- **The song's own shape.** Every song is measured a beat at a time (loudness, the band under 150 Hz and the
+  band over 2 kHz), and from that the app finds its quiet opening, its drops (a step up that holds for eight
+  beats after a quieter stretch), its breakdowns (eight beats or more well under the song's level) and its
+  dropouts (one to three beats of near silence). The plan's notes list them, and the shape is kept with the
+  song. The trip is laid onto it: one or two calm, slowed shots of the first place over the opening; quicker
+  cuts as the song gets going; the title on the first drop; four beats a shot in a drop; six to eight beat
+  holds in slow motion in a breakdown; a dip to black on a dropout with a hard cut back in. The biggest part
+  of the trip starts on the strongest drop it can reach without changing the order, and the last hit takes
+  the strongest shot with the credits. A song with no drops is cut as one even stretch.
+- **Slow motion** is half speed, and only on film shot at 50 frames a second or more: in the opening and the
+  breakdowns, on the first shot of a drop or after a dip, and on the last shot. Film at 30 frames a second
+  is never slowed, apart from 0.7× on a clip too short for its place. The slowed stretch always stays inside
+  the clip and inside its calm part.
+- **Photos as cards on white.** In a video with film, a photo is shown as a card in the middle of a white
+  frame (56% of the width, 62% of the height), with no zoom: the shot before fades to white, the photo pops
+  in with a shutter sound, and the next shot fades in from white. Settings has `photo_style`: `card` or
+  `full` (the photo fills the frame, cropped, never with bars). Everything else is a hard cut.
+- **Cuts that follow the camera.** How the camera moves is measured for every clip after it is analysed
+  (older libraries are measured once, in the background). Where a cut joins two moving shots, the incoming
+  shot's start slides inside its good stretch to one moving the same way. This also applies to cuts you
+  build by hand and to plans sent to `/api/cut`.
 - **Cuts land on the beat.** Each cut is put on the frame nearest its beat, counted from the start of the
   video, so nothing drifts. Rendering now writes exactly that many frames for every shot of every style;
   before, each shot could run a frame long and thirty cuts put the picture a tenth of a second behind.
 - **Sound.** The song comes in at once when it starts at its beginning and goes out softly; camera sound sits
   under it. The mix is levelled to about −13 LUFS with peaks under −1 dBTP.
-- **Words.** The title (14 characters shows large) on the first drop, one caption a scene at most with the
+- **Words.** The title, in capitals and as large as fits 86% of the width (`title_size`: `normal`, `big` or
+  `huge`; `title_caps`), on the first drop, one caption a scene at most with the
   place and the date, and credits over the last shot: places, dates, and "Music: title — artists". Captions
   off: `"words": "none"`.
 - **When it cannot.** With too little footage (or enough for less than half the length asked for) or no song
   in the library, the standard cut is made instead and the video's notes say why.
-- **Not done yet.** The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
+- **Not done yet.** A drone clip that opens on you is not yet preferred over a photo on its own; of two
+  takes that fit a place equally the one whose movement matches is not yet chosen (only the start slides);
+  burst frames are picked by what differs from the empty background, without the face finder; the editor
+  keeps a shot's dip or rise but has no control to set one. The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
   up from the footage alone, which needs one device with positions. A clip filmed sideways is left out rather
   than turned. Town names are used in captions and credits only; the library's *place* filter still lists
   national parks.
@@ -701,6 +733,8 @@ engine/iss/
   compose.py   composition: horizon tilt, subject placement
   speech.py    listening to clips: A-roll or B-roll, transcripts, footage for a topic
   timeline.py  timeline export for DaVinci Resolve (FCP7 XML), rough cuts from A-roll and B-roll
+  resolve.py   export for Resolve: FCPXML 1.9, the script that sorts a trip into bins, bins.csv
+  shape.py     the shape of a song read from its sound: opening, drops, breakdowns, dropouts
   photo.py     photo scoring, edits, export
   sorting.py   photo genres, looks score, best of each set
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)

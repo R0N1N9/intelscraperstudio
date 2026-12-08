@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, brief, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -1458,6 +1458,21 @@ def story_timeline(story_id: int):
     """Write an editing timeline (FCP7 XML) for DaVinci Resolve beside the story's video."""
     try:
         res = timeline.export(story_id)
+    except ValueError as e:
+        raise HTTPException(404 if "No such" in str(e) else 400, str(e))
+    try:
+        _reveal(Path(res["path"]))
+    except Exception:
+        pass  # showing the folder is a convenience
+    return res
+
+
+@app.post("/api/stories/{story_id}/export/resolve")
+def story_export_resolve(story_id: int):
+    """Write a folder beside the story's video that opens in DaVinci Resolve as a project: the cut as FCPXML, a script
+    that sorts every file of the trip into bins by day and place, and the same sorting as a list."""
+    try:
+        res = resolve.export(story_id)
     except ValueError as e:
         raise HTTPException(404 if "No such" in str(e) else 400, str(e))
     try:
