@@ -438,17 +438,59 @@ def footage(days: int = FOOTAGE_DAYS) -> list[dict]:
                  for r in con.execute("SELECT kind, recorded_at FROM clips WHERE recorded_at IS NOT NULL")]
     clips.sort()
     at = [c[0] for c in clips]
+    vids = [0]      # running total of videos, so a window is counted without walking through it
+    for c in clips:
+        vids.append(vids[-1] + (c[1] == "video"))
     out = []
     for s in sorted(_firsts(songs), key=lambda r: (r["added_on"], -r["id"]), reverse=True):
         a, b = _window(s, days)
-        got = clips[bisect_left(at, a):bisect_right(at, b)]
-        if not got:
+        i, j = bisect_left(at, a), bisect_right(at, b)
+        if j <= i:
             continue
         out.append({"id": s["id"], "title": s["title"], "artist": s["artist"], "playlist": s["playlist"], "added_on": s["added_on"],
                     "track_id": s["track_id"], "link": link(s["uri"]), "exact": bool(s.get("added_at")), "also": s["also"],
                     "matched_by": s.get("matched_by"),
-                    "videos": sum(1 for g in got if g[1] == "video"), "photos": sum(1 for g in got if g[1] == "photo"),
-                    "first": got[0][2], "last": got[-1][2]})
+                    "videos": vids[j] - vids[i], "photos": (j - i) - (vids[j] - vids[i]),
+                    "first": clips[i][2], "last": clips[j - 1][2]})
+    return out
+
+
+_foot_cache: dict = {}
+
+
+def foot_counts(near: int = FOOTAGE_DAYS, far: int = 30) -> dict[int, dict]:
+    """For each library song with a playlist date: how many videos and photos were shot within `near` days of its
+    first add, and how many files within `far` days. Songs with nothing within `far` days are left out. Counted
+    from running totals, so a big library costs one pass, and remembered until the footage or playlists change."""
+    from bisect import bisect_left, bisect_right
+    from . import ingest
+    _table()
+    with db.session() as con:
+        stamp = (con.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM clips").fetchone()[:2],
+                 con.execute("SELECT COUNT(*), COALESCE(MAX(id), 0), COUNT(track_id) FROM playlist_songs").fetchone()[:3], near, far)
+        stamp = repr([tuple(x) if not isinstance(x, int) else x for x in stamp])
+        if _foot_cache.get("stamp") == stamp:
+            return _foot_cache["out"]
+        songs = db.rows(con.execute("SELECT * FROM playlist_songs WHERE added_on IS NOT NULL AND track_id IS NOT NULL"))
+        clips = sorted((ingest.to_dt(r[1]).timestamp(), r[0] == "video")
+                       for r in con.execute("SELECT kind, recorded_at FROM clips WHERE recorded_at IS NOT NULL")) if songs else []
+    at = [c[0] for c in clips]
+    vids = [0]
+    for c in clips:
+        vids.append(vids[-1] + c[1])
+    out: dict[int, dict] = {}
+    for s in _firsts(songs):
+        a, b = _window(s, far)
+        i, j = bisect_left(at, a), bisect_right(at, b)
+        if j <= i:
+            continue
+        a, b = _window(s, near)
+        k, m = bisect_left(at, a), bisect_right(at, b)
+        d = out.setdefault(s["track_id"], {"videos": 0, "photos": 0, "far": 0})
+        d["far"] += j - i
+        d["videos"] += vids[m] - vids[k]
+        d["photos"] += (m - k) - (vids[m] - vids[k])
+    _foot_cache.update(stamp=stamp, out=out)
     return out
 
 

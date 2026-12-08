@@ -2637,18 +2637,9 @@ def photos_export(sid: int, body: ExportIn | None = None):
 @app.get("/api/music")
 def list_tracks():
     music.fill_tags()
-    foot: dict[int, dict] = {}
     try:    # footage shot within three days of each song's first add, and whether a month either side holds any
         from . import playlists
-        for days, key in ((30, "far"), (3, "near")):
-            for f in playlists.footage(days):
-                if f["track_id"]:
-                    d = foot.setdefault(f["track_id"], {"videos": 0, "photos": 0, "far": 0})
-                    if key == "far":
-                        d["far"] += f["videos"] + f["photos"]
-                    else:
-                        d["videos"] += f["videos"]
-                        d["photos"] += f["photos"]
+        foot = playlists.foot_counts()
     except Exception:  # noqa: BLE001
         foot = {}
     with db.session() as con:

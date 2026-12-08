@@ -206,7 +206,7 @@ def ics() -> str:
         lines += ["BEGIN:VEVENT", f"UID:post-{p['id']}@intelscraperstudio", f"DTSTAMP:{stamp}",
                   f"DTSTART:{start.strftime('%Y%m%dT%H%M%SZ')}",
                   f"DTEND:{(start + timedelta(minutes=15)).strftime('%Y%m%dT%H%M%SZ')}",
-                  _fold(f"SUMMARY:{_ics_text(f'Post to {name}: {p['title'] or ''}')}"),
+                  _fold("SUMMARY:" + _ics_text("Post to " + name + ": " + (p["title"] or ""))),
                   _fold(f"DESCRIPTION:{_ics_text(desc)}"),
                   "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT10M", _fold(f"DESCRIPTION:{_ics_text('Time to post: ' + (p['title'] or ''))}"),
                   "END:VALARM", "END:VEVENT"]
