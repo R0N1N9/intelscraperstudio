@@ -1109,10 +1109,32 @@ def find_story(body: FindStoryIn):
 class ZipIn(BaseModel):
     ids: list[int]
     name: str = ""
+    folder: str | None = None   # where the zip is saved; None = the Exports folder inside your Stories folder
+
+
+def zip_folder(folder: str | None) -> Path | None:
+    """The folder a zip may be saved in, checked: it exists, and it is not on a drive or in a folder footage was
+    indexed from (those are never written to). None = the usual Exports folder."""
+    if not folder or not folder.strip():
+        return None
+    p = Path(folder.strip()).expanduser()
+    if not p.is_dir():
+        raise ValueError("That folder does not exist. Choose one that does")
+    with db.session() as con:
+        roots = [r[0] for r in con.execute("SELECT DISTINCT source_root FROM clips WHERE source_root IS NOT NULL AND source_root != ''")]
+    for r in roots:
+        try:
+            if p.resolve().is_relative_to(Path(r).resolve()):
+                raise ValueError("That folder is where your footage was indexed from, and the app never writes there. Choose a folder elsewhere")
+        except OSError:
+            continue
+    if not os.access(p, os.W_OK):
+        raise ValueError("Nothing can be saved in that folder. Choose another")
+    return p
 
 
 def zip_clips(ids: list[int], name: str, progress=lambda *a: None, folder: Path | None = None) -> dict:
-    """Copies of the chosen files, as they are on disk, in one zip in the Exports folder inside your Stories folder.
+    """Copies of the chosen files, as they are on disk, in one zip in `folder` (the Exports folder inside your Stories folder when none is given).
     The originals are only read. Files are stored without squeezing (photos and film do not get smaller), in the
     order they were shot; two with the same name get a number."""
     import zipfile
@@ -1161,8 +1183,13 @@ def clips_zip(body: ZipIn):
     if not ids:
         raise HTTPException(400, "Choose at least one file")
 
+    try:
+        folder = zip_folder(body.folder)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
     def work(progress):
-        res = zip_clips(ids, body.name, progress)
+        res = zip_clips(ids, body.name, progress, folder)
         try:
             _reveal(Path(res["path"]))
         except Exception:

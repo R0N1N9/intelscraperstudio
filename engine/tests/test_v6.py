@@ -383,3 +383,16 @@ def test_chosen_files_are_copied_into_a_zip_and_the_originals_left_alone(journey
     with pytest.raises(ValueError):
         server.zip_clips([10 ** 9], "x", folder=tmp_path)
     assert TestClient(server.app).post("/api/clips/zip", json={"ids": []}).status_code == 400
+    # a folder of your choosing: it must exist, and never be where footage was indexed from
+    assert server.zip_folder(None) is None and server.zip_folder(str(tmp_path)) == tmp_path
+    with pytest.raises(ValueError):
+        server.zip_folder(str(tmp_path / "nowhere"))
+    src = tmp_path / "card"
+    (src / "DCIM").mkdir(parents=True)
+    with db.session() as con:
+        con.execute("UPDATE clips SET source_root=? WHERE id=?", (str(src), rows[0]["id"]))
+    with pytest.raises(ValueError, match="never writes there"):
+        server.zip_folder(str(src / "DCIM"))
+    c = TestClient(server.app)
+    assert c.post("/api/clips/zip", json={"ids": [rows[0]["id"]], "folder": str(src)}).status_code == 400
+    assert c.post("/api/clips/zip", json={"ids": [rows[0]["id"]], "folder": str(tmp_path / "nowhere")}).status_code == 400

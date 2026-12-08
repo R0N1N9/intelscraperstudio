@@ -1030,7 +1030,9 @@ async function bulkZip(marks, what) {
   const ids = [...marks];
   const name = prompt(`A name for the zip of these ${plural(ids.length, what)} (leave empty for today’s date):`, '');
   if (name === null) return;
-  try { await api('/clips/zip', { method: 'POST', body: { ids, name } }); toast(`Copying ${plural(ids.length, what)} into a zip in the Exports folder of your Stories folder. It opens when it is done; the originals are not touched.`); pollJobs(true); }
+  const folder = await pickFolder('Where should the zip be saved?', 'Any folder except the ones your footage was indexed from. Cancel saves it in the Exports folder inside your Stories folder.', localStorage.getItem('iss.zipFolder') || '');
+  if (folder) localStorage.setItem('iss.zipFolder', folder);
+  try { await api('/clips/zip', { method: 'POST', body: { ids, name, folder: folder || null } }); toast(`Copying ${plural(ids.length, what)} into a zip in ${folder || 'the Exports folder of your Stories folder'}. The folder opens when it is done; the originals are not touched.`); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function bulkVerdict(marks, list, verdict, redraw) {
