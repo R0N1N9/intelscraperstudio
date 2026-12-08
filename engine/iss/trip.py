@@ -1,19 +1,24 @@
 """Trip vlog: one edit of a whole trip, made by rules alone.
 
-Point it at a date range, a set of shoots or one shoot and it curates: the best shot of every part of the trip,
-in the order it happened, cut to the sections and beats of one song. Nothing here asks a model anything. It goes
-by what the catalog already holds: scores and metrics, best moments, look-alike hashes, GPS, EXIF, and the song's
-beats and sections. The same footage and settings always give the same edit, and every choice is written into
-the plan (why a shot is in, which subject group it belongs to, which section of the song it fills).
+Point it at a date range, a set of shoots or one shoot and it curates: the best film of every part of the trip,
+strictly in the order it happened, laid onto the shape of one song. Nothing here asks a model anything. It goes by
+what the catalog already holds (scores and metrics, best moments, camera moves, look-alike hashes, GPS, EXIF) and
+by the song's own sound. The same footage and settings always give the same edit, and every choice is written
+into the plan (why a shot is in, which subject group it belongs to, which part of the song it fills).
 
 The rules, in short:
-  * camera footage is the body (about 55% of the time on screen), drone footage steadies it (20 to 25%), photos
-    fill the rest, in quick runs between the video holds;
-  * each place opens on a drone shot when it has one, then goes wide, medium, detail;
-  * a subject is used once; only a quick run of photos may repeat one;
-  * device clocks are set right before anything is ordered;
-  * shot lengths are whole beats, each section of the song is filled exactly, and every cut lands on a frame
-    within one frame of its beat;
+  * film is the edit, from the ground and from the air; photos are 5% of the time on screen at most: a quick run
+    only for a part of the trip nobody filmed, and one to three on their own, each shown as a card on white;
+  * a burst of photos gives one frame, the one where the person stands nearest the middle;
+  * device clocks are set right, then everything runs day by day and place by place; nothing is moved to suit
+    the music. Each place opens on its best view from the air;
+  * the song is read for its quiet opening, its drops, its breakdowns and its dropouts, and shot lengths follow:
+    long slow holds through the opening and the breakdowns, four beats a shot in a drop, a dip to black across
+    a dropout with the next shot cutting in hard as the music returns;
+  * film shot at 50 frames a second or more plays at half speed where the song is quiet, on the first shot of
+    a drop, after a dip and at the close;
+  * cuts are matched on the camera's move where the footage allows;
+  * a subject is used once; every cut lands on the frame nearest its beat or half-beat;
   * the title sits on the first drop, a caption names each place, the credits close the last shot.
 """
 from __future__ import annotations
@@ -27,23 +32,31 @@ from pathlib import Path
 import numpy as np
 
 from . import analyze, config, db, ingest, media, photo, story
+from . import shape as shape_lib
 
 FPS = story.FPS
-MIX = {"camera": 0.55, "drone": 0.225, "photo": 0.225}     # the share of screen time each source aims for
-MIX_RANGE = {"camera": (0.40, 0.70), "drone": (0.12, 0.32), "photo": (0.08, 0.35)}
 PLACE_KM = 3.0          # GPS fixes this close together are one place
 BORROW_HOURS = 2.0      # a clip with no GPS takes the place of the nearest GPS-tagged clip filmed within this long
 GAP_MINUTES = 90.0      # with no place to go by, a pause this long starts a new scene
+DAY_HOURS = 6.0         # back at the same place after this long (the next day, say) is a new scene
 DUP_BITS = 10           # look-alike hashes this close are one subject
 ANGLE_BITS = 20         # two drone shots may follow one another only when they look at least this different
 CLOCK_STEP, CLOCK_SPAN, CLOCK_NEAR = 1800.0, 14 * 3600.0, 1800.0
 MAX_SECONDS = 240.0
 TITLE_HOLD = 4.5
-DRONE_BEATS, CAM_BEATS, PHOTO_BEATS, INTRO_BEATS = 8, (8, 4), 2, 4
-BURST = (3, 6)          # photos in one run
-OUTRO_BEATS = 16
-SUNSET_BEATS = 12       # a drone shot in the light around sunrise or sunset is held this long
-SUN_LOW = (-5.0, 7.0)   # degrees above the horizon that count as that light
+DROP_BEATS = 4          # a shot in a drop
+GROOVE_BEATS = 4        # a shot while the song moves along between drops
+GROOVE_SLOW = 2         # and in a song slower than about 100 beats a minute, where four beats would drag
+SLOW_SONG = 0.6         # seconds a beat from which a song counts as that slow
+BREAK_BEATS = 8         # a hold in a breakdown
+FINAL_BEATS = 8         # the last shot is held at least this long
+DRONE_SHARE = 0.28      # of a place's shots, about this many are from the air when it has them
+PHOTO_SHARE = 0.05      # photos take at most this much of the time on screen
+HERO_MAX = 3            # photos shown on their own, at most
+HERO_SCORE = 60         # and only ones scored at least this
+RUN_MAX = 8             # photos in the run that stands for a part of the trip with no film (half a beat each)
+BURST_GAP, BURST_MIN = 2.5, 4   # photos from one device this close together, this many or more, are a burst
+SHORT_SPEED = 0.7       # a clip a little too short for its beats is eased to this speed (film at 30 frames a second is slowed no further)
 LOUDNESS = -13.0        # LUFS, with the true peak at or under -1 dBTP
 SCALE = {0: "wide", 1: "medium", 2: "detail"}
 
@@ -53,24 +66,6 @@ def _stamp(c: dict) -> float | None:
         return ingest.to_dt(c["recorded_at"]).timestamp() if c.get("recorded_at") else None
     except Exception:  # noqa: BLE001
         return None
-
-
-def sun_height(lat: float, lon: float, ts: float) -> float:
-    """How many degrees the sun stood above the horizon at a place and a moment (to about a degree)."""
-    day = ts / 86400.0 - 10957.5                # days since noon on 1 January 2000
-    mean = math.radians((357.529 + 0.98560028 * day) % 360)
-    lng = math.radians((280.459 + 0.98564736 * day) % 360) + math.radians(1.915) * math.sin(mean) + math.radians(0.020) * math.sin(2 * mean)
-    tilt = math.radians(23.439 - 0.00000036 * day)
-    dec = math.asin(math.sin(tilt) * math.sin(lng))
-    ra = math.atan2(math.cos(tilt) * math.sin(lng), math.cos(lng))
-    hour = math.radians((280.46061837 + 360.98564736629 * day + lon) % 360) - ra
-    la = math.radians(lat)
-    return math.degrees(math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(hour)))
-
-
-def low_sun(k: dict) -> bool:
-    """Filmed around sunrise or sunset: the light a view from the air is worth holding for."""
-    return k["gps"] is not None and SUN_LOW[0] <= sun_height(k["gps"][0], k["gps"][1], k["t"]) <= SUN_LOW[1]
 
 
 def _km(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -255,63 +250,14 @@ def set_subjects(items: list[dict]) -> None:
 
 
 def scenes_of(items: list[dict]) -> list[list[dict]]:
-    """Runs of one place, in time order. A place gone back to later is a new scene."""
+    """Runs of one place, in time order. A place gone back to later, or the next day, is a new scene."""
     out: list[list[dict]] = []
     for k in items:
-        if out and out[-1][0]["place"] == k["place"]:
+        if out and out[-1][0]["place"] == k["place"] and k["t"] - out[-1][-1]["t"] <= DAY_HOURS * 3600:
             out[-1].append(k)
         else:
             out.append([k])
     return out
-
-
-# ---------------------------------------------------------------- the song
-
-def song_sections(track: dict, limit: float) -> tuple[list[float], list[dict]]:
-    """The song's beats up to `limit` seconds, and its sections as runs of beats: [{name, energy, a, b}] with the
-    section holding beats a to b (b not included). A section too short to hold a shot joins the one before it."""
-    beats = [float(b) for b in (track.get("beats") or [])]
-    if len(beats) < 16:
-        raise ValueError("That song has no beats to cut to")
-    period = (beats[-1] - beats[0]) / (len(beats) - 1)
-    lead: list[float] = []      # a quiet opening where no beat was heard: the beat is counted back to the start
-    while period > 0.2 and beats[0] - (len(lead) + 1) * period >= -1e-6:
-        lead.append(round(max(0.0, beats[0] - (len(lead) + 1) * period), 3))
-    beats = lead[::-1] + beats
-    beats = [b for b in beats if b <= limit + 1e-6]
-    n = len(beats) - len(beats) % 4
-    beats = beats[:n]
-    secs = [s for s in (track.get("sections") or []) if isinstance(s, dict)]
-    if not secs:
-        secs = [{"name": "Song", "start": 0.0, "end": beats[-1] + period, "energy": 0.5}]
-    out: list[dict] = []
-    for s in secs:
-        b = next((i for i, x in enumerate(beats) if x >= float(s.get("end") or 0) - period / 2), n)
-        a = out[-1]["b"] if out else 0
-        if b - a <= 0:
-            continue
-        if out and b - a < 8:
-            out[-1]["b"] = b
-        else:
-            out.append({"name": str(s.get("name") or "Section"), "energy": float(s.get("energy") or 0), "a": a, "b": b})
-    if not out:
-        raise ValueError("That song is too short to cut a trip to")
-    out[-1]["b"] = n
-    return beats, out
-
-
-def roles(secs: list[dict], has_intro: bool) -> None:
-    """Name what each section of the song is for: intro, title (the first drop), body, climax, with the outro hold
-    taken from the end of the last one."""
-    drop = next((i for i, s in enumerate(secs[:3]) if i and s["name"].lower() in ("chorus", "drop")), 1 if len(secs) > 1 else 0)
-    if not has_intro:
-        drop = 0
-    for i, s in enumerate(secs):
-        s["role"] = "intro" if i < drop else "title" if i == drop else "body"
-    later = [i for i in range(drop + 1, len(secs))]
-    if later:
-        top = max(later, key=lambda i: (secs[i]["energy"], -i))
-        secs[top]["role"] = "climax"
 
 
 # ---------------------------------------------------------------- a calm window inside a clip
@@ -339,9 +285,10 @@ def rough(move: np.ndarray, sharp: np.ndarray) -> np.ndarray:
     return (move > max(3.0 * float(np.median(move)), 12.0)) | (sharp < 0.4 * float(np.median(sharp)))
 
 
-def calm_start(c: dict, need: float, look: bool = True, rate: int = 6) -> tuple[float, int]:
-    """Where in a clip a shot of `need` seconds should start: on its best moment, moved off any whip-pan or blur.
-    Returns the start and how many rough moments are still inside (0 when it is clean)."""
+def calm_start(c: dict, need: float, look: bool = True, rate: int = 6, seen: dict | None = None) -> tuple[float, int]:
+    """Where in a clip a shot using `need` seconds of it should start: on its best moment, moved off any whip-pan
+    or blur. Returns the start and how many rough moments are still inside (0 when it is clean). `seen` keeps what
+    was read of each clip, so `stays_calm` can answer for another in-point without opening the file again."""
     dur = float(c.get("duration") or 0)
     a, b = story.best_window(c)
     mid = (a + b) / 2
@@ -354,6 +301,8 @@ def calm_start(c: dict, need: float, look: bool = True, rate: int = 6) -> tuple[
     if got is None:
         return round(start, 3), 0
     bad = rough(*got)
+    if seen is not None:
+        seen[c["id"]] = (lo, rate, bad)
     n = max(1, int(round(need * rate)))
     if len(bad) <= n:
         return round(start, 3), int(bad.sum())
@@ -363,138 +312,173 @@ def calm_start(c: dict, need: float, look: bool = True, rate: int = 6) -> tuple[
     return round(min(max(0.0, dur - need), lo + i / rate), 3), int(runs[i])
 
 
-# ---------------------------------------------------------------- filling the song with shots
+def stays_calm(c: dict, start: float, need: float, seen: dict | None) -> bool:
+    """Whether `need` seconds of a clip from `start` lie inside the clip and, where it was read, hold no whip-pan
+    or blur."""
+    if start < -1e-6 or start + need > float(c.get("duration") or 0) + 1e-6:
+        return False
+    got = (seen or {}).get(c["id"])
+    if got is None:
+        return True
+    lo, rate, bad = got
+    i, j = int(round((start - lo) * rate)), int(round((start + need - lo) * rate))
+    if i < 0 or j > len(bad):
+        return False        # outside what was looked at
+    return not bad[i:j].any()
 
-class _Fill:
-    """Chooses shots for runs of beats, keeping count of the mix, of the subjects used and of what came before."""
 
-    def __init__(self, period: float):
-        self.period = period
-        self.beats = {"camera": 0, "drone": 0, "photo": 0}
-        self.used: set[int] = set()
-        self.subjects: set[str] = set()
-        self.prev: dict | None = None
+# ---------------------------------------------------------------- bursts of photos: one frame of each
 
-    def room(self, k: dict, beats: int) -> bool:
-        return k["kind"] == "photo" or float(k["c"].get("duration") or 0) >= beats * self.period + 0.15
-
-    def free(self, k: dict, burst: bool = False) -> bool:
-        if k["id"] in self.used:
-            return False
-        return burst or (k["dup"] not in self.subjects and not (self.prev and self.prev["dup"] == k["dup"]))
-
-    def link(self, k: dict) -> float:
-        """How well a shot follows the one before it: stepping in closer, and light that carries across the cut."""
-        p = self.prev
-        if p is None:
-            return 0.0
-        step = 1.0 if k["scale"] == p["scale"] + 1 else 0.4 if k["scale"] == p["scale"] and k["src"] != p["src"] else 0.0
-        light = 1.0 - min(1.0, abs(k["light"] - p["light"]) / 50.0) if k["light"] is not None and p["light"] is not None else 0.5
-        return round(step + 0.6 * light, 2)
-
-    def best(self, pool: list[dict], beats: int, burst: bool = False) -> dict | None:
-        fit = [k for k in pool if self.free(k, burst) and self.room(k, beats)]
-        if not fit:
-            return None
-        return max(fit, key=lambda k: (round(k["q"] + 8.0 * self.link(k), 2), -k["t"], -k["id"]))
-
-    def take(self, k: dict, beats: int, why: str, burst: bool = False) -> dict:
-        shot = {"k": k, "beats": beats, "why": why, "link": self.link(k), "burst": burst}
-        self.used.add(k["id"])
-        self.subjects.add(k["dup"])
-        self.beats[k["src"]] += beats
-        self.prev = k
-        return shot
-
-    def wants(self, kinds: list[str]) -> str:
-        total = sum(self.beats.values()) or 1
-        return max(kinds, key=lambda s: (MIX[s] - self.beats[s] / total, -list(MIX).index(s)))
-
-    def place(self, pool: list[dict], beats: int, opener: bool = True) -> tuple[list[dict], int]:
-        """Shots from one place for `beats` beats: a drone shot to open, then camera film and runs of photos, by
-        whichever the mix is shortest of. Returns the shots and the beats it could not fill."""
-        drones = [k for k in pool if k["src"] == "drone"]
-        cams = [k for k in pool if k["src"] == "camera"]
-        photos = [k for k in pool if k["src"] == "photo"]
-        out: list[dict] = []
-        left = beats
-        def held(k: dict) -> int:
-            return SUNSET_BEATS if left >= SUNSET_BEATS + 4 and low_sun(k) and self.room(k, SUNSET_BEATS) else DRONE_BEATS
-        if opener and left >= DRONE_BEATS:
-            k = self.best(drones, DRONE_BEATS)
-            if k:
-                n = held(k)
-                out.append(self.take(k, n, "opens the place: the steadiest wide view of it" + (", held for the low sun" if n > DRONE_BEATS else "")))
-                left -= n
-        while left >= PHOTO_BEATS:
-            can = []
-            cam_beats = next((n for n in CAM_BEATS if left >= n and self.best(cams, n)), None)
-            if cam_beats:
-                can.append("camera")
-            last_drone = bool(out) and out[-1]["k"]["src"] == "drone"
-            other = [k for k in drones if not last_drone or (k["hash"] and out[-1]["k"]["hash"]
-                                                             and analyze.hamming(k["hash"], out[-1]["k"]["hash"]) >= ANGLE_BITS)]
-            # not as the place's last shot when anything else fits: the next place opens from the air
-            if left >= DRONE_BEATS and self.best(other, DRONE_BEATS) and (left > DRONE_BEATS + PHOTO_BEATS or not can):
-                can.append("drone")
-            ready = [k for k in photos if self.free(k, True)]
-            run = min(BURST[1], len(ready), left // PHOTO_BEATS)
-            if run >= BURST[0] and not (out and out[-1]["burst"]):
-                can.append("photo")
-            if not can:
-                break
-            kind = self.wants(can)
-            if kind == "camera":
-                k = self.best(cams, cam_beats)
-                out.append(self.take(k, cam_beats, f"camera film, the best of this place that follows on ({SCALE[k['scale']]})"))
-                left -= cam_beats
-            elif kind == "drone":
-                k = self.best(other, DRONE_BEATS)
-                n = held(k)
-                out.append(self.take(k, n, "a second view from the air, at another angle" + (", held for the low sun" if n > DRONE_BEATS else "")))
-                left -= n
+def bursts_of(photos: list[dict]) -> list[list[dict]]:
+    """Runs of photos one device shot in quick succession (someone walking into the frame on a timer or a remote)."""
+    out: list[list[dict]] = []
+    by: dict[str, list[dict]] = {}
+    for k in sorted(photos, key=lambda k: (k["t"], k["id"])):
+        by.setdefault(device(k["c"]), []).append(k)
+    for run in by.values():
+        cur = [run[0]] if run else []
+        for k in run[1:]:
+            if k["t"] - cur[-1]["t"] <= BURST_GAP:
+                cur.append(k)
             else:
-                run -= run % 2 if run > BURST[0] else 0     # an even run hands back to video on a downbeat
-                chosen = sorted(sorted(ready, key=lambda k: (-k["q"], k["t"], k["id"]))[:run], key=lambda k: (k["t"], k["id"]))
-                for k in chosen:
-                    out.append(self.take(k, PHOTO_BEATS, "one of a quick run of photos", burst=True))
-                left -= run * PHOTO_BEATS
-        return out, left
+                if len(cur) >= BURST_MIN:
+                    out.append(cur)
+                cur = [k]
+        if len(cur) >= BURST_MIN:
+            out.append(cur)
+    return sorted(out, key=lambda b: (b[0]["t"], b[0]["id"]))
 
 
-def _stretch(shots: list[dict], extra: int, period: float) -> int:
-    """Give beats nothing was found for to shots that can hold longer: video with film to spare first, then photos."""
-    for pick in (lambda s: s["k"]["kind"] == "video", lambda s: True):
-        for s in reversed(shots):
-            if extra <= 0:
-                return 0
-            if not pick(s) or s["burst"] and s["k"]["kind"] == "photo" and extra > 6:
-                continue
-            k = s["k"]
-            cap = 16 if k["kind"] == "photo" else int((float(k["c"].get("duration") or 0) - 0.15) / period)
-            add = min(extra, max(0, min(cap, 16) - s["beats"]))
-            s["beats"] += add
-            extra -= add
-    return extra
+def burst_frame(frames: list[np.ndarray]) -> int | None:
+    """Which frame of a burst to keep: the one where the person stands nearest the middle of the picture, from
+    the middle of the series. `frames` are small grey pictures of the same view. The empty view is what stays the
+    same through the series (the median); what differs from it in a frame is the person. A frame where they are
+    cut by the left or right edge, fill the lens, or are blurred is never chosen. None when no frame will do."""
+    if len(frames) < 3:
+        return None
+    stack = np.stack([f.astype(np.float32) for f in frames])
+    back = np.median(stack, axis=0)
+    h, w = back.shape
+    found = []
+    for i, f in enumerate(stack):
+        diff = np.abs(f - back)
+        mask = diff > max(18.0, 3.0 * float(np.median(diff)))
+        cols = np.flatnonzero(mask.sum(axis=0) >= max(2, 0.04 * h))     # columns the person stands in
+        if cols.size < max(2, 0.02 * w):
+            continue                                                     # nobody in this frame
+        x0, x1 = int(cols[0]), int(cols[-1])
+        box = mask[:, x0:x1 + 1]
+        rows = np.flatnonzero(box.sum(axis=1) >= 1)
+        y0, y1 = int(rows[0]), int(rows[-1])
+        part = f[y0:y1 + 1, x0:x1 + 1]
+        sharp = float(np.abs(np.diff(part, axis=1)).mean()) if part.shape[1] > 1 else 0.0
+        found.append({"i": i, "cx": (x0 + x1 + 1) / 2 / w, "w": (x1 - x0 + 1) / w, "h": (y1 - y0 + 1) / h,
+                      "edge": x0 <= 0.02 * w or x1 >= 0.98 * w - 1, "sharp": sharp})
+    if not found:
+        return None
+    crisp = float(np.median([p["sharp"] for p in found]))
+    fit = [p for p in found if not p["edge"] and p["w"] <= 0.5 and not (p["h"] > 0.92 and p["w"] > 0.35) and p["sharp"] >= 0.6 * crisp]
+    if not fit:
+        return None
+    mid = (len(frames) - 1) / 2
+    return min(fit, key=lambda p: (round(abs(p["cx"] - 0.5), 2), abs(p["i"] - mid), p["i"]))["i"]
 
 
-def _order_by_scale(shots: list[dict], period: float) -> None:
-    """Inside one place the camera shots go wide, medium, detail; ties stay in the order they were filmed."""
-    slots = [i for i, s in enumerate(shots) if s["k"]["src"] == "camera"]
-    ks = sorted((shots[i]["k"] for i in slots), key=lambda k: (k["scale"], k["t"], k["id"]))
-    for i, k in zip(slots, ks):
-        if float(k["c"].get("duration") or 0) < shots[i]["beats"] * period + 0.15:
-            return          # a clip too short for the slot it would move to: leave the order found
-    for i, k in zip(slots, ks):
-        shots[i]["k"] = k
+def _small(path: str) -> np.ndarray | None:
+    try:
+        import cv2
+        img = cv2.imread(path, cv2.IMREAD_REDUCED_GRAYSCALE_8)
+        if img is None:
+            return None
+        return cv2.resize(img, (160, max(2, round(160 * img.shape[0] / img.shape[1]))), interpolation=cv2.INTER_AREA)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def keep_of_burst(burst: list[dict], look: bool = True) -> dict | None:
+    """The one photo of a burst that may go into the edit, or None when no frame of it will do. Without looking
+    (or when the files cannot be read) it is the middle frame."""
+    if look:
+        frames = [_small(k["c"]["path"]) for k in burst]
+        if all(f is not None for f in frames) and len({f.shape for f in frames}) == 1:
+            i = burst_frame(frames)
+            return burst[i] if i is not None else None
+    return burst[len(burst) // 2]
+
+
+# ---------------------------------------------------------------- the song, as places for shots
+
+def half_time(beats: list[float], h: int) -> float:
+    """When half-beat `h` of the song falls, in seconds (beat 3 is half-beat 6)."""
+    period = (beats[-1] - beats[0]) / max(1, len(beats) - 1)
+    i, odd = divmod(h, 2)
+    t = beats[i] if i < len(beats) else beats[-1] + (i - len(beats) + 1) * period
+    return t + (period / 2 if odd else 0.0)
+
+
+def slots_of(song: dict, n: int, scale: int = 1, period: float = 0.5) -> list[dict]:
+    """The first `n` beats of a song as places for shots, each {"a", "b" (in half-beats), "part", "kind", ...}.
+
+    Shot lengths follow what the song is doing: long holds through a quiet opening, quick cuts in the groove,
+    four beats a shot in a drop, six to eight beats in a breakdown (all times `scale`). A cut always falls where
+    the music comes back after a dropout, and the shot before it carries the dip across the silence."""
+    out: list[dict] = []
+    gaps = [(a, b) for a, b in song.get("dropouts") or [] if 0 < a and b <= n]
+    parts = shape_lib.parts(song, n)
+    drop_no = 0
+    for pi, p in enumerate(parts):
+        kind = p["kind"]
+        drop_no += kind == "drop"
+        name = f"{kind} {drop_no}" if kind == "drop" else kind if sum(1 for q in parts if q["kind"] == kind) == 1 else f"{kind} {1 + sum(1 for q in parts[:pi] if q['kind'] == kind)}"
+        span = p["b"] - p["a"]
+        if kind == "intro":
+            unit = span if span <= 12 else max(4, int(round(span / math.ceil(span / 16) / 4)) * 4)
+        elif kind == "breakdown":
+            unit = BREAK_BEATS * scale
+        elif kind == "groove":
+            unit = (GROOVE_SLOW if period >= SLOW_SONG else GROOVE_BEATS) * scale
+        else:
+            unit = DROP_BEATS * scale
+        marks = [p["a"], *sorted(b for a, b in gaps if p["a"] < b < p["b"]), p["b"]]
+        for s, e in zip(marks, marks[1:]):
+            at, first = s, True
+            while at < e:
+                left = e - at
+                size = left if left < unit + max(2, unit // 2) else unit       # the last shot of a run takes what is left
+                gap = next((b - a for a, b in gaps if b == at + size), 0)
+                out.append({"a": 2 * at, "b": 2 * (at + size), "part": name, "kind": kind, "phrase": first and at == p["a"],
+                            "after_dip": any(b == at for _, b in gaps), "dip": gap})
+                at += size
+                first = False
+    while len(out) > 1 and out[-1]["b"] - out[-1]["a"] < 2 * FINAL_BEATS and not out[-2]["dip"]:
+        last = out.pop()                # the last shot is held: it takes the beats of the ones it would follow
+        out[-1]["b"] = last["b"]
+    if out:
+        out[-1]["final"] = True
+    return out
+
+
+def share_out(weights: list[float], caps: list[int], total: int) -> list[int]:
+    """Split `total` places among scenes by weight, each getting at least one and no more than it can fill."""
+    n = len(weights)
+    got = [1] * n
+    left = total - n
+    while left > 0:
+        open_ = [i for i in range(n) if got[i] < caps[i]]
+        if not open_:
+            break
+        i = max(open_, key=lambda i: (weights[i] / got[i], -i))     # whoever has the least for its weight
+        got[i] += 1
+        left -= 1
+    return got
 
 
 def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, target: float | None = None,
               track_id: int | None = None, title: str | None = None, captions: bool = True, aspect: str | None = None,
               look: bool = True, shape: str | None = None) -> dict:
     """The plan for a trip vlog, in the shape every other plan has, so it renders, opens in the editor and exports
-    like one. `look` off skips opening the clips (to find calm windows); everything else comes from the catalog."""
-    cfg = config.load()
+    like one. `look` off skips opening files (calm windows, burst frames, the song's sound); everything else comes
+    from the catalog."""
     with db.session() as con:
         if clip_ids:
             ids = sorted({int(i) for i in clip_ids})
@@ -528,15 +512,32 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         shape = "tall"
     turned = [c for c in good if c["kind"] == "video" and shape and story.orient(c) not in (shape, "square")]
     good = story.apply_shape(good, shape, notes)
-    if len(good) < 6:
+    if sum(1 for c in good if c["kind"] == "video") < 4:
         raise ValueError("There is too little footage here for a trip vlog")
     items = [{"id": c["id"], "c": c, "kind": c["kind"], "src": source(c), "t": _stamp(c) + offsets.get(device(c), 0.0),
               "gps": _gps(c), "q": quality(c, flat), "scale": scale_of(c), "hash": c.get("dhash"),
               "light": (c.get("metrics") or {}).get("light") if isinstance(c.get("metrics"), dict) else None} for c in good]
     items.sort(key=lambda k: (k["t"], k["id"]))
+
+    # a burst of photos is one frame: the rest of it never goes in
+    n_bursts = dropped = 0
+    for burst in bursts_of([k for k in items if k["kind"] == "photo"]):
+        keep = keep_of_burst(burst, look)
+        n_bursts += 1
+        gone = {k["id"] for k in burst if k is not keep}
+        dropped += len(gone)
+        items = [k for k in items if k["id"] not in gone]
+        if keep is not None:
+            keep["burst_of"] = len(burst)
+    if n_bursts:
+        notes.append(f"{n_bursts} {'burst' if n_bursts == 1 else 'bursts'} of photos: one frame of each may go in, where the person is nearest the middle "
+                     f"({dropped} other frames left out)")
     set_places(items)
     set_subjects(items)
     scenes = scenes_of(items)
+    film = [sc for sc in scenes if any(k["kind"] == "video" for k in sc)]
+    if not film:
+        raise ValueError("There is too little footage here for a trip vlog")
 
     when = (items[0]["t"], items[-1]["t"])
     track = story.pick_track(float(target or MAX_SECONDS), track_id, when=None if track_id else when)
@@ -544,236 +545,304 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         raise ValueError("A trip vlog is cut to a song. Add music to the library first.")
     if track.get("playlist"):
         notes.append(f"Music: “{track['title']}”, which you added to the playlist “{track['playlist']['name']}” on {track['playlist']['added_on']}, around the trip")
-    period = (float(track["beats"][-1]) - float(track["beats"][0])) / (len(track["beats"]) - 1)
+    song = shape_lib.of_track(track, look)
+    beats = song["beats"]
+    if len(beats) < 16:
+        raise ValueError("That song has no beats to cut to")
+    period = (beats[-1] - beats[0]) / (len(beats) - 1)
 
-    # how long: the song, up to four minutes, and no longer than the footage can fill without repeating itself
-    groups = {"drone": set(), "camera": set(), "photo": set()}
-    for k in items:
-        groups[k["src"]].add(k["dup"])
-    fill_beats = DRONE_BEATS * len(groups["drone"]) + 6 * len(groups["camera"]) + 3 * sum(1 for k in items if k["src"] == "photo")
-    limit = min(float(target or MAX_SECONDS), float(track.get("duration") or MAX_SECONDS), MAX_SECONDS if not target else 1e9,
-                max(16 * period, 0.8 * fill_beats * period))
-    if target and limit < 0.5 * min(float(target), float(track.get("duration") or target)):
-        raise ValueError("There is too little footage here for a trip vlog of that length")     # the standard cut stretches further
-    beats, secs = song_sections(track, limit)
-    photos_all = [k for k in items if k["src"] == "photo"]
-    roles(secs, has_intro=len(photos_all) >= 2 and len(secs) > 2)
+    # the best take of each subject, per scene, in the order filmed
+    def takes(sc: list[dict]) -> list[dict]:
+        best: dict[str, dict] = {}
+        for k in sc:
+            if k["kind"] == "video" and (k["dup"] not in best or (k["q"], -k["t"]) > (best[k["dup"]]["q"], -best[k["dup"]]["t"])):
+                best[k["dup"]] = k
+        return sorted(best.values(), key=lambda k: (k["t"], k["id"]))
+    pool = [takes(sc) for sc in film]
+    weight = [round(sum(sorted((k["q"] for k in p), reverse=True)[:6]) + 2.0 * len(p), 1) for p in pool]
 
-    # which scenes the song has room for: every place where there is room, the strongest when there is not
-    def weight(sc: list[dict]) -> float:
-        return round(sum(sorted((k["q"] for k in sc), reverse=True)[:6]) + 2.0 * len({k["dup"] for k in sc}), 1)
-    body = [s for s in secs if s["role"] != "intro"]
-    seats = sum(max(1, min(2 if len(scenes) <= 2 * len(body) else 4, (s["b"] - s["a"]) // 16)) for s in body)
-    big = max(range(len(scenes)), key=lambda i: (weight(scenes[i]), -i))
-    keep = sorted(sorted(range(len(scenes)), key=lambda i: (i != big, -weight(scenes[i]), i))[:seats])
-    if len(keep) < len(scenes):
-        notes.append(f"{len(scenes) - len(keep)} of the {len(scenes)} parts of the trip had no room in the song; the strongest are in")
-    chosen = [scenes[i] for i in keep]
-    big_at = keep.index(big)
-
-    # seat the scenes in the sections, in the order shot, with the biggest part of the trip in the song's strongest
-    top = next((i for i, s in enumerate(body) if s["role"] == "climax"), None)
-    seat: list[list[list[dict]]] = [[] for _ in body]
-    if top is None or len(body) < 2:
-        for j, sc in enumerate(chosen):
-            seat[min(len(body) - 1, j * len(body) // max(1, len(chosen)))].append(sc)
-    else:
-        before, after = chosen[:big_at], chosen[big_at + 1:]
-        seat[top].append(chosen[big_at])
-        if not top:
-            after = before + after
-            before = []
-        for j, sc in enumerate(before):
-            seat[min(top - 1, j * top // max(1, len(before)))].append(sc)
-        if top == len(body) - 1:
-            for sc in after:
-                seat[top].append(sc)
+    # how long: the song, up to four minutes, and no longer than the footage can fill without showing a thing twice
+    limit = min(float(target or MAX_SECONDS), float(track.get("duration") or MAX_SECONDS), MAX_SECONDS if not target else 1e9)
+    n = sum(1 for b in beats if b <= limit + 1e-6)
+    n -= n % 4
+    scale, slots = 1, []
+    while True:
+        slots = slots_of(song, n, scale, period) if n >= 16 else []
+        if not slots:
+            raise ValueError("There is too little footage here for a trip vlog")
+        if len(slots) <= sum(len(p) for p in pool):
+            break
+        if scale < 2:
+            scale = 2           # twice as long a shot before the song is cut short
         else:
-            n_after = len(body) - top - 1
-            for j, sc in enumerate(after):
-                seat[top + 1 + min(n_after - 1, j * n_after // max(1, len(after)))].append(sc)
-    # fewer places than that leaves sections empty: then the places simply follow one another in the order they
-    # were visited, each for as much of the song as it has footage for, and a place may run across a section line
-    preset: list[list[int] | None] = [None] * len(body)
-    if chosen and any(not row for row in seat):
-        def holds(sc: list[dict]) -> int:      # the beats a place can fill without showing anything twice
-            one: dict = {}
-            for k in sc:
-                one[k["dup"]] = max(one.get(k["dup"], 0), PHOTO_BEATS if k["src"] == "photo" else DRONE_BEATS)
-            return max(8, sum(one.values()))
-        size = [s["b"] - s["a"] for s in body]
-        lines = [sum(size[:i]) for i in range(len(size) + 1)]
-        caps = [holds(sc) for sc in chosen]
-        edges = [0]
-        for j in range(len(chosen)):
-            e = lines[-1] if j == len(chosen) - 1 else int(round(lines[-1] * sum(caps[:j + 1]) / sum(caps) / 8)) * 8
-            near_line = min(lines, key=lambda x: (abs(x - e), x))
-            e = near_line if abs(near_line - e) < 8 else e
-            edges.append(min(lines[-1], max(e, edges[-1])))
-        seat = [[] for _ in body]
-        preset = [[] for _ in body]
-        for i in range(len(body)):
-            for j, sc in enumerate(chosen):
-                share = min(lines[i + 1], edges[j + 1]) - max(lines[i], edges[j])
-                if share > 0:
-                    seat[i].append(sc)
-                    preset[i].append(share)
-    order = [sc for row in seat for sc in row]
+            n -= 8
+    if target and n * period < 0.5 * min(float(target), float(track.get("duration") or target)):
+        raise ValueError("There is too little footage here for a trip vlog of that length")     # the standard cut stretches further
+    if n * period < limit - 8 * period:
+        notes.append(f"The song is used for {n * period:.0f} seconds: the footage fills that much without showing anything twice")
+    if scale > 1:
+        notes.append("Shots are held twice as long as the song asks for, so that the footage lasts")
 
-    fill = _Fill(period)
-    laid: list[dict] = []       # {"section": i, "scene": the scene's items, "shots": [...]}
-    # intro: the first photos of the trip, four beats each
-    for s in (x for x in secs if x["role"] == "intro"):
-        n, shots = (s["b"] - s["a"]) // INTRO_BEATS, []
-        early = sorted(photos_all, key=lambda k: (k["t"], k["id"]))
-        for k in early:
-            if len(shots) >= n:
-                break
-            if fill.free(k):
-                shots.append(fill.take(k, INTRO_BEATS, "arriving: one of the first photos of the trip"))
-        left = (s["b"] - s["a"]) - INTRO_BEATS * len(shots)
-        if left and shots:
-            left = _stretch(shots, left, period)
-        if left:    # no photos to open on: film from the first place instead
-            more, left = fill.place(order[0] if order else items, left, opener=False)
-            shots += more
-            left = _stretch(shots, left, period) if shots else left
-        if left:
-            raise ValueError("There is too little footage here for a trip vlog")
-        laid.append({"section": secs.index(s), "scene": None, "shots": shots})
-    # the body: one or two places a section, and the outro hold at the very end
-    hold = None
-    for bi, s in enumerate(body):
-        total = s["b"] - s["a"]
-        last = bi == len(body) - 1
-        if last:
-            calm = [k for k in items if k["kind"] == "video" and fill.room(k, 8)]
-            # a short last section is all close
-            hold_beats = min(OUTRO_BEATS, max(8, total // 2 - total // 2 % 4)) if total >= 16 else total if total >= 4 else 0
-            if hold_beats and calm:
-                total -= hold_beats
-        row = seat[bi] or ([order[-1]] if order else [items])
-        share = [max(1.0, weight(sc)) for sc in row]
-        cuts, given = [], 0
-        for j, sc in enumerate(row):
-            b = total - given if j == len(row) - 1 else max(8, int(round(total * share[j] / sum(share) / 4)) * 4)
-            b = max(0, min(b, total - given))
-            cuts.append(b)
-            given += b
-        if preset[bi] and len(preset[bi]) == len(row):
-            cuts, over = list(preset[bi]), sum(preset[bi]) - total     # the close takes its beats from the last place
-            for j in range(len(cuts) - 1, -1, -1):
-                cut_by = min(cuts[j], max(0, over))
-                cuts[j] -= cut_by
-                over -= cut_by
-        carry = 0
-        blocks = []
-        for sc, b in zip(row, cuts):
-            # a place that runs on from the section before has had its opening view already
-            shots, left = fill.place(sc, b + carry, opener=not (laid and laid[-1]["scene"] is sc))
-            _order_by_scale(shots, period)
-            carry = left
-            blocks.append((sc, shots))
-        if carry:
-            every = [x for _, shots in blocks for x in shots]
-            carry = _stretch(every, carry, period)
-        if carry:       # still short: more of the places already in this section, then anything not yet used
-            for pool in [k for sc in row for k in sc], items:
-                more, carry = fill.place(pool, carry, opener=False)
-                if more:
-                    blocks[-1][1].extend(more)
-                carry = _stretch([x for _, shots in blocks for x in shots], carry, period) if carry else 0
-                if not carry:
-                    break
-        if carry:
-            raise ValueError("There is too little footage here for a trip vlog")
-        for sc, shots in blocks:
-            if shots:
-                laid.append({"section": secs.index(s), "scene": sc, "shots": shots})
-        if last and total != s["b"] - s["a"]:
-            hold_beats = (s["b"] - s["a"]) - total
-            fill.prev = None
-            # the close: the strongest calm shot not yet used, held to the end
-            calm = [k for k in items if k["kind"] == "video" and k["id"] not in fill.used and k["dup"] not in fill.subjects and fill.room(k, hold_beats)]
-            calm = calm or [k for k in items if k["kind"] == "video" and k["id"] not in fill.used and fill.room(k, hold_beats)]
-            calm = calm or [k for k in items if k["kind"] == "video" and fill.room(k, hold_beats)]
-            def stillness(k: dict) -> float:
-                m = k["c"].get("metrics") if isinstance(k["c"].get("metrics"), dict) else {}
-                return k["q"] + (15.0 if k["src"] == "drone" else 0.0) - 4.0 * min(5.0, float(m.get("movement_px") or 0))
-            k = max(calm, key=lambda k: (round(stillness(k), 2), k["t"], k["id"]))
-            hold = fill.take(k, hold_beats, "the close: the strongest calm shot, held to the end")
-            laid.append({"section": secs.index(s), "scene": [k], "shots": [hold], "outro": True})
+    # which scenes are in: all of them where there is room, the strongest where there is not, always in the order filmed
+    keep = sorted(sorted(range(len(film)), key=lambda i: (-weight[i], i))[:len(slots)])
+    if len(keep) < len(film):
+        notes.append(f"{len(film) - len(keep)} of the {len(film)} parts of the trip had no room in the song; the strongest are in")
+    film, pool, weight = [film[i] for i in keep], [pool[i] for i in keep], [weight[i] for i in keep]
+    counts = share_out([w ** 0.75 for w in weight], [len(p) for p in pool], len(slots))
+    if sum(counts) < len(slots):
+        raise ValueError("There is too little footage here for a trip vlog")
 
-    # beats to frames: every cut on the frame nearest its beat, counted from the start so nothing drifts
-    flat_shots = [x for blk in laid for x in blk["shots"]]
-    edge = [0]
+    # the biggest part of the trip starts on the strongest drop it can reach without changing the order of anything
+    big = max(range(len(film)), key=lambda i: (weight[i], -i))
+    drops = {d["beat"]: d["strength"] for d in song.get("drops") or [] if d["beat"] < n}
+    at_drop = {i: drops[s["a"] // 2] for i, s in enumerate(slots) if s["a"] % 2 == 0 and s["a"] // 2 in drops and s["phrase"]}
+    nominal = sum(counts[:big])
+    moved_to = None
+    if big and at_drop:
+        def fits(j: int) -> bool:
+            before, after = counts[:big], counts[big:]
+            return (max(big, math.ceil(sum(before) / 3)) <= j <= min(sum(len(p) for p in pool[:big]), 2 * sum(before))
+                    and max(len(after), math.ceil(sum(after) / 3)) <= len(slots) - j <= sum(len(p) for p in pool[big:]))
+        ok = [j for j in at_drop if fits(j)]
+        if ok:
+            j = max(ok, key=lambda j: (at_drop[j], -abs(j - nominal), -j))
+            if j != nominal:
+                counts = share_out([w ** 0.75 for w in weight[:big]], [len(p) for p in pool[:big]], j) + \
+                    share_out([w ** 0.75 for w in weight[big:]], [len(p) for p in pool[big:]], len(slots) - j)
+            moved_to = j
+
+    # the film shots: for each scene the best takes, a view from the air to open it, then in the order filmed
+    fits_slot = lambda k, s, sp=1.0: float(k["c"].get("duration") or 0) >= (half_time(beats, s["b"]) - half_time(beats, s["a"])) * sp + 0.15  # noqa: E731
+    slow_ok = lambda k: float(k["c"].get("fps") or 0) >= story.SLOW_FPS  # noqa: E731
+    wants_slow = lambda s: s["kind"] in ("intro", "breakdown") or s.get("final") or s["after_dip"] or (s["kind"] == "drop" and s["phrase"])  # noqa: E731
+
+    def speed_for(k: dict, s: dict) -> float | None:
+        """How fast this take plays in this place, or None when it cannot fill it."""
+        if wants_slow(s) and slow_ok(k) and fits_slot(k, s, 0.5):
+            return 0.5
+        if fits_slot(k, s):
+            return 1.0
+        if slow_ok(k) and fits_slot(k, s, 0.5):
+            return 0.5          # high-frame-rate film too short for the place: slowed, it fills it
+        return SHORT_SPEED if fits_slot(k, s, SHORT_SPEED) else None     # a very short clip, eased a little
+
+    laid: list[dict] = []       # one per shot, in order: {"k", "slot", "scene" (index into film), "why", "speed"}
+    used: set[int] = set()
     at = 0
-    for x in flat_shots:
-        at += x["beats"]
-        t = beats[at] if at < len(beats) else beats[-1] + (at - len(beats) + 1) * period
-        edge.append(int(round(t * FPS)))
-    clips_by = {k["id"]: k["c"] for k in items}
+    for si, (takes_, cnt) in enumerate(zip(pool, counts)):
+        mine = slots[at:at + cnt]
+        at += cnt
+        last_scene = si == len(film) - 1
+        drones = sorted((k for k in takes_ if k["src"] == "drone"), key=lambda k: (-k["q"], k["t"], k["id"]))
+        cams = sorted((k for k in takes_ if k["src"] == "camera"), key=lambda k: (-k["q"], k["t"], k["id"]))
+        n_air = min(len(drones), max(1, round(DRONE_SHARE * cnt))) if drones else 0
+        n_air = max(n_air, cnt - len(cams))
+        chosen = drones[:n_air] + cams[:cnt - n_air]
+        opener = drones[0] if drones else None
+        rest = sorted((k for k in chosen if k is not opener), key=lambda k: (k["t"], k["id"]))
+        # two views from the air follow one another only when they look different
+        for a, b in zip(list(rest), list(rest)[1:]):
+            if a["src"] == b["src"] == "drone" and a["hash"] and b["hash"] and analyze.hamming(a["hash"], b["hash"]) < ANGLE_BITS:
+                spare = next((k for k in cams if k not in chosen), None)
+                if spare:
+                    rest[rest.index(b)] = spare
+                    chosen = [opener, *rest] if opener else rest
+                    rest.sort(key=lambda k: (k["t"], k["id"]))
+        closer = None
+        if last_scene and len(rest) > 1 and mine and mine[-1].get("final"):
+            # the video ends on the strongest shot of the last part of the trip, from late enough in it that nothing
+            # has to be shown out of order
+            tail = rest[-max(1, len(rest) // 3):]
+            closer = max(tail, key=lambda k: (k["q"], k["t"], k["id"]))
+            rest = [k for k in rest if k is not closer] + [closer]
+        order = ([opener] if opener else []) + rest
+        spare = [k for k in takes_ if k not in order]
+        for j, s in enumerate(mine):
+            k = order[j] if j < len(order) else None
+            sp = speed_for(k, s) if k else None
+            if sp is None:      # too short for this place: the best take not yet in that fits takes it
+                swap = next((x for x in sorted(spare, key=lambda x: (-x["q"], x["t"], x["id"])) if speed_for(x, s) is not None), None)
+                if swap is None:
+                    raise ValueError("There is too little footage here for a trip vlog")
+                spare.remove(swap)
+                k, sp = swap, speed_for(swap, s)
+            why = ("opens the place: the best view of it from the air" if k is opener and j == 0 else
+                   "the close: the strongest shot of the last part of the trip" if k is closer and s.get("final") else
+                   f"{'a view from the air' if k['src'] == 'drone' else 'camera film'}, in the order it was filmed ({SCALE[k['scale']]})")
+            laid.append({"k": k, "slot": dict(s), "scene": si, "why": why, "speed": sp})
+            used.add(k["id"])
+
+    # photos: almost none. A run of them only for a part of the trip nobody filmed, and one to three on their own.
+    total_h = slots[-1]["b"]
+    budget = int(PHOTO_SHARE * total_h)
+    silent = [sc for sc in scenes if not any(k["kind"] == "video" for k in sc)]
+    photo_shots: list[dict] = []        # {"k", "h" (half-beats), "after" (index into laid it follows), "why", "run"}
+
+    def stills(sc: list[dict]) -> list[dict]:
+        best: dict[str, dict] = {}
+        for k in sc:
+            if k["kind"] == "photo" and (k["dup"] not in best or k["q"] > best[k["dup"]]["q"]):
+                best[k["dup"]] = k
+        return sorted(best.values(), key=lambda k: (k["t"], k["id"]))
+    for sc in silent:
+        ready = stills(sc)
+        prior = [i for i, x in enumerate(laid) if x["k"]["t"] <= sc[0]["t"] and not x["slot"].get("final")]
+        after = prior[-1] if prior else next((i for i, x in enumerate(laid) if not x["slot"].get("final")), None)
+        if after is None or not ready:
+            continue
+        host = laid[after]["slot"]
+        taken = sum(p["h"] for p in photo_shots if p["after"] == after)
+        room = min(budget, RUN_MAX, (host["b"] - host["a"]) - taken - 4)      # the film before it keeps two beats at least
+        run = min(len(ready), room)
+        run -= run % 2 if run > 2 else 0                                      # an even run hands back to film on a beat
+        if run < 1:
+            continue
+        pick = sorted(sorted(ready, key=lambda k: (-k["q"], k["t"], k["id"]))[:run], key=lambda k: (k["t"], k["id"]))
+        for k in pick:
+            photo_shots.append({"k": k, "h": 1, "after": after, "why": "a part of the trip with no film: its photos, half a beat each", "run": True,
+                                "scene": sc})
+        budget -= run
+    heroes = []
+    for si, sc in enumerate(film):
+        ready = [k for k in stills(sc) if k["q"] >= HERO_SCORE]
+        if ready:
+            heroes.append((max(ready, key=lambda k: (bool(k.get("burst_of")), k["q"], -k["t"])), si))
+    seen_bg: set[str] = set()
+    n_hero = 0
+    for k, si in sorted(heroes, key=lambda x: (-x[0]["q"], x[0]["t"])):
+        if n_hero >= HERO_MAX or k["dup"] in seen_bg or k["place"] in seen_bg:
+            continue
+        mine = [i for i, x in enumerate(laid) if x["scene"] == si and not x["slot"].get("final")]
+        prior = [i for i in mine if laid[i]["k"]["t"] <= k["t"]] or mine[:1]
+        if not prior:
+            continue
+        after = prior[-1]
+        host = laid[after]["slot"]
+        h = 4 if host["kind"] in ("intro", "breakdown") else 2       # one beat; two only where the song is quiet
+        taken = sum(p["h"] for p in photo_shots if p["after"] == after)
+        if h > budget or (host["b"] - host["a"]) - taken - h < 6:
+            continue
+        photo_shots.append({"k": k, "h": h, "after": after, "run": False, "scene": film[si],
+                            "why": "one photo on its own" + (f": the frame of a burst of {k['burst_of']} where the person is nearest the middle" if k.get("burst_of") else "")})
+        seen_bg |= {k["dup"], k["place"]}
+        budget -= h
+        n_hero += 1
+
+    # the last days were photographed, not filmed: the video may close on the trip's strongest moment
+    if silent and laid and silent[-1][0]["t"] > max(x["k"]["t"] for x in laid) and laid[-1]["slot"].get("final"):
+        s = laid[-1]["slot"]
+        every = [k for k in pool[big] if k["id"] not in used and speed_for(k, s) is not None]
+        if every and big != len(film) - 1:      # a take of the biggest part of the trip that has not been shown
+            k = max(every, key=lambda k: (k["q"], -k["t"], -k["id"]))
+            used.discard(laid[-1]["k"]["id"])
+            laid[-1] = {"k": k, "slot": s, "scene": big, "speed": speed_for(k, s), "back": True,
+                        "why": "the close: back to the strongest moment of the trip, as its last days were photographed, not filmed"}
+            used.add(k["id"])
+
+    # into one run of shots with their half-beats, the photos taking theirs from the end of the film they follow
+    shots: list[dict] = []
+    for i, x in enumerate(laid):
+        mine = sorted((p for p in photo_shots if p["after"] == i), key=lambda p: (not p["run"], p["k"]["t"], p["k"]["id"]))
+        s = x["slot"]
+        end = s["b"] - sum(p["h"] for p in mine)
+        shots.append({**x, "a": s["a"], "b": end, "dip": 0 if mine else s["dip"]})
+        for p in mine:
+            shots.append({"k": p["k"], "slot": s, "scene": x["scene"], "why": p["why"], "speed": 1.0, "a": end, "b": end + p["h"],
+                          "dip": 0, "run": p["run"], "photo_scene": p["scene"]})
+            end += p["h"]
+
+    # half-beats to frames: every cut on the frame nearest its place in the song, counted from the start
+    seen: dict = {}
     rough_left = 0
-    for i, x in enumerate(flat_shots):
-        x["length"] = math.floor((edge[i + 1] - edge[i]) / FPS * 1000) / 1000
-        x["frames"] = edge[i + 1] - edge[i]
+    for x in shots:
+        f0, f1 = int(round(half_time(beats, x["a"]) * FPS)), int(round(half_time(beats, x["b"]) * FPS))
+        x["frames"] = max(1, f1 - f0)
+        x["length"] = math.floor(x["frames"] / FPS * 1000) / 1000
         k = x["k"]
         if k["kind"] == "video":
-            x["start"], bad = calm_start(k["c"], x["length"], look)
+            need = x["length"] * x["speed"]
+            x["start"], bad = calm_start(k["c"], need, look, seen=seen)
+            x["start"] = round(max(0.0, min(x["start"], float(k["c"].get("duration") or 0) - need)), 3)
             rough_left += bad > 0
+            if x["dip"]:
+                x["dip_s"] = round(half_time(beats, x["b"]) - half_time(beats, x["b"] - 2 * x["dip"]), 3)
     if rough_left:
         notes.append(f"{rough_left} {'shot has' if rough_left == 1 else 'shots have'} a quick pan or a blur inside; no calmer stretch of that clip was long enough")
 
+    # cuts matched on the camera's move: the in-point slides inside the clip's good, calm stretch
+    if config.load().get("story_moves", True):
+        flat_segs = [{"clip_id": x["k"]["id"], "kind": x["k"]["kind"], "start": x.get("start", 0.0), "length": x["length"], "speed": x["speed"],
+                      "win": list(story.best_window(x["k"]["c"])) if x["k"]["kind"] == "video" and x["k"]["c"].get("best_end") else None} for x in shots]
+        by_id = {x["k"]["id"]: x["k"]["c"] for x in shots}
+        story.match_cuts(flat_segs, by_id, notes=notes,
+                         ok=lambda s, t: stays_calm(by_id[s["clip_id"]], t, s["length"] * s["speed"], seen))
+        for x, s in zip(shots, flat_segs):
+            if x["k"]["kind"] == "video":
+                x["start"] = s["start"]
+                if s.get("move"):
+                    x["move"] = s["move"]
+
     # into the shape every plan has
-    names = _place_names([sc for blk in laid for sc in [blk["scene"]] if sc])
+    names = _place_names(scenes)
+    first_drop = min(drops) if drops else None
+    title_at = next((i for i, x in enumerate(shots) if first_drop is not None and x["a"] == 2 * first_drop and x["k"]["kind"] == "video"), None)
+    if title_at is None:        # a song with no drop: where its quiet opening ends, else on the first shot
+        title_at = next((i for i, x in enumerate(shots) if x["slot"]["kind"] != "intro" and x["k"]["kind"] == "video"), 0)
     out_scenes: list[dict] = []
-    t_at = 0.0
-    seen_scene: dict[int, int] = {}
-    title_done = False
-    for blk in laid:
-        sec = secs[blk["section"]]
-        key = id(blk["scene"]) if blk["scene"] is not None else -1
-        place = blk["scene"][0]["place"] if blk["scene"] else None
-        label = "Arriving" if blk["scene"] is None else "The close" if blk.get("outro") else names.get(place) or story._scene_label([k["c"] for k in blk["scene"]])
-        segs = []
-        for x in blk["shots"]:
-            k, c = x["k"], x["k"]["c"]
-            seg = {"clip_id": c["id"], "name": c["src_name"], "kind": c["kind"], "path": c["path"], "score": k["q"],
-                   "length": x["length"], "start": 0.0 if c["kind"] == "photo" else x["start"],
-                   "log": False if c["kind"] == "photo" else media.is_log(c.get("color_profile")), "aerial": k["src"] == "drone",
-                   "why": x["why"], "dup_group": k["dup"], "section": sec["name"], "role": sec["role"], "beats": x["beats"],
-                   "frames": x["frames"], "link": x["link"], "source": k["src"], "place": names.get(k["place"]) or k["place"],
-                   **({"burst": True} if x["burst"] else {})}
-            if c["kind"] == "photo" and c.get("edit"):
+    seen_scene: set[int] = set()
+    slow = 0
+    for i, x in enumerate(shots):
+        k, c, s = x["k"], x["k"]["c"], x["slot"]
+        home_scene = x.get("photo_scene") or film[x["scene"]]
+        key = id(home_scene) if not x.get("back") else -1
+        place = home_scene[0]["place"]
+        label = "The close" if x.get("back") else names.get(place) or story._scene_label([q["c"] for q in home_scene])
+        seg = {"clip_id": c["id"], "name": c["src_name"], "kind": c["kind"], "path": c["path"], "score": k["q"],
+               "length": x["length"], "start": 0.0 if c["kind"] == "photo" else x["start"],
+               "log": False if c["kind"] == "photo" else media.is_log(c.get("color_profile")), "aerial": k["src"] == "drone",
+               "why": x["why"], "dup_group": k["dup"], "section": s["part"], "role": s["kind"], "beats": (x["b"] - x["a"]) / 2,
+               "frames": x["frames"], "source": k["src"], "place": names.get(k["place"]) or k["place"]}
+        if c["kind"] == "photo":
+            seg["burst" if x.get("run") else "hero"] = True
+            if c.get("edit"):
                 seg["edit"] = c["edit"]
-            segs.append(seg)
-        if sec["role"] == "title" and not title_done and segs:
-            first = next((g for g in segs if g["aerial"]), segs[0])
-            first["words"] = [{"text": name[:story.WORD_MAX], "role": "title", "place": "center", "at": 0.0,
-                               "hold": round(min(TITLE_HOLD, first["length"]), 3)}]
-            title_done = True
-        if captions and blk["scene"] is not None and not blk.get("outro") and key not in seen_scene:
-            text = _caption(names.get(place), blk["scene"])
-            spot = next((g for g in segs if not g.get("words") and g["kind"] == "video"), None)
-            if text and spot:
-                spot["words"] = [{"text": text[:story.WORD_MAX], "role": "stamp", "place": "corner", "at": 0.0,
-                                  "hold": round(min(3.0, spot["length"]), 3)}]
-        if out_scenes and blk["scene"] is not None and not blk.get("outro") and seen_scene.get(key) == len(out_scenes):
-            out_scenes[-1]["segments"] += segs     # the same place, run on into the song's next section: one scene
         else:
-            out_scenes.append({"label": label, "start": round(t_at, 2), "segments": segs, "section": sec["name"], "role": sec["role"]})
-        if blk["scene"] is not None and not blk.get("outro"):
-            seen_scene[key] = len(out_scenes)
-        t_at += sum(g["length"] for g in segs)
-    total = edge[-1] / FPS
+            if x["speed"] != 1:
+                seg["speed"] = x["speed"]
+                slow += x["speed"] < 1
+                seg["why"] += (", slowed to half speed" if x["speed"] == 0.5 else f", eased to {x['speed']:g}× to fill its beats")
+            if x.get("dip_s"):
+                seg["dip"], seg["tone"] = x["dip_s"], "black"
+                seg["why"] += "; fades to black as the music drops out"
+            if x.get("move"):
+                seg["move"] = x["move"]
+        if i == title_at:
+            seg["words"] = [{"text": name[:story.WORD_MAX], "role": "title", "place": "center", "at": 0.0,
+                             "hold": round(min(TITLE_HOLD, seg["length"]), 3)}]
+        if not out_scenes or out_scenes[-1]["key"] != key:
+            out_scenes.append({"label": label, "start": round(half_time(beats, x["a"]), 2), "segments": [], "section": s["part"], "role": s["kind"],
+                               "key": key})
+        out_scenes[-1]["segments"].append(seg)
+        if captions and key != -1 and key not in seen_scene and c["kind"] == "video" and not seg.get("words"):
+            text = _caption(names.get(place), home_scene)
+            if text:
+                seg["words"] = [{"text": text[:story.WORD_MAX], "role": "stamp", "place": "corner", "at": 0.0, "hold": round(min(3.0, seg["length"]), 3)}]
+            seen_scene.add(key)
+    for sc in out_scenes:
+        del sc["key"]
+    total = sum(x["frames"] for x in shots) / FPS
     tracks = [{"id": track["id"], "title": track["title"], "path": track["path"], "offset": 0.0, "start": 0.0, "end": None}]
     last = out_scenes[-1]["segments"][-1]
-    credit = _credits(items, fill.used, names, offsets, track)
+    shown_ids = {x["k"]["id"] for x in shots}
+    credit = _credits(items, shown_ids, names, offsets, track)
     if credit:
         last.setdefault("words", []).append({"text": credit, "role": "credits", "place": "bottom",
                                              "at": round(max(0.0, last["length"] - 4.0), 3), "hold": None})
-    on = sum(fill.beats.values()) or 1
-    mix = {s: round(fill.beats[s] / on, 3) for s in MIX}
+    halves = Counter()
+    for x in shots:
+        halves[x["k"]["src"]] += x["b"] - x["a"]
+    mix = {s: round(halves[s] / total_h, 3) for s in ("camera", "drone", "photo")}
+    n_photos = sum(1 for x in shots if x["k"]["kind"] == "photo")
     for d, off in sorted(offsets.items()):
         if off:
             notes.append(f"{d}'s clock was {abs(off) / 3600:g} h {'behind' if off > 0 else 'ahead'}; its files were put in their true order")
@@ -781,19 +850,34 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         notes.append(f"Steadiness could not be read on {', '.join(sorted(flat))}, so it was left out of the scores for that camera")
     if turned:
         notes.append(f"{len(turned)} {'clip is' if len(turned) == 1 else 'clips are'} turned on their side for this shape and left out")
-    notes.insert(0, f"Trip vlog: {len(flat_shots)} shots from {len(good)} files, cut to “{track['title']}”: "
-                    f"{round(100 * mix['camera'])}% camera, {round(100 * mix['drone'])}% drone, {round(100 * mix['photo'])}% photos")
+    if slow:
+        notes.append(f"{slow} of the {len(shots) - n_photos} film shots play in slow motion: where the song is quiet, on the first shot of a drop, "
+                     "after a dip and at the close, and only film shot at 50 frames a second or more")
+    if moved_to is not None:
+        notes.append(f"The biggest part of the trip ({names.get(film[big][0]['place']) or 'its busiest place'}) starts on the song's "
+                     f"{'strongest' if at_drop[moved_to] == max(at_drop.values()) else 'nearest strong'} drop, "
+                     f"{half_time(beats, slots[moved_to]['a']):.0f} seconds in")
+    parts = shape_lib.parts(song, n)
+    notes.insert(0, f"Trip vlog: {len(shots)} shots from {len(good)} files, cut to “{track['title']}”: "
+                    f"{round(100 * mix['camera'])}% camera, {round(100 * mix['drone'])}% drone, {round(100 * mix['photo'])}% photos ({n_photos})")
+    notes.insert(1, "The song, as it was read: " + ", ".join(f"{p['kind']} {half_time(beats, 2 * p['a']):.0f}–{half_time(beats, 2 * p['b']):.0f} s" for p in parts)
+                 + (f"; {len([g for g in song.get('dropouts') or [] if g[1] <= n])} dropouts" if any(g[1] <= n for g in song.get("dropouts") or []) else ""))
     return {"shoot_id": shoot_id, "title": name, "started_at": datetime.fromtimestamp(items[0]["t"]).astimezone().isoformat(),
             "duration": round(total, 2), "scenes": out_scenes,
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")}, "tracks": tracks, "sfx": [],
             "render": {"aspect": aspect or ("9:16" if shape == "tall" else "16:9"), "look": None, "music_amount": "full", "camera_sound": True,
-                       "shutter": False, "bars": False, "music_in": "quick", "music_out": "soft", "loudness": LOUDNESS},
+                       "shutter": True, "bars": False, "music_in": "quick", "music_out": "soft", "loudness": LOUDNESS},
             "mode": "recommended", "sync": "tight", "style": "trip", "prompt": None, "understood": [], "reader": None, "notes": notes,
             "trip": {"fps": FPS, "bpm": round(60.0 / period, 2), "mix": mix, "offsets": {d: o for d, o in sorted(offsets.items())},
-                     "flat_steady": sorted(flat), "files": len(good), "shots": len(flat_shots),
-                     "sections": [{"name": s["name"], "role": s["role"], "beats": s["b"] - s["a"], "at": round(beats[s["a"]], 3),
-                                   "filled": sum(x["beats"] for blk in laid if blk["section"] == i for x in blk["shots"])}
-                                  for i, s in enumerate(secs)]}}
+                     "flat_steady": sorted(flat), "files": len(good), "shots": len(shots), "photos": n_photos, "slow": slow,
+                     "song": {"read_from": song.get("from"), "beats": n, "intro": song.get("intro"),
+                              "drops": [d for d in song.get("drops") or [] if d["beat"] < n],
+                              "breakdowns": [g for g in song.get("breakdowns") or [] if g[0] < n],
+                              "dropouts": [g for g in song.get("dropouts") or [] if g[1] <= n]},
+                     "sections": [{"name": next((s["part"] for s in slots if s["a"] == 2 * p["a"]), p["kind"]), "role": p["kind"], "beats": p["b"] - p["a"],
+                                   "at": round(half_time(beats, 2 * p["a"]), 3),
+                                   "filled": sum(max(0, min(x["b"], 2 * p["b"]) - max(x["a"], 2 * p["a"])) for x in shots) / 2}
+                                  for p in parts]}}
 
 
 def plan_or(classic, **kw) -> dict:
