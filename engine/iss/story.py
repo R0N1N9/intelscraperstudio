@@ -2023,8 +2023,22 @@ def _has_audio(path: str) -> bool:
         return False
 
 
-def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look: dict | None = None) -> None:
-    n = seg["length"]
+def frame_counts(lengths: list[float]) -> list[int]:
+    """How many frames each shot gets, so that every cut sits on the frame nearest to where the plan put it. The
+    count runs from the start of the video: a shot of 0.533 s is not rounded up on its own, which over thirty cuts
+    would put the picture more than a tenth of a second behind the music."""
+    out, t, done = [], 0.0, 0
+    for n in lengths:
+        t += float(n)
+        f = max(done + 1, int(round(t * FPS + 1e-6)))
+        out.append(f - done)
+        done = f
+    return out
+
+
+def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look: dict | None = None,
+                    frames: int | None = None) -> None:
+    n = frames / FPS if frames else seg["length"]
     look = look or {}
     W, H = SIZES[look.get("aspect") or "16:9"]
     if (W, H) == SIZES["16:9"]:  # keep the whole frame; odd shapes get bars
@@ -2076,7 +2090,8 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
           f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,"
           f"afade=t=out:st={max(0.0, n - 0.08):.3f}:d=0.08,apad")
     media.run([media.tool("ffmpeg"), "-v", "error", "-y", *inputs, "-map", "0:v:0", "-map", audio,
-               "-vf", ",".join(vf), "-af", af, "-t", f"{n:.3f}", *_encoder(), "-video_track_timescale", "30000",
+               "-vf", ",".join(vf), "-af", af, "-t", f"{n:.6f}", *(["-frames:v", str(frames)] if frames else []),
+               *_encoder(), "-video_track_timescale", "30000",
                "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(out)], timeout=max(300, n * 120),
               cwd=out.parent if words else None)
 
@@ -2227,6 +2242,7 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
         segs = [(si, s) for si, sc in enumerate(plan["scenes"]) for s in sc["segments"]]
         parts: list[Path] = []
         skipped: list[str] = []
+        counts = frame_counts([s["length"] for _, s in segs])
         for i, (si, s) in enumerate(segs):
             progress(i, len(segs) + 1, f"Cutting {s['name']} ({i + 1} of {len(segs)})")
             first_of_scene = i == 0 or segs[i - 1][0] != si
@@ -2238,14 +2254,14 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
                 if s["kind"] == "photo" and s.get("edit"):
                     s = {**s, "path": _edited_photo(s, work / f"{i:04d}.jpg")}
                 _render_segment(s, part, min(fade_in, s["length"] / 2), min(fade_out, s["length"] / 2),
-                                plan.get("render"))
+                                plan.get("render"), counts[i])
                 parts.append(part)
             except Exception as e:  # one unreadable file should not sink the whole story
                 s["skipped"] = str(e)[:200]
                 skipped.append(s["name"])
         if not parts:
             raise RuntimeError("None of the clips could be read. Is the drive still connected?")
-        total = sum(s["length"] for _, s in segs if "skipped" not in s)
+        total = sum(n for n, (_, s) in zip(counts, segs) if "skipped" not in s) / FPS
         listing = work / "parts.txt"
         listing.write_text("".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in parts), encoding="utf-8")
         progress(len(segs), len(segs) + 1, "Joining the video")
@@ -2253,11 +2269,11 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
         cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
         track = plan.get("track")
         clicks, t = [], 0.0
-        for _, s in segs:  # a shutter sound where each photo comes in
+        for n, (_, s) in zip(counts, segs):  # a shutter sound where each photo comes in
             if "skipped" not in s:
                 if s["kind"] == "photo":
                     clicks.append(t)
-                t += s["length"]
+                t += n / FPS
         shutter = bool((plan.get("render") or {}).get("shutter")) and clicks
         look = plan.get("render") or {}
         songs = plan.get("tracks") or ([{**track, "start": 0.0, "end": None}] if track else [])
@@ -2306,9 +2322,13 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
                 mix.append(f"[{n_in}:a]aformat=channel_layouts=stereo[sfx]")
                 labels.append("[sfx]")
                 n_in += 1
+        level = look.get("loudness")
+        loud = f"loudnorm=I={float(level):.1f}:TP=-1.5:LRA=11,aresample=48000" if isinstance(level, (int, float)) and -30 <= level <= -5 else ""
         if len(labels) > 1:
-            cmd += ["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0[a]",
-                    "-map", "0:v:0", "-map", "[a]"]
+            cmd += ["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0"
+                    + (f",{loud}" if loud else "") + "[a]", "-map", "0:v:0", "-map", "[a]"]
+        elif loud:
+            cmd += ["-af", loud]
         cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(tmp)]
         media.run(cmd, timeout=max(600, total * 20))
         os.replace(tmp, out)
@@ -2412,7 +2432,8 @@ def span_groups(shoot_ids: list[int], days: float) -> list[list[int]]:
 STORY_USES = ("video", "both", "photos", "asis")     # what an automatic video is cut from
 STORY_SHAPES = {"both": "A horizontal video, and a vertical reel where there is vertical film",
                 "wide": "Horizontal videos only", "tall": "Vertical reels only"}
-STYLES = {"cinematic": "A music video: the song carries it and steps back for moments worth hearing",
+STYLES = {"trip": "A trip vlog: the best of every place, in the order it happened, cut to the sections and beats of one song",
+          "cinematic": "A music video: the song carries it and steps back for moments worth hearing",
           "vlog": "A vlog: the camera's own sound carries it, with music only at the opening and the close",
           "raw": "Raw: the camera's own sound and nothing added"}
 
@@ -2423,6 +2444,8 @@ def style_amount(style: str | None, cfg: dict | None = None) -> str | None:
         return None
     if style not in STYLES:
         raise ValueError(f"style must be one of {', '.join(STYLES)}")
+    if style == "trip":
+        return "full"
     if style == "cinematic":
         how = (cfg if cfg is not None else config.load()).get("music_amount", "breaks")
         return how if how in ("breaks", "full", "vary", "little") else "breaks"
@@ -2446,7 +2469,15 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
     cfg0 = config.load()
     want = cfg0.get("story_shapes", "both")
     want = want if want in STORY_SHAPES else "both"
-    style_how = style_amount(cfg0.get("story_style", "cinematic") if cfg0.get("story_style") in STYLES else "cinematic", cfg0)
+    style_name = cfg0.get("story_style") if cfg0.get("story_style") in STYLES else "trip"
+    style_how = style_amount(style_name, cfg0)
+
+    def cut(classic, **kw) -> dict:
+        """The plan for one video: a trip vlog when that is the style and the footage and a song allow it."""
+        if style_name != "trip" or made_from == "photos":
+            return classic()
+        from . import trip
+        return trip.plan_or(classic, target=target, **kw)
     one_shape = None if want == "both" else want    # only horizontal, or only vertical (9:16 reels)
     made_from = use or config.load().get("index_story_use", "video")   # film only, unless Settings says otherwise
     if made_from not in STORY_USES:
@@ -2481,8 +2512,10 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                 made_here = 0
                 for shp in group_shapes:
                     try:
-                        plan = plan_story(None, target, clip_ids=ids, title=f"{title} (vertical)" if shp == "tall" and len(group_shapes) > 1 else title,
-                                          shape=shp if made_from != "photos" else None, amount="breaks" if style_how == "vary" else style_how)
+                        name = f"{title} (vertical)" if shp == "tall" and len(group_shapes) > 1 else title
+                        plan = cut(lambda: plan_story(None, target, clip_ids=ids, title=name, shape=shp if made_from != "photos" else None,
+                                                      amount="breaks" if style_how == "vary" else style_how),
+                                   clip_ids=ids, title=name, shape=shp)
                     except ValueError:
                         if shp is group_shapes[-1] and not made_here:
                             raise
@@ -2534,7 +2567,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                     with db.session() as con:
                         how = VARY[con.execute("SELECT COUNT(*) FROM stories").fetchone()[0] % len(VARY)]
                 for shp in shapes:
-                    plan = plan_story(sid, target, use=use, shape=shp, amount=how)
+                    plan = cut(lambda: plan_story(sid, target, use=use, shape=shp, amount=how), shoot_id=sid, shape=shp)
                     if shp == "tall" and len(shapes) > 1:
                         plan["title"] = f"{plan['title']} (vertical)"
                     if shp is not shapes[-1]:
@@ -3387,6 +3420,12 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
         clips = {c["id"]: c for c in db.rows(con.execute(
             f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))})", tuple(ids)))}
     label_of, grade_of = {}, {}
+    own_label: dict[int, str] = {}
+    if story_id is None:    # a cut written out from nothing: its shots fall into scenes by when and where they were filmed
+        timed = sorted((c for c in clips.values() if c.get("recorded_at")), key=lambda c: (c["recorded_at"], c["id"]))
+        for n, group in enumerate(split_scenes(timed, config.load()["scene_gap_minutes"])):
+            for c in group:
+                own_label[c["id"]] = f"{_scene_label(group)} · {n + 1}"
     for sc in old.get("scenes", []):
         for s in sc["segments"]:
             label_of.setdefault(s["clip_id"], sc["label"])
@@ -3423,7 +3462,8 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
         if raw.get("pin"):      # pinned in the editor: tools that rework the cut leave this shot in
             s["pin"] = True
         segs.append(s)
-        labels.append(label_of.get(c["id"]) or (labels[-1] if labels else _scene_label([c])))
+        labels.append(" ".join(str(raw.get("scene") or "").split())[:60] or label_of.get(c["id"]) or own_label.get(c["id"])
+                      or (labels[-1] if labels else _scene_label([c])))
 
     track = None
     tid = edit.get("track_id")

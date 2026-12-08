@@ -128,3 +128,41 @@ def tally() -> list[dict]:
 
 
 find_park = find
+
+
+# ---------------------------------------------------------------- the nearest town, for a place with no park
+
+TOWNS = Path(__file__).with_name("data") / "towns.json.gz"
+TOWN_KM = 40.0      # farther than this from any town, a place has no name
+
+
+@functools.lru_cache(maxsize=1)
+def _towns() -> tuple[np.ndarray, list[str], list[str]]:
+    """Towns of more than 15,000 people (GeoNames, CC BY 4.0), shipped with the app so nothing is looked up online."""
+    with gzip.open(TOWNS, "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    rows = data["towns"]
+    at = np.array([[r[2], r[3]] for r in rows], np.float64) / data["scale"]
+    return at, [r[0] for r in rows], [r[1] for r in rows]
+
+
+def nearest(lat: float | None, lon: float | None, within_km: float = TOWN_KM) -> dict | None:
+    """A name for a position: the park or site it is in, else the nearest town within `within_km`. Worked out on
+    this computer from files that ship with the app; the position is sent nowhere."""
+    if lat is None or lon is None:
+        return None
+    park = find(lat, lon)
+    if park:
+        return {**park, "km": 0.0}
+    try:
+        at, names, countries = _towns()
+    except OSError:
+        return None
+    dy = np.radians(at[:, 0] - lat)
+    dx = np.radians(at[:, 1] - lon)
+    dx = (dx + np.pi) % (2 * np.pi) - np.pi
+    km = 6371.0 * np.hypot(dx * np.cos(np.radians((at[:, 0] + lat) / 2)), dy)
+    i = int(np.argmin(km))
+    if km[i] > within_km:
+        return None
+    return {"name": names[i], "kind": "town", "state": countries[i], "km": round(float(km[i]), 1)}

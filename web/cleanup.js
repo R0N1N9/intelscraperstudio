@@ -14,7 +14,7 @@ export function install(ctx) {
   async function whenDone(job) {
     c.busy = true; draw(); pollJobs(true);
     let j = job;
-    while (j && !['done', 'error', 'cancelled'].includes(j.status)) { await new Promise((r) => setTimeout(r, 700)); j = await api('/jobs/' + job.id).catch(() => null); }
+    while (j && !['done', 'error', 'cancelled', 'lost'].includes(j.status)) { await new Promise((r) => setTimeout(r, 700)); j = await api('/jobs/' + job.id).catch(() => null); }
     c.busy = false;
     return j;
   }

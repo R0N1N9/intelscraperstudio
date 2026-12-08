@@ -379,7 +379,7 @@ function dictation(btn, box) {
 }
 window.dictation = dictation;
 const SHAPE_OPTS = [['both', 'horizontal, and vertical reels too'], ['wide', 'horizontal only'], ['tall', 'vertical reels only']];
-const STYLE_OPTS = [['cinematic', 'cinematic music video'], ['vlog', 'vlog (music and camera sound take turns)'], ['raw', 'raw (no music)']];
+const STYLE_OPTS = [['trip', 'trip vlog (the best of every place, cut to one song)'], ['cinematic', 'cinematic music video'], ['vlog', 'vlog (music and camera sound take turns)'], ['raw', 'raw (no music)']];
 const LEN_OPTS = [[0, 'as long as the footage makes it'], [15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [120, '2 minutes'], [180, '3 minutes'], [300, '5 minutes'], [600, '10 minutes']];
 function autoHtml(c, id) {
   const span = +(c.story_span_days || 0), secs = +(c.story_seconds || 0);
@@ -387,7 +387,7 @@ function autoHtml(c, id) {
   return `<span class="auto-opts" id="${id}"><label>Made from <select class="input sm" data-use style="width:auto">${USE_OPTS.map(([v, l]) => `<option value="${v}" ${v === use ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label>One video from <select class="input sm" data-span style="width:auto">${SPAN_OPTS.map(([v, l]) => `<option value="${v}" ${v === span ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Length <select class="input sm" data-secs style="width:auto">${LEN_OPTS.map(([v, l]) => `<option value="${v}" ${v === secs ? 'selected' : ''}>${l}</option>`).join('')}${LEN_OPTS.some(([v]) => v === secs) ? '' : `<option value="${secs}" selected>${fmtDur(secs)}</option>`}</select></label>
     <label title="Horizontal film makes a widescreen video. Vertical film makes its own 9:16 reel.">Shape <select class="input sm" data-shapes style="width:auto">${SHAPE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_shapes || 'both') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label title="Cinematic: the song carries the video. Vlog: the camera’s own sound carries it, with music at the opening and the close. Raw: only what the camera heard.">Style <select class="input sm" data-style style="width:auto">${STYLE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_style || 'cinematic') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label title="Trip vlog: the best shot of every place, in the order it happened, cut to the sections and beats of one song, with a title, captions and credits. Cinematic: the song carries the video. Vlog: the camera’s own sound carries it, with music at the opening and the close. Raw: only what the camera heard.">Style <select class="input sm" data-style style="width:auto">${STYLE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (c.story_style || 'trip') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label style="display:inline-flex;gap:5px;align-items:center" title="Atmosphere under silent shots, a whoosh between scenes"><input type="checkbox" data-sfx ${c.story_sfx ? 'checked' : ''}> sound effects where they fit</label>
     <label style="display:inline-flex;gap:5px;align-items:center" title="The video’s title on the picture, landing where the song opens up, beside the subject or in the middle of a wide shot. The thumbnail is taken from that frame."><input type="checkbox" data-title ${['title', 'both'].includes(c.story_words) ? 'checked' : ''}> title</label>
     <label style="display:inline-flex;gap:5px;align-items:center" title="Closes the video with when and where it was shot and the music credits, over the last shot"><input type="checkbox" data-outro ${c.story_outro ? 'checked' : ''}> outro with dates and music credits</label>
@@ -643,7 +643,7 @@ function jobRow(j, slim = false) {
   const busy = j.status === 'running' && !j.total;   // working, but there is nothing to count yet
   const left = timeLeft(j);
   const over = !['running', 'queued'].includes(j.status);
-  const right = j.paused && !over && !j.stopping ? (j.held ? 'paused' : 'pausing') : j.status === 'running' ? (j.stopping ? 'stopping' : busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : j.status === 'cancelled' ? 'cancelled' : 'done';
+  const right = j.paused && !over && !j.stopping ? (j.held ? 'paused' : 'pausing') : j.status === 'running' ? (j.stopping ? 'stopping' : busy ? 'working' : pct + '%') : j.status === 'queued' ? 'waiting' : j.status === 'error' ? 'problem' : j.status === 'lost' ? 'cut short' : j.status === 'cancelled' ? 'cancelled' : 'done';
   const act = over ? (slim ? '' : `<button class="jx" data-jdel="${j.id}" title="Remove from this list. Nothing it made is deleted." aria-label="Remove ${esc(j.title)} from the list">×</button>`)
     : j.stopping ? '' : `<button class="jx word" data-jpause="${j.id}" data-on="${j.paused ? 0 : 1}" title="${j.paused ? 'Carry on from where it stopped' : 'Waits at the next step. Tasks queued behind it run meanwhile; it takes its turn back when resumed.'}">${j.paused ? 'Resume' : 'Pause'}</button><button class="jx word" data-jcancel="${j.id}" title="${j.status === 'queued' ? 'Take it out of the queue' : 'Stops at the next step. What is already finished is kept.'}">${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>`;
   const text = j.status === 'done' ? summary(j) : j.paused && !over && !j.stopping ? (j.held ? `Paused${j.total ? ` at ${j.done} of ${j.total}` : ''}. Press Resume to carry on.` : j.status === 'queued' ? 'Will wait when its turn comes' : 'Pausing after the current step') : j.status === 'queued' ? (j.stopping ? 'Cancelling' : 'Waiting for the task before it to finish') : j.stopping ? 'Stopping after the current step' : j.message;
@@ -665,10 +665,10 @@ function drawJobs() {
   // the tray: what is running now, what finished in the last few seconds, and problems until you close them
   let tray = $('#jobTray');
   if (!tray) { tray = document.createElement('div'); tray.id = 'jobTray'; tray.className = 'job-tray panel'; tray.setAttribute('aria-live', 'polite'); document.body.append(tray); }
-  const recent = state.jobs.filter((j) => !dismissed.has(j.id) && ((j.status === 'done' && Date.now() / 1000 - j.finished < 8) || (j.status === 'error' && Date.now() / 1000 - j.finished < 600)));
+  const recent = state.jobs.filter((j) => !dismissed.has(j.id) && ((j.status === 'done' && Date.now() / 1000 - j.finished < 8) || (['error', 'lost'].includes(j.status) && Date.now() / 1000 - j.finished < 600)));
   const shown = current() === 'studio' ? [] : [...active, ...recent].slice(0, 4);
   tray.hidden = !shown.length;
-  tray.innerHTML = shown.map((j) => jobRow(j) + (j.status === 'error' ? `<button class="btn ghost sm" data-dismiss="${j.id}" style="align-self:flex-end">Close</button>` : '')).join('');
+  tray.innerHTML = shown.map((j) => jobRow(j) + (['error', 'lost'].includes(j.status) ? `<button class="btn ghost sm" data-dismiss="${j.id}" style="align-self:flex-end">Close</button>` : '')).join('');
   $$('[data-dismiss]', tray).forEach((b) => (b.onclick = () => { dismissed.add(b.dataset.dismiss); drawJobs(); }));
   wireJobs(tray);
   // beside the button that started it
@@ -1102,7 +1102,7 @@ function drawDetail() {
     try {
       let j = await api(`/clips/${c.id}/export`, { method: 'POST', body: { part: $('#cxPart').value, aspect: $('#cxShape').value } });
       out.textContent = 'Exporting…'; pollJobs(true);
-      while (!['done', 'error', 'cancelled'].includes(j.status)) { await new Promise((r) => setTimeout(r, 700)); j = await api('/jobs/' + j.id); }
+      while (!['done', 'error', 'cancelled', 'lost'].includes(j.status)) { await new Promise((r) => setTimeout(r, 700)); j = await api('/jobs/' + j.id); }
       delete state.cxBusy[c.id];
       if (j.status !== 'done') { toast(j.error || 'The export stopped before it finished.'); if (here()) { $('#cxOut').textContent = j.error || 'Stopped before it finished.'; $('#cxGo').disabled = false; } return; }
       state.cxDone[c.id] = j.result; toast('Clip exported');
@@ -2560,7 +2560,7 @@ async function pollJobs(soon = false) {
     const finished = [...lastRunning].filter((id) => !running.has(id));
     if (finished.length) {
       await Promise.all([refreshShoots(), refreshTracks(), refreshStories(), refreshStatus()]);
-      finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : j.status === 'cancelled' ? `Stopped: ${j.title}` : summary(j)); });
+      finished.forEach((id) => { const j = state.jobs.find((x) => x.id === id); if (j) toast(j.status === 'error' ? `Problem: ${j.error}` : j.status === 'lost' ? `${j.title}: ${j.error}` : j.status === 'cancelled' ? `Stopped: ${j.title}` : summary(j)); });
       if (state.sortAfterVision && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'vision' && x.status === 'done'))) { state.sortAfterVision = false; api('/photos/sort', { method: 'POST' }).then(() => pollJobs(true)).catch(() => {}); }
       if (state.listenAfterSpeech && finished.some((id) => state.jobs.find((x) => x.id === id && x.kind === 'speech' && x.status === 'done'))) { state.listenAfterSpeech = false; api('/speech/listen', { method: 'POST', body: {} }).then(() => pollJobs(true)).catch(() => {}); }
       if ((current() === 'photos' && $('#photoGrid')) || current() === 'editor' || current() === 'script') { /* keep unsaved work on screen */ } else if (current() !== 'review') render[current()](); else render.review();

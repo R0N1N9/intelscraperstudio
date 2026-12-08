@@ -1,11 +1,14 @@
 """Background jobs (imports, analysis) with progress the UI can poll."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 import traceback
 import uuid
 from typing import Callable
+
+from . import config
 
 _jobs: dict[str, dict] = {}
 _stop: set[str] = set()
@@ -15,7 +18,43 @@ _turn = threading.Condition(_lock)
 # A paused job steps aside: the next one in line runs, and the paused one takes its place back when resumed.
 _owner: dict[str, str | None] = {"footage": None, "music": None}
 _line: dict[str, list[str]] = {"footage": [], "music": []}     # jobs wanting a turn, in the order they were submitted
-FINISHED = ("done", "error", "cancelled")
+FINISHED = ("done", "error", "cancelled", "lost")
+_recalled: set[str] = set()     # app folders whose note of unfinished jobs has been read
+
+
+def _note() -> None:
+    """Write down which jobs are waiting or running (lock held), so a restart can say what it cut short."""
+    try:
+        going = [{k: j[k] for k in ("id", "kind", "title", "started")} for j in _jobs.values() if j["status"] not in FINISHED]
+        (config.app_dir() / "jobs.json").write_text(json.dumps(going), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _recall() -> None:
+    """Once after a start: a job that was waiting or running when the app stopped is listed as lost, so it can be
+    started again instead of being waited for."""
+    try:
+        home = config.app_dir()
+    except OSError:
+        return
+    with _lock:
+        if str(home) in _recalled:
+            return
+        _recalled.add(str(home))
+        try:
+            was = json.loads((home / "jobs.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for j in was if isinstance(was, list) else []:
+            if not isinstance(j, dict) or not j.get("id") or j["id"] in _jobs:
+                continue
+            say = "The app stopped while this was going. Start it again."
+            _jobs[str(j["id"])] = {"id": str(j["id"]), "kind": str(j.get("kind") or ""), "title": str(j.get("title") or "A task"),
+                                   "status": "lost", "done": 0, "total": 0, "stopping": False, "paused": False, "held": False,
+                                   "paused_for": 0.0, "paused_at": None, "message": say, "result": None, "error": say,
+                                   "started": float(j.get("started") or 0), "run_started": None, "finished": time.time()}
+        _note()
 
 
 class Cancelled(Exception):
@@ -28,9 +67,11 @@ def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]]
            "paused": False, "held": False, "paused_for": 0.0, "paused_at": None,  # paused = asked to wait; held = waiting right now
            "message": "Waiting to start", "result": None, "error": None, "started": time.time(), "run_started": None, "finished": None}
     line = _line[pool]
+    _recall()
     with _lock:
         _jobs[jid] = job
         line.append(jid)
+        _note()
 
     def take() -> None:
         """Wait for this job's turn (lock held). A paused job lets the ones behind it go first."""
@@ -112,6 +153,7 @@ def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]]
             with _lock:
                 _stop.discard(jid)
                 give()
+                _note()
 
     threading.Thread(target=run, name=f"job-{jid}", daemon=True).start()
     with _lock:
@@ -119,12 +161,14 @@ def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]]
 
 
 def get(jid: str) -> dict | None:
+    _recall()
     with _lock:
         j = _jobs.get(jid)
         return dict(j) if j else None
 
 
 def recent(limit: int = 20) -> list[dict]:
+    _recall()
     with _lock:
         js = sorted(_jobs.values(), key=lambda j: -j["started"])[:limit]
         return [dict(j) for j in js]

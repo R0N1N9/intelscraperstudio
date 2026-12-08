@@ -46,7 +46,8 @@ def _defaults() -> dict:
         "layout": "new",             # the menu: "new" = five sections with tabs, "classic" = every screen listed
         "defaults_v": 0,             # which round of changed defaults this setup has been moved to
         "story_shapes": "both",      # both | wide | tall: which shapes automatic videos are made in
-        "story_style": "cinematic",  # cinematic | vlog | raw: how much the music carries an automatic video
+        "story_style": "trip",      # trip | cinematic | vlog | raw: how a video is cut when you do not say
+        "trip_style": True,         # written with the first save, so the step up from "cinematic" below happens once
         "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other
@@ -123,6 +124,9 @@ def load() -> dict:
                 # settings saved before cuts followed the song's energy held the old default; a later choice is kept
                 if "engage" not in raw and raw.get("music_sync") == "tight":
                     cfg["music_sync"] = "energy"
+                # the same for the style: settings saved before the trip vlog existed held the old default
+                if "trip_style" not in raw and raw.get("story_style") == "cinematic":
+                    cfg["story_style"] = "trip"
             except (json.JSONDecodeError, OSError):
                 pass
         return cfg

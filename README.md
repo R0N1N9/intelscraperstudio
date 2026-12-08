@@ -385,6 +385,55 @@ it before you paste it if that matters.
   are at each distance, and the new version's notes say what was used.
 - **Show files and sources** opens the video and up to four folders of the clips it was cut from.
 
+### Trip vlog: the style videos are cut in
+
+*Trip vlog* is the style a video is cut in unless you choose another (Settings, or *Style* in Find & build).
+It works from what the library already knows about each file; no AI is asked and nothing is sent anywhere. The
+same footage and song always give the same edit. Cinematic, vlog and raw are still in the same list, and
+videos made before keep the style they were made in.
+
+- **It chooses.** About 55% of the screen time is camera film, 20–25% drone and the rest photos. Most files
+  stay out. A subject is shown once (look-alike frames count as one subject); only a quick run of photos may
+  return to one. RAW photos, clips of the other shape (a sideways phone clip in a horizontal video) and
+  stretches with a whip-pan or a blur inside are left out.
+- **A camera whose steadiness cannot be read** (every clip reads the same, or zero) is scored on focus and
+  light instead, and clips turned down only for that reading are back in. Your own *reject* always stands.
+- **Order.** Shots are grouped by place, then by time. A camera or phone whose clock was off is lined up with
+  the device whose files carry a position: the shift (in half hours, up to 14 h) that brings the most of its
+  files beside the other device's. The plan's notes say what was shifted. Each place opens on its best view
+  from the air, then goes wide, medium, detail. Two views from the air follow one another only when the angle
+  differs, and a place does not end on one when anything else fits.
+- **The song.** One song from your library carries the video. The first photos of the trip open it, four beats
+  each. The first chorus or drop gets the first view from the air with the title. Later sections take one or
+  two places each; the song's strongest section gets the biggest part of the trip when there are places enough
+  to go round, otherwise the places follow one another for as long as each has footage. The last section ends
+  on the strongest calm shot, held. Drone shots are 8 beats (12 in the light around sunrise or sunset), camera
+  shots 4 or 8, photos 2 beats in runs of 3 to 6. Every section's beats add up exactly.
+- **Cuts land on the beat.** Each cut is put on the frame nearest its beat, counted from the start of the
+  video, so nothing drifts. Rendering now writes exactly that many frames for every shot of every style;
+  before, each shot could run a frame long and thirty cuts put the picture a tenth of a second behind.
+- **Sound.** The song comes in at once when it starts at its beginning and goes out softly; camera sound sits
+  under it. The mix is levelled to about −13 LUFS with peaks under −1 dBTP.
+- **Words.** The title (14 characters shows large) on the first drop, one caption a scene at most with the
+  place and the date, and credits over the last shot: places, dates, and "Music: title — artists". Captions
+  off: `"words": "none"`.
+- **When it cannot.** With too little footage (or enough for less than half the length asked for) or no song
+  in the library, the standard cut is made instead and the video's notes say why.
+- **Not done yet.** The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
+  up from the footage alone, which needs one device with positions. A clip filmed sideways is left out rather
+  than turned. Town names are used in captions and credits only; the library's *place* filter still lists
+  national parks.
+- **In the plan.** Every shot carries `why`, `score`, `dup_group`, `section`, `beats`, `frames` and `place`;
+  `plan.trip` holds the mix, the clock shifts, and each section with its beats.
+- **Place names** come from two lists that ship with the app: the national parks and 34,000 towns (GeoNames
+  `cities15000`, CC BY 4.0, geonames.org). Nothing is looked up online. A spot more than 40 km from any town
+  on the list has no name.
+
+Also fixed along the way: `/api/find/story` plans inside the job instead of holding the request; a cut sent to
+`/api/cut` falls into scenes by when and where it was filmed (or by a `scene` name per shot) instead of one
+scene; and a task that was waiting or running when the app stopped is listed afterwards as *cut short*, so it
+can be started again.
+
 ### Shaped as a story
 
 - On by default (*Shape each video as a story* in Settings). Each scene opens on a wide or aerial shot when it
@@ -471,7 +520,7 @@ it before you paste it if that matters.
 - **Song search.** Wherever a video's song is chosen (Quick recut, the editor, Tribute), type part of a name
   and pick from the matches.
 - **Shape, style and sound effects** for automatic videos sit in the same bar: horizontal and vertical reels
-  (default), horizontal only or vertical 9:16 reels only; cinematic music video, vlog (camera sound, music at
+  (default), horizontal only or vertical 9:16 reels only; trip vlog (default, see below), cinematic music video, vlog (camera sound, music at
   the opening and close) or raw (no music); and sound effects where they fit. Find & build has the same Style.
 - **Automatic videos** (Studio, top of the Music library, and in the index and import dialogs): *One video from* each
   shoot, or footage within a day, 3 days, a week, 2 weeks or a month, a *Length*, and *Made from*: video

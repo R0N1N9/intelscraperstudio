@@ -933,7 +933,7 @@ class FindStoryIn(BaseModel):
     types: dict | None = None           # how often each sort of shot shows up, 0-100: {landscape: 50, still: 0, ...}
     shape: str | None = None            # split (a wide video and a vertical one) | mix | wide | tall; None = mix
     amount: str | None = None           # how much music: breaks | full | little | none; None = as set in Settings
-    style: str | None = None            # cinematic | vlog | raw: sets how much music when `amount` is left out
+    style: str | None = None            # trip | cinematic | vlog | raw; None = as set in Settings (a trip vlog, unless you chose another)
     outro: bool | None = None           # close with the dates and the music credits; None = as set in Settings
     bars: bool | None = None            # cinema bars; None = as set in Settings
     words: str | None = None            # words on the picture: none | title | stamps | both; None = as set in Settings
@@ -993,6 +993,27 @@ def find_story(body: FindStoryIn):
         raise HTTPException(400, f"words must be one of {', '.join(story.WORDS)}")
     if body.amount not in (None, *story.MUSIC_AMOUNTS):
         raise HTTPException(400, f"amount must be one of {', '.join(story.MUSIC_AMOUNTS)}")
+    if body.style is not None and body.style not in story.STYLES:
+        raise HTTPException(400, f"style must be one of {', '.join(story.STYLES)}")
+    # the trip vlog: asked for by name, or the style in Settings when nothing in the request sets the cut another way
+    plain = not any((body.prompt and body.prompt.strip(), body.generate, body.photo_seconds, body.sync, body.songs, body.mix is not None,
+                     body.types, body.amount, body.mode, body.speed, body.shutter, body.music is False, body.music_in, body.music_out,
+                     body.sfx, body.bars, body.outro is not None, body.shape not in (None, "split")))
+    if body.style == "trip" or (body.style is None and plain and config.load().get("story_style") == "trip"):
+        with db.session() as con:
+            if not any(con.execute(f"SELECT 1 FROM clips WHERE id IN ({','.join('?' * len(body.ids[i:i + 500]))}) LIMIT 1",
+                                   body.ids[i:i + 500]).fetchone() for i in range(0, len(body.ids), 500)):
+                raise HTTPException(400, "None of those clips are in the library any more")
+        from . import trip
+
+        def trip_work(progress):    # choosing the shots opens the clips, so it runs in the job, not in the request
+            progress(0, 0, "Choosing the shots")
+            plan_ = trip.plan_or(lambda: story.plan_story(None, body.seconds, body.music, body.track_id, clip_ids=body.ids, title=title,
+                                                          words=body.words),
+                                 clip_ids=body.ids, target=body.seconds, track_id=body.track_id, title=title, captions=body.words != "none",
+                                 shape=body.shape if body.shape in ("wide", "tall") else None)
+            return story.render_story(plan_, progress)
+        return jobs.submit("story", f"Video · {title}", trip_work)
     if body.style is not None:
         try:
             how = story.style_amount(body.style)
@@ -1271,6 +1292,13 @@ def make_story(sid: int, body: StoryIn | None = None):
         plan = story.plan_story(sid, body.seconds, body.music, body.track_id, mode=body.mode, use=body.use)  # fail fast
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if config.load().get("story_style") == "trip" and body.use is None and body.mode is None and body.music is not False:
+        from . import trip
+
+        def trip_work(progress):
+            progress(0, 0, "Choosing the shots")
+            return story.render_story(trip.plan_or(lambda: plan, shoot_id=sid, target=body.seconds, track_id=body.track_id), progress)
+        return jobs.submit("story", f"Video · {r['name']}", trip_work)
     return jobs.submit("story", f"Video · {r['name']}", lambda p: story.render_story(plan, p))
 
 
@@ -1646,6 +1674,7 @@ class SegIn(BaseModel):
     speed: float = 1   # 1 = as filmed, 0.5 = half speed, 2 = double; a quarter to four times
     words: list[dict] | None = None   # words set on this shot: {text, role, place, at, hold}
     pin: bool = False                 # always keep this shot when the cut is reworked
+    scene: str | None = None          # the scene this shot belongs to; shots that follow one another with the same name are one scene
 
 
 class StoryEditIn(BaseModel):
@@ -1727,7 +1756,7 @@ def story_full_plan(story_id: int):
     for c in clips:
         c["final"] = _eff(c)
         c["usable"] = c["status"] == "analyzed" and Path(c.pop("path")).exists() and (
-            c["kind"] == "video" or c["src_name"].lower().endswith(tuple(story.PHOTO_OK)))
+            c["kind"] == "video" or (c["src_name"] or "").lower().endswith(tuple(story.PHOTO_OK)))
     return {"story": {k: st[k] for k in ("id", "shoot_id", "title", "path", "duration")}, "plan": st["plan"],
             "clips": clips}
 
