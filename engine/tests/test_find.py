@@ -541,6 +541,22 @@ def test_find_by_place_on_the_map_and_time_of_year(home):
     assert both["total"] == got["total"] + 1 and len(both["boxes"]) == 2 and both["title"].startswith("Atlanta + Big Sur")
     assert find.search(box=[[33.4, -84.8, 34.1, -84.0], [36, -123, 37, -121]])["total"] == both["total"]
     assert find.read_boxes("") == [] and len(find.read_boxes(box)) == 1
+    # more than fits: what cannot be used makes room first, and the rest is spread over the whole time, never cut short
+    from iss import story
+    was = story._usable
+    story._usable = lambda c: c["kind"] == "video"
+    try:
+        everything = find.search()
+        usable = [i for i in everything["items"] if i["usable"]]
+        assert 0 < len(usable) < everything["total"] and everything["left_out"] == 0
+        fits = find.search(limit=len(usable))
+        assert [i["id"] for i in fits["items"]] == [i["id"] for i in usable] and fits["left_out"] == everything["total"] - len(usable)
+        assert any("to make room" in n for n in fits["notes"])
+        few = find.search(limit=3)
+        assert len(few["items"]) == 3 and few["items"][0]["at"] == usable[0]["at"] and few["items"][-1]["at"] > usable[len(usable) // 2]["at"]
+        assert any("spread evenly" in n for n in few["notes"])
+    finally:
+        story._usable = was
     for bad in ("1,2,3", "40,-84,30,-80", "a,b,c,d"):
         with pytest.raises(ValueError):
             find.search(box=bad)

@@ -444,7 +444,7 @@ def map_points(months=None, cell: float = 0.01, within=None) -> dict:
 
 
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
-           kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None,
+           kind: str | None = None, limit: int = 3000, today: date | None = None, sort: str | None = None,
            around: str | None = None, box=None, months=None, place: str | None = None, within=None,
            park: str | None = None, weekdays=None, fps: float | None = None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day.
@@ -572,8 +572,29 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         else:
             pool = sorted(matched, key=lambda c: (-why[c["id"]][0], c["recorded_at"] or ""))
 
-    from . import story
-    sorts = story.shot_types(pool[:max(1, limit)])
+    from . import photo, story
+    # More than fits on the page: what cannot go into a video anyway makes room first, so that everything that can,
+    # from the whole of the time chosen, is shown. Only then is the rest thinned, evenly through time, never cut short.
+    limit = max(1, limit)
+    if len(pool) > limit:
+        full = len(pool)
+        is_raw = lambda c: c["kind"] == "photo" and Path(c.get("src_name") or c.get("path") or "").suffix.lower() in photo.RAW  # noqa: E731
+        for what, test in (("RAW photos", is_raw), ("photos that are blurred or look like a better one", lambda c: c["kind"] == "photo" and not story._usable(c)),
+                           ("videos that cannot be used", lambda c: c["kind"] == "video" and not story._usable(c))):
+            if len(pool) <= limit:
+                break
+            rest = [c for c in pool if not test(c)]
+            if len(rest) < len(pool):
+                notes.append(f"{len(pool) - len(rest)} {what} are not shown, to make room for everything else from the time chosen")
+                pool = rest
+        if len(pool) > limit:
+            n = len(pool)
+            pool = [pool[int(k * n / limit)] for k in range(limit)]
+            notes.append(f"{n - limit} more are not shown: {limit} fit on the page, spread evenly over the whole time chosen. Narrow the time, or pick a camera, to see them all")
+        left_out = full - len(pool)
+    else:
+        left_out = 0
+    sorts = story.shot_types(pool)
     items = [{"id": c["id"], "kind": c["kind"], "shoot_id": c["shoot_id"], "shoot": c.get("shoot"), "name": c["src_name"],
               "camera": c["camera"] or "Unknown camera", "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
@@ -605,15 +626,22 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
             if c.get("dhash") and b.get("dhash") and c["kind"] == b["kind"] and analyze.hamming(c["dhash"], b["dhash"]) <= 10:
                 head[max(top(c["id"]), top(b["id"]))] = min(top(c["id"]), top(b["id"]))
     sizes = Counter(top(c["id"]) for c in pool)
+    from . import sorting
+    sets: dict[int, list[dict]] = {}
+    for c in pool:
+        if sizes[top(c["id"])] > 1:
+            sets.setdefault(top(c["id"]), []).append(c)
+    shown = {sorting.set_pick(g)["id"] for g in sets.values()}       # the one of each set to show: from its middle, well composed
     for it in items:
         it["alike"] = top(it["id"]) if sizes[top(it["id"])] > 1 else None
+        it["alike_pick"] = it["id"] in shown
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
             "around": bool(around_used), "box": list(box) if box else None, "boxes": [list(b) for b in boxes], "outside_box": outside_box, "within": within, "months": months,
             "devices": cams, "total": len(items), "videos": sum(1 for i in items if i["kind"] == "video"),
             "photos": sum(1 for i in items if i["kind"] == "photo"), "usable": sum(1 for i in items if i["usable"]),
             "shoots": len({i["shoot_id"] for i in items}), "by_device": dict(by_cam.most_common()),
-            "items": items[:max(1, limit)], "notes": notes, "content_search": vision.ready(), "unindexed": unindexed,
+            "items": items, "left_out": left_out, "notes": notes, "content_search": vision.ready(), "unindexed": unindexed,
             "shot_types": story.SHOT_TYPES, "shot_motion": story.SHOT_MOTION,
             "title": " · ".join(x for x in ((place or "Chosen area") if box else None, (when or {}).get("label"),
                                             _months_label(months) if months else None, subject.capitalize() if subject else None,

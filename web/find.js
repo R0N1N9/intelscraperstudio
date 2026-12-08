@@ -158,7 +158,7 @@ export function install(ctx) {
       st.on = e.target.checked;
       if (st.on && !st.lanes.length && !st.cuts.length) {
         const id = /^\d+$/.test($('#fdMusic')?.value || '') ? +$('#fdMusic').value : null;   // the song already chosen above starts on the timeline
-        const asked = +$('#fdLen')?.value || 0;
+        const asked = lenSecs($('#fdLen')?.value) || 0;
         if (id && trackOf(id) && !asked) stWhole(id);       // no length asked for: the whole song, with the cuts marked on it
         else {
           st.total = asked || st.total || 60;
@@ -319,7 +319,7 @@ export function install(ctx) {
       try {
         const st0 = f.st || {};
         const songs = st0.on && st0.lanes?.length ? [...new Set(st0.lanes.map((x) => x.track_id))] : /^\d+$/.test($('#fdMusic')?.value || '') ? [+$('#fdMusic').value] : null;
-        const r = await api('/find/brief', { method: 'POST', body: { ids: [...f.picked], wish: b.wish, seconds: +$('#fdLen').value || null, songs } });
+        const r = await api('/find/brief', { method: 'POST', body: { ids: [...f.picked], wish: b.wish, seconds: lenSecs($('#fdLen').value) || null, songs } });
         b.prompt = r.prompt; b.res = null; b.err = '';
         b.info = `${plural(r.clips, 'item')}, ${plural(r.songs, 'song')}, ${r.chars.toLocaleString()} characters${r.left_out ? `; the ${r.left_out} lowest-scored were left out to keep it a comfortable length` : ''}`;
         drawBrief();
@@ -433,7 +433,9 @@ export function install(ctx) {
         <div id="fdView"></div>
         <div class="fd-form">
           <div class="field"><label for="fdTitle">Title</label><input class="input" id="fdTitle" maxlength="120" value="${esc(f.title ?? r.title)}"></div>
-          <div class="field"><label for="fdLen">Length</label><select class="input" id="fdLen">${[['', 'Automatic'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [180, '3 minutes'], [300, '5 minutes']].map(([v, l]) => `<option value="${v}" ${String(f.seconds || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label for="fdLen">How long</label><input class="input" id="fdLen" list="fdLens" autocomplete="off" value="${f.seconds ? lenText(+f.seconds) : ''}" placeholder="Automatic, or 45 · 1:30 · 3 min" title="How long the video is. Type seconds (45), minutes and seconds (1:30) or minutes (3 min): anything from 5 seconds to 30 minutes. Empty: the app decides from the footage and the song."><datalist id="fdLens">${['0:15', '0:30', '0:45', '1:00', '1:30', '2:00', '3:00', '5:00', '10:00'].map((v) => `<option value="${v}">`).join('')}</datalist>
+            <input type="range" id="fdLenBar" min="0" max="${LEN_STOPS.length}" step="1" value="${lenStop(+f.seconds || 0)}" aria-label="How long the video is" style="width:100%;margin-top:6px">
+            <span class="dim" id="fdLenSay" style="font-size:12px">${lenSay(+f.seconds || 0)}</span></div>
           <div class="field"><label for="fdMusic">Music</label><select class="input" id="fdMusic">
             <option value="auto">Pick a song for me</option><option value="none" ${f.music === 'none' ? 'selected' : ''}>No music</option>
             <optgroup label="Compose a new atmospheric track">${Object.entries(ctx.VIBES).map(([k, n]) => `<option value="gen:${k}" ${f.music === 'gen:' + k ? 'selected' : ''}>New ${n.toLowerCase()} track</option>`).join('')}</optgroup>
@@ -476,7 +478,7 @@ export function install(ctx) {
         <div data-jobs="story" hidden></div>
       </div>
       ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject && !r.around ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
-    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.style = $('#fdStyle').value; f.titleOn = $('#fdTitleOn').value; f.stamps = $('#fdStamps').checked; f.words = f.titleOn === 'none' ? (f.stamps ? 'stamps' : 'none') : (f.stamps ? 'both' : 'title'); f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.outro = $('#fdOutro').checked; f.bars = $('#fdBars').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
+    const keep = () => { f.title = $('#fdTitle').value; f.seconds = lenSecs($('#fdLen').value) || ''; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.style = $('#fdStyle').value; f.titleOn = $('#fdTitleOn').value; f.stamps = $('#fdStamps').checked; f.words = f.titleOn === 'none' ? (f.stamps ? 'stamps' : 'none') : (f.stamps ? 'both' : 'title'); f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.outro = $('#fdOutro').checked; f.bars = $('#fdBars').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
     ctx.mixWire('fdMix');
     // Picking: a click toggles one; Shift or Ctrl and a click selects everything between it and the last one clicked;
     // pressing and dragging across pictures puts them all in (or takes them all out, if the first one was in).
@@ -503,8 +505,9 @@ export function install(ctx) {
     const set = (ids) => { keep(); f.picked = new Set(ids); drawResults(); };
     $('#fdAll').onclick = () => set(r.items.filter((i) => i.usable).map((i) => i.id));
     $('#fdNone').onclick = () => set([]);
-    // Of pictures that look alike (the same subject against the same background), only the best-scored one.
-    const oneEach = (items) => { const seen = new Set(); return [...items].sort((x, y) => (y.score || 0) - (x.score || 0)).filter((i) => { if (i.alike == null) return true; if (seen.has(i.alike)) return false; seen.add(i.alike); return true; }); };
+    // Of pictures that look alike (the same subject against the same background), only one: the app's pick, from the
+    // middle of the set and well composed (if that one is not among them, the best-scored of those that are).
+    const oneEach = (items) => { const seen = new Set(); return [...items].sort((x, y) => (y.alike_pick ? 1 : 0) - (x.alike_pick ? 1 : 0) || (y.score || 0) - (x.score || 0)).filter((i) => { if (i.alike == null) return true; if (seen.has(i.alike)) return false; seen.add(i.alike); return true; }); };
     const best = (kind) => { const of = oneEach(r.items.filter((i) => i.usable && i.kind === kind)); return of.slice(0, Math.max(Math.min(3, of.length), Math.ceil(of.length / 3))).map((i) => i.id); };
     $$('[data-best]', el).forEach((b) => (b.onclick = () => set(b.dataset.best === 'both' ? [...best('video'), ...best('photo')] : best(b.dataset.best))));
     $('#fdAlike').onclick = () => set(oneEach(r.items.filter((i) => f.picked.has(i.id))).map((i) => i.id));
@@ -550,6 +553,16 @@ export function install(ctx) {
     // only the choices that apply to the style show: a trip vlog lays its own cuts and music onto the song
     const byStyle = () => { const trip = $('#fdStyle').value === 'trip'; $$('.only-trip', $('#fdBuild')).forEach((x) => (x.hidden = !trip)); $$('.only-classic', $('#fdBuild')).forEach((x) => (x.hidden = trip)); };
     byStyle(); $('#fdStyle').addEventListener('change', byStyle);
+    $('#fdLen').addEventListener('change', (e) => {       // shown back as minutes and seconds, so what was understood is plain
+      const s = lenSecs(e.target.value);
+      if (e.target.value.trim() && !s) toast('Type a length such as 45, 1:30 or 3 min; left empty, the app decides');
+      e.target.value = s ? lenText(s) : '';
+      $('#fdLenBar').value = lenStop(s); $('#fdLenSay').textContent = lenSay(s);
+    });
+    $('#fdLenBar').addEventListener('input', (e) => {     // the slider and the box say the same thing
+      const s = +e.target.value ? LEN_STOPS[+e.target.value - 1] : 0;
+      $('#fdLen').value = s ? lenText(s) : ''; $('#fdLenSay').textContent = lenSay(s);
+    });
     window.dictation($('#fdMic'), $('#fdAsk'));
     $('#fdTitleOn').onchange = async (e) => { const v = e.target.value; if (v === 'none') return; try { await api('/config', { method: 'PUT', body: { title_size: v } }); if (state.status?.config) state.status.config.title_size = v; } catch (err) { toast(err.message); } };
     for (const [id, key, num] of [['fdFps', 'story_fps', true], ['fdMusicality', 'story_musicality', false]]) {
@@ -625,6 +638,21 @@ export function install(ctx) {
           <button type="button" class="btn sm key" id="fdEverything" style="align-self:flex-start">Show everything in the library</button>
           <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">From <input class="input" type="date" id="fdFrom" value="${esc(f.start || '')}" style="width:auto"> to <input class="input" type="date" id="fdTo" value="${esc(lastDay)}" style="width:auto"></span></div></div></div>`;
   }
+  // A length as typed: "45" and "45s" are seconds, "1:30" minutes and seconds, "3 min" or "2m 15s" minutes. Kept to
+  // what a video can be (5 seconds to 30 minutes); nothing, or anything unreadable, is 0: the app decides.
+  function lenSecs(v) {
+    const t = String(v || '').trim().toLowerCase(); let s = 0, m;
+    if (!t) return 0;
+    if ((m = t.match(/^(\d+):(\d{1,2})$/))) s = +m[1] * 60 + +m[2];
+    else if ((m = t.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?)?$/))) s = +m[1];
+    else if ((m = t.match(/^(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?)(?:\s*(\d+)\s*(s|sec|secs|seconds?)?)?$/))) s = +m[1] * 60 + (+m[3] || 0);
+    return s ? Math.round(Math.max(5, Math.min(1800, s))) : 0;
+  }
+  // The slider's stops: far left is "the app decides", then steps that are fine where videos are short and wide where long.
+  const LEN_STOPS = [10, 15, 20, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300, 420, 600, 900, 1200, 1800];
+  const lenStop = (s) => (s ? 1 + LEN_STOPS.reduce((best, v, k) => (Math.abs(v - s) < Math.abs(LEN_STOPS[best] - s) ? k : best), 0) : 0);
+  const lenSay = (s) => (!s ? 'Automatic: as long as the footage and the song make it' : s < 60 ? `${s} seconds` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`);
+  const lenText = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
   // Several places at once: each box drawn on the map, or city found by name, is kept until it is taken off. `f.box`
   // still reads as the first of them (and setting it to nothing clears them all), for everything that only asks "is there one".
   delete f.box; f.boxes = [];

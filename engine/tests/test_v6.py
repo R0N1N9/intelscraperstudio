@@ -263,3 +263,21 @@ def test_a_set_someone_walks_through_keeps_the_whole_person_and_plays_as_the_wal
         seen[k] = frame(-3)
     gone = story.plan_on_cuts(vids + list(burst.values()), quick, lanes, total=30, title="Walk", photos="fast")
     assert not [s for s in _shots(gone) if s["clip_id"] in burst.values()] and any("left out" in n for n in gone["notes"])
+
+
+def test_the_photo_shown_for_a_set_comes_from_its_middle_and_is_well_composed():
+    from iss import sorting
+
+    def p(i, score=80, comp=60, notes=()):
+        return {"id": i, "recorded_at": f"2026-01-01T10:00:{i:02d}", "score": score, "aesthetic": None,
+                "metrics": {"composition": comp, "composition_notes": list(notes)}}
+    # the best-scored frames are the first and the last: neither is taken while a middle one will do
+    g = [p(1, 95), p(2), p(3), p(4), p(5), p(6, 95)]
+    assert sorting.set_pick(g)["id"] in (3, 4) and [c["id"] for c in sorting.middle_of(g)] == [2, 3, 4, 5]
+    assert sorting.set_pick([p(1, 95), p(2), p(3, 95)])["id"] == 2
+    # in the middle, the better composed one wins, and one with the subject cut off never does
+    assert sorting.set_pick([p(1), p(2), p(3, comp=90), p(4, comp=40), p(5), p(6)])["id"] == 3
+    assert sorting.set_pick([p(1), p(2), p(3, 99, 99, ["Subject is cut off at the left edge"]), p(4), p(5), p(6)])["id"] == 4
+    # a blurred middle gives way to a sharp frame elsewhere in the set
+    assert sorting.set_pick([p(1), p(2, 30), p(3, 30), p(4)])["id"] in (1, 4)
+    assert sorting.set_pick([p(1), p(2, 90)])["id"] == 2

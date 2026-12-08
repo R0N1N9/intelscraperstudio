@@ -474,7 +474,9 @@ def keep_of_burst(burst: list[dict], look: bool = True) -> dict | None:
         frames = [_small(k["c"]["path"]) for k in burst]
         if all(f is not None for f in frames) and len({f.shape for f in frames}) == 1:
             if not burst_boxes(frames):          # nobody walks through it: a view taken several times over
-                return max(burst, key=lambda k: (k.get("q") or 0, -k["t"]))
+                from . import sorting
+                best = sorting.set_pick([k["c"] for k in burst])       # from the middle of the set, well composed
+                return next(k for k in burst if k["c"] is best)
             i = burst_frame(frames, lambda j, box: _half_sharp(burst[j]["c"]["path"], box))
             return burst[i] if i is not None else None
     return burst[len(burst) // 2]

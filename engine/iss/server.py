@@ -897,7 +897,7 @@ def clear_jobs():
 
 @app.get("/api/find")
 def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
-               kind: str | None = None, limit: int = 1500, around: str | None = None, box: str | None = None,
+               kind: str | None = None, limit: int = 3000, around: str | None = None, box: str | None = None,
                months: str | None = None, place: str | None = None, within: str | None = None, park: str | None = None,
                weekdays: str | None = None, fps: float | None = None, slow: bool = False):
     """`fps` keeps video filmed at that many frames a second or more; `slow` keeps what can play in slow motion (60 or more)."""

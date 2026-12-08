@@ -3566,13 +3566,20 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
             fam.sort(key=lambda c: (c.get("recorded_at") or "", c["id"]))
         # A set somebody walks through: the one kept is the frame with the whole person in it, nearest the middle; the
         # series is them walking in to that frame (or out from it), and never a frame they are not wholly in.
-        from . import trip
-        walks = 0
+        from . import sorting, trip
+        walks = middles = 0
         for cid, fam in list(series.items()):
             if len(fam) < 3:
                 continue
             frames = [trip._small(c["path"]) for c in fam]
             if any(f is None for f in frames) or len({f.shape for f in frames}) != 1 or not trip.burst_boxes(frames):
+                # nobody walks through it: the frame from the middle of the set, well composed, stands for it, and a
+                # run of quick cuts takes frames spaced through the set, leaving out its first and last
+                best = sorting.set_pick(fam)
+                del series[cid]
+                kept = [best if k["id"] == cid else k for k in kept]
+                series[best["id"]] = fam
+                middles += 1
                 continue
             got = trip.burst_walk(frames, lambda j, box: trip._half_sharp(fam[j]["path"], box))
             del series[cid]
@@ -3584,6 +3591,9 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
             kept = [hero if k["id"] == cid else k for k in kept]
             series[hero["id"]] = [fam[i] for i in got["walk"]]
             walks += 1
+        if middles:
+            kept_notes.append(f"{middles} {'set' if middles == 1 else 'sets'} of photos that look alike: the one shown is from the middle of the set, "
+                              "the best composed there, not its first or last frame")
         if walks:
             kept_notes.append(f"{walks} {'set' if walks == 1 else 'sets'} of photos with someone walking through: the frame kept has the whole person in it, "
                               "nearest the middle; in quick cuts the set plays as the walk in to that frame, or out from it")
@@ -3608,6 +3618,8 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
         if n >= 3:
             for c in sorted(free, key=lambda c: abs(pool.index(c) - aim)):
                 fam = series.get(c["id"], [])
+                if len(fam) >= n + 2 and c in fam[1:-1]:
+                    fam = fam[1:-1]         # room to spare: the first and last frames of the set stay out
                 if len(fam) >= n:
                     used[c["id"]] = used.get(c["id"], 0) + 1       # the series is spent
                     return [fam[round(k * (len(fam) - 1) / (n - 1))] for k in range(n)]       # first and last always: the walk ends (or starts) on the kept frame

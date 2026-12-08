@@ -51,7 +51,7 @@ INTEREST = (["a striking photo with a clear, interesting subject", "a dramatic, 
              "an award-winning photograph", "a photo of a rare, unusual moment"],
             ["a dull snapshot of nothing in particular", "a boring, ordinary photo", "a cluttered photo with no clear subject",
              "an accidental photo"])
-VERSION = 2             # raise when sorting learns something new, so the photos already sorted are sorted again once
+VERSION = 3             # raise when sorting learns something new, so the photos already sorted are sorted again once
 GENRE_NAMES = {"landscape": "Landscape", "portrait": "Portraits", "street": "Street", "wildlife": "Wildlife",
                "architecture": "Architecture", "aerial": "Aerial", "night sky": "Night sky", "macro": "Macro",
                "food": "Food", "other": "Other"}
@@ -140,6 +140,8 @@ def base_verdict(score: int | None) -> str:
 
 
 COMPOSITION_SHARE = 0.25
+ENDS_MARGIN = 15        # a first or last frame of a set is taken only when it beats every middle frame by this much
+MIDDLE_POINTS = 8       # what being in the very middle of a set is worth over being at the edge of its middle half
 
 
 def compose_missing(shoot_id: int) -> int:
@@ -164,11 +166,42 @@ def compose_missing(shoot_id: int) -> int:
 
 
 def _pick_value(c: dict) -> float:
-    v = float(c["score"] or 0) if c.get("aesthetic") is None else 0.5 * (c["score"] or 0) + 0.5 * c["aesthetic"]
-    comp = (c.get("metrics") or {}).get("composition")
+    v = float(c.get("score") or 0) if c.get("aesthetic") is None else 0.5 * (c.get("score") or 0) + 0.5 * c["aesthetic"]
+    comp = (c.get("metrics") if isinstance(c.get("metrics"), dict) else {}).get("composition")
     if comp is not None:
         v = (1 - COMPOSITION_SHARE) * v + COMPOSITION_SHARE * comp  # a level, well-placed frame wins between near-equals
-    return v - (50 if base_verdict(c["score"]) == "reject" else 0)  # a blurred frame never wins over a sharp one
+    return v - (50 if base_verdict(c.get("score")) == "reject" else 0)  # a blurred frame never wins over a sharp one
+
+
+def middle_of(g: list) -> list:
+    """The middle half of a set, in the order given (the order taken): where the subject has arrived and not yet
+    left. The first and last quarter are the walk in and the walk out. Sets of one or two are returned whole."""
+    n = len(g)
+    if n < 3:
+        return list(g)
+    return [x for i, x in enumerate(g) if 0.25 * n <= i + 0.5 <= 0.75 * n] or [g[n // 2]]
+
+
+def _cut_off(c: dict) -> bool:
+    m = c.get("metrics") if isinstance(c.get("metrics"), dict) else {}
+    return any("cut off" in n or "tight against the edge" in n for n in (m.get("composition_notes") or []))
+
+
+def set_pick(g: list[dict]) -> dict:
+    """The one photo of a set to show: from the middle of the set (never its first or last frames while a middle
+    one will do), not blurred, the subject not cut off or against an edge, and then the best composed, sharpest and
+    best looking, with the frame nearer the middle winning between near-equals."""
+    g = sorted(g, key=lambda c: (c.get("recorded_at") or "", c["id"]))
+    sharp = lambda cs: [c for c in cs if base_verdict(c.get("score")) != "reject"]  # noqa: E731
+    mid = middle_of(g)
+    ok = sharp(mid) or sharp(g) or mid
+    ok = [c for c in ok if not _cut_off(c)] or ok
+    centre = (len(g) - 1) / 2
+    near = lambda c: 1 - abs(g.index(c) - centre) / max(centre, 1)  # noqa: E731  1 in the middle of the set, 0 at its ends
+    best = max(ok, key=lambda c: (_pick_value(c) + MIDDLE_POINTS * near(c), -g.index(c)))
+    rest = [c for c in sharp(g) if c not in mid and not _cut_off(c)]
+    far = max(rest, key=_pick_value, default=None)      # a frame from the ends wins only when it is far the better picture
+    return far if far is not None and best in mid and _pick_value(far) > _pick_value(best) + ENDS_MARGIN else best
 
 
 def sort_shoot(shoot_id: int) -> dict:
@@ -224,8 +257,7 @@ def sort_shoot(shoot_id: int) -> dict:
 
     rows, sets = [], 0
     for g in groups.values():
-        g.sort(key=_pick_value, reverse=True)
-        pick = g[0]
+        pick = set_pick(g)
         for c in g:
             reasons = [r for r in (c["reasons"] or []) if not r.startswith(("Very similar to", "Similar to", "Best of"))]
             verdict, similar_to, set_id = base_verdict(c["score"]), None, None
