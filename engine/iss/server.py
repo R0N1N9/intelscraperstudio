@@ -121,6 +121,7 @@ async def _lifespan(_app):
     except Exception:
         pass
     print("  ready: the app is answering the page", flush=True)
+    threading.Thread(target=_self_check, daemon=True).start()
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
     yield
@@ -130,6 +131,7 @@ async def _lifespan(_app):
 app = FastAPI(title="intelscraperstudio", version=__version__, lifespan=_lifespan)
 
 
+_first = False
 _waiting: dict[int, tuple[float, str]] = {}     # calls from the page not yet answered: when each began and what it asked
 
 
@@ -153,6 +155,32 @@ def _stuck_watch() -> None:
             pass
 
 
+def _self_check() -> None:
+    """Just after start, the app asks itself for the page the way a browser would, and says whether it got it."""
+    import faulthandler
+    import urllib.request
+    time.sleep(1.0)
+    port = lifecycle._port
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    bad = []
+    for what, path in (("a question to the app", "/api/app"), ("the page", "/"), ("the page's script", "/app.js")):
+        t = time.monotonic()
+        try:
+            with opener.open(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"X-Self-Check": "1"}), timeout=10) as r:
+                n = len(r.read())
+            print(f"  self-check: {what} answered in {time.monotonic() - t:.2f} s ({n} bytes)", flush=True)
+        except Exception as e:  # noqa: BLE001
+            bad.append(what)
+            print(f"  self-check: {what} did NOT answer after {time.monotonic() - t:.1f} s: {type(e).__name__}: {e}", flush=True)
+    if bad:
+        print("  The app cannot serve its own page on this computer. What it is doing right now (send these lines):", flush=True)
+        try:
+            faulthandler.dump_traceback(all_threads=True)
+        except Exception:
+            pass
+        print(f"  This Python is {sys.version.split()[0]}. A pre-release Python is the usual cause: see README, Run it on Windows.", flush=True)
+
+
 class _Watch:
     """Times every call from the page without touching its answer (plain ASGI, so files and video stream as before)."""
 
@@ -163,7 +191,11 @@ class _Watch:
         if scope["type"] != "http":
             return await self.inner(scope, receive, send)
         path, t, key = scope.get("path") or "", time.monotonic(), id(scope)
-        watched = path.startswith("/api/") and not path.endswith(("/video", "/media", "/audio"))
+        watched = not path.endswith(("/video", "/media", "/audio"))
+        global _first
+        if not _first and not path.startswith("/api/") and not any(k == b"x-self-check" for k, _ in scope.get("headers") or []):
+            _first = True
+            print(f"  the browser asked for the page ({path})", flush=True)
         if watched:
             _waiting[key] = (t, f"{scope.get('method')} {path}")
         try:
