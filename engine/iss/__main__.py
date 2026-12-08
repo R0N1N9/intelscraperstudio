@@ -68,6 +68,11 @@ def main() -> None:
     if not getattr(args, "no_browser", False):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     print(f"intelscraperstudio is running at {url}  (to stop it: Quit in the app, or close this window)")
+    import faulthandler
+    import sys
+    # Until the app answers the page: every 15 seconds, say where start-up is waiting. Stopped once it is ready.
+    faulthandler.dump_traceback_later(15, repeat=True, file=sys.stderr)
+    print("  starting... (if this takes over 15 seconds, the lines that appear show where it is waiting: send them)", flush=True)
     lifecycle.serve(port)
 
 

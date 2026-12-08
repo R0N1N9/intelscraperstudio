@@ -57,6 +57,7 @@ def _watch_drives(stop: threading.Event) -> None:
 
 @asynccontextmanager
 async def _lifespan(_app):
+    print("  parts loaded, opening the library...", flush=True)
     db.init()
     try:    # cutting on the beat became the default: move a setup still on the old default over, once
         if int(config.load().get("sync_default") or 0) < 2:
@@ -114,6 +115,11 @@ async def _lifespan(_app):
             print(f"  start-up checks of the library took {time.monotonic() - t0:.1f} s (in the background)", flush=True)
     threading.Thread(target=_chores, daemon=True).start()
     threading.Thread(target=_stuck_watch, daemon=True).start()
+    try:
+        import faulthandler
+        faulthandler.cancel_dump_traceback_later()
+    except Exception:
+        pass
     print("  ready: the app is answering the page", flush=True)
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
