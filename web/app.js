@@ -415,6 +415,64 @@ async function startMusic(path) {
 
 // ------------------------------------------------------------ studio
 const render = {};
+// The year at a glance: one square a day, brighter the more was shot. Hover a day for what it holds and from which
+// camera; click it to open that day in Find & build.
+async function drawHeat() {
+  const box = $('#heatBox');
+  if (!box) return;
+  if (!state.heat || Date.now() - state.heat.at > 30000) { try { state.heat = { ...(await api('/calendar')), at: Date.now(), year: state.heat?.year }; } catch { return; } }
+  const h = state.heat, by = Object.fromEntries(h.days.map((d) => [d.day, d]));
+  if (!h.days.length || !$('#heatBox')) return;
+  const years = [...new Set(h.days.map((d) => +d.day.slice(0, 4)))].sort();
+  if (!years.includes(h.year)) h.year = years[years.length - 1];
+  const y = h.year, inYear = h.days.filter((d) => +d.day.slice(0, 4) === y);
+  const top = Math.max(1, ...inYear.map((d) => d.videos + d.photos));
+  const iso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const first = new Date(y, 0, 1), lead = (first.getDay() + 6) % 7;    // weeks start on Monday
+  let cells = '', months = '', lastM = -1;
+  for (let i = -lead; ; i++) {
+    const dt = new Date(y, 0, 1 + i);
+    if (dt.getFullYear() > y && (i + lead) % 7 === 0) break;
+    const col = Math.floor((i + lead) / 7) + 1, row = ((i + lead) % 7) + 1;
+    if (dt.getFullYear() !== y) continue;
+    if (dt.getMonth() !== lastM && dt.getDate() <= 7) { lastM = dt.getMonth(); months += `<span style="grid-column:${col}">${dt.toLocaleDateString(undefined, { month: 'short' })}</span>`; }
+    const d = by[iso(dt)], n = d ? d.videos + d.photos : 0;
+    const lvl = !n ? 0 : Math.min(4, 1 + Math.floor(3.999 * Math.sqrt(n / top)));
+    cells += `<i class="hm-c l${lvl}" style="grid-column:${col};grid-row:${row}" ${d ? `data-day="${d.day}" tabindex="0"` : ''}></i>`;
+  }
+  const sum = (k) => inYear.reduce((a, d) => a + d[k], 0);
+  box.hidden = false;
+  box.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">When you filmed</span><h2>${y}</h2></div>
+      <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="dim" style="font-size:12.5px">${plural(inYear.length, 'day')} · ${plural(sum('videos'), 'video')} · ${plural(sum('photos'), 'photo')} · ${fmtDur(sum('seconds'))} of film</span>
+      ${years.length > 1 ? years.map((yr) => `<button class="chip ${yr === y ? 'on' : ''}" data-hy="${yr}">${yr}</button>`).join('') : ''}</span></div>
+    <div class="hm-wrap"><div class="hm-months">${months}</div><div class="hm">${cells}</div></div>
+    <div class="dim" style="font-size:12px;display:flex;gap:6px;align-items:center">Less <i class="hm-c l0"></i><i class="hm-c l1"></i><i class="hm-c l2"></i><i class="hm-c l3"></i><i class="hm-c l4"></i> More · hover a day for what it holds, click it to open that day in Find &amp; build</div>
+    <div class="hm-tip" id="hmTip" hidden></div>`;
+  const tip = $('#hmTip');
+  const say = (el) => {
+    const d = by[el.dataset.day];
+    const src = Object.entries(d.sources).sort((a, b) => (b[1].videos + b[1].photos) - (a[1].videos + a[1].photos));
+    tip.innerHTML = `<b>${new Date(d.day + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</b>
+      <span>${plural(d.videos, 'video')}${d.seconds ? ` (${fmtDur(d.seconds)})` : ''} · ${plural(d.photos, 'photo')}</span>
+      ${src.map(([name, s]) => `<span class="dim">${esc(name)}: ${[s.videos ? plural(s.videos, 'video') : '', s.photos ? plural(s.photos, 'photo') : ''].filter(Boolean).join(', ')}</span>`).join('')}`;
+    tip.hidden = false;
+    const r = el.getBoundingClientRect(), b = box.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(b.width - tip.offsetWidth - 8, r.left - b.left - tip.offsetWidth / 2 + 6)) + 'px';
+    tip.style.top = (r.top - b.top - tip.offsetHeight - 8) + 'px';
+  };
+  $$('[data-day]', box).forEach((el) => {
+    el.onmouseenter = el.onfocus = () => say(el);
+    el.onmouseleave = el.onblur = () => (tip.hidden = true);
+    el.onclick = el.onkeydown = (ev) => {
+      if (ev.type === 'keydown' && ev.key !== 'Enter') return;
+      const next = new Date(el.dataset.day + 'T12:00'); next.setDate(next.getDate() + 1);
+      if (state.find) Object.assign(state.find, { start: el.dataset.day, end: iso(next), cal: el.dataset.day.slice(0, 7), res: null });
+      location.hash = 'find';
+    };
+  });
+  $$('[data-hy]', box).forEach((b) => (b.onclick = () => { h.year = +b.dataset.hy; drawHeat(); }));
+}
+
 render.studio = () => {
   const v = $('#v-studio');
   const s = state.status;
@@ -457,6 +515,7 @@ render.studio = () => {
     </div>
     <div class="stack">
       <div class="auto-bar" style="margin-bottom:10px"><b style="font-weight:500">Automatic videos</b><span id="stuAutoBox"></span><span class="dim" style="font-size:12px">Used by “Check for new files”, indexing and importing whenever they make videos.</span></div>
+      <div class="panel pad stack" id="heatBox" style="margin-bottom:12px" hidden></div>
       <div class="head"><h2>Your shoots</h2>${state.shoots.length ? `<a class="btn ghost sm" href="#review">Review clips</a>` : ''}</div>
       ${state.shoots.length ? `<div class="shoots">${state.shoots.map(shootCard).join('')}</div>` : `<div class="empty"><b>No shoots yet</b><span>Import a card or a folder of clips. intelscraperstudio copies and backs them up, then scores every clip.</span></div>`}
     </div>`;
@@ -466,6 +525,7 @@ render.studio = () => {
   $('[data-pick-footage]', v).onclick = async () => { const p = await pickFolder('Import a folder of clips', 'Choose a card, or any folder. Subfolders are included.'); if (p) startImport(p); };
   $('[data-pick-music]', v).onclick = async () => { const p = await pickFolder('Import a music folder', 'Choose the folder with songs you want to edit to.'); if (p) startMusic(p); };
   if ($('#stuAutoBox')) { $('#stuAutoBox').innerHTML = autoHtml(state.status?.config || {}, 'stuAuto'); autoWire('stuAuto'); }
+  drawHeat();
   $$('[data-shoot]', v).forEach((b) => (b.onclick = () => {   // straight to that shoot: its clips, or its photos when it has no video
     const s = state.shoots.find((x) => x.id === +b.dataset.shoot);
     state.sel = 0; state.psel = 0; state.filter = 'all'; state.pfilter = 'all';
@@ -1345,7 +1405,7 @@ async function albumsDialog() {
   list();
 }
 // Make a story longer or shorter: a slider for the length, then a new version is cut.
-function lengthDialog(id, now, title) {
+function lengthDialog(id, now, title, onDraft) {   // onDraft: the editor takes the new cut onto its timeline; nothing is rendered
   const bg = document.createElement('div');
   const top = Math.max(180, Math.ceil(now * 3 / 30) * 30), fmt = (t) => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}`;
   bg.className = 'modal-bg';
@@ -1374,6 +1434,7 @@ function lengthDialog(id, now, title) {
     go.disabled = Math.abs(v - now) < 1;
     $('[data-longer]', bg).hidden = v <= now + 1;
     go.textContent = v > now ? 'Extend to ' + fmt(v) : v < now ? 'Shorten to ' + fmt(v) : 'Make this version';
+    if (onDraft && !go.disabled) { $('[data-what]', bg).textContent = (v > now ? 'Longer: the best unused footage from that time (shot the same way, vertical or horizontal) comes onto the timeline where it belongs, then other good moments of the clips already in it.' : 'Shorter: the weakest shots leave the timeline (never the first or the last), then the rest are trimmed.') + ' It happens here in the editor; nothing is written until you press Render new version.'; return; }
     $('[data-what]', bg).textContent = go.disabled ? 'Drag to the length you want.' : v > now
       ? 'Longer: the best unused footage from that time is added, each shot where it belongs, then other good moments of the clips already in it. Only if that is still not enough do the shots run longer; the new version says what it found. This one stays.'
       : 'Shorter: the weakest shots are left out (never the first or the last), then the rest are trimmed. A new version is made; this one stays.';
@@ -1385,18 +1446,19 @@ function lengthDialog(id, now, title) {
   bg.onclick = (e) => { if (e.target === bg) close(); };
   go.onclick = async () => {
     go.disabled = true;
+    if (onDraft) { try { const d = await api(`/stories/${id}/length`, { method: 'POST', body: { draft: true, seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked, ...($('[data-side]', bg).value === 'days' ? { since: $('[data-since]', bg).value || null, until: $('[data-until]', bg).value || null } : { side: $('[data-side]', bg).value }) } }); close(); onDraft(d); } catch (e) { toast(e.message); go.disabled = false; } return; }
     try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked, ...($('[data-side]', bg).value === 'days' ? { since: $('[data-since]', bg).value || null, until: $('[data-until]', bg).value || null } : { side: $('[data-side]', bg).value }) } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
   };
   show(); r.focus();
 }
 window.lengthDialog = lengthDialog;
 // Regenerate: a fresh version of a video with the same song, in the order it was shot.
-function freshDialog(id, title) {
+function freshDialog(id, title, onDraft) {   // onDraft: the editor takes the new cut onto its timeline
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
   bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Regenerate" style="max-width:560px">
     <div class="head"><div class="t"><h2>Regenerate</h2><span class="dim" style="font-size:12.5px">${esc(title || '')}</span></div></div>
-    <span class="dim" style="font-size:12.5px">Makes a new version beside this one. The song, the shape and the look stay. Shots are put in the order they were filmed, earliest first.</span>
+    <span class="dim" style="font-size:12.5px">${onDraft ? 'Reworks the timeline here in the editor; nothing is written until you press Render new version.' : 'Makes a new version beside this one.'} The song, the shape and the look stay. Shots are put in the order they were filmed, earliest first.</span>
     <div class="stack" style="gap:6px">
       <label class="kind-row"><input type="radio" name="fr" value="cuts" checked><span><b>Freshen the cuts</b><small>The same footage. Strong, steady shots run a little longer, weaker ones shorter, and some clips show another good moment. The length stays what it is.</small></span></label>
       <label class="kind-row"><input type="radio" name="fr" value="more"><span><b>Bring in more from around that time</b><small>Adds the best unused footage shot near it, each where it belongs in time. The video gets longer.</small></span></label>
@@ -1408,6 +1470,7 @@ function freshDialog(id, title) {
   $('[data-cancel]', bg).onclick = close;
   bg.onclick = (e) => { if (e.target === bg) close(); };
   $('[data-ok]', bg).onclick = async () => {
+    if (onDraft) { try { const d = await api(`/stories/${id}/refresh`, { method: 'POST', body: { draft: true, how: $('[name="fr"]:checked', bg).value, hours: +$('[data-h]', bg).value } }); close(); onDraft(d); } catch (e) { toast(e.message); } return; }
     try { await api(`/stories/${id}/refresh`, { method: 'POST', body: { how: $('[name="fr"]:checked', bg).value, hours: +$('[data-h]', bg).value } }); close(); toast('Making a fresh version. It appears on the Stories screen when it is done.'); pollJobs(true); }
     catch (e) { toast(e.message); }
   };
@@ -1997,7 +2060,7 @@ function drawTracks() {
   if (state.tracks.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No ${VIBES[state.vibe]} songs yet</b><span>Open another category and move or copy a song here, or drag a song's name onto this category.</span></div>`; return; }
   if (!state.tracks.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No music yet</b><span>Import the folder with songs you like to edit to. Every song gets its tempo, sections and vibe measured.</span></div>`; return; }
   el.innerHTML = `<div class="trk th"><span></span><span>Song</span><span>Categories</span><span>Tempo</span><span class="len">Length</span><span class="ribbon-h">Sections &amp; energy</span></div>` +
-    ts.map((t) => `<div class="trk">
+    ts.map((t) => `<div class="trk ${(t.used || []).length || t.foot ? 'has-more' : ''}" data-card="${t.id}" ${(t.used || []).length || t.foot ? 'title="Click to show the videos cut to this song and the footage to edit to it"' : ''}>
       <button class="pbtn ${playingTrack === t.id ? 'on' : ''}" data-play="${t.id}" aria-label="Play ${esc(t.title)}">${playingTrack === t.id ? '■' : '▶'}</button>
       <span class="nm" ${t.status === 'analyzed' ? `draggable="true" data-drag="${t.id}"` : ''}><b title="${esc(t.title)}">${esc(t.tags?.title || t.title)}</b>${t.tags?.artist || t.tags?.album ? `<small class="by">${esc([t.tags.artist, t.tags.album, t.tags.year].filter(Boolean).join(' · '))}</small>` : ''}<small>${t.status === 'analyzed' ? esc((t.sections || []).map((s) => s.name).join(' → ')) : t.status === 'error' ? esc(t.error || 'Could not read this file') : 'Waiting to be analyzed'}</small></span>
       ${t.status === 'analyzed' ? `<span class="cats">${(t.categories || [t.vibe]).map((k, i, all) => `<span class="chip ${i === 0 ? 'amber' : ''}" title="${i === 0 ? 'Main category' : 'Also filed here'}${t.vibe_auto === k ? ' · the app’s own guess' : ''}">${VIBES[k]}${all.length > 1 ? `<button data-uncat="${t.id}" data-k="${k}" aria-label="Remove ${esc(t.title)} from ${VIBES[k]}" title="Remove from ${VIBES[k]}">×</button>` : ''}</span>`).join('')}
@@ -2005,8 +2068,16 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again.</span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use.</span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again.</span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use.</span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' && t.foot ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song · ${t.foot.videos || t.foot.photos ? [t.foot.videos ? plural(t.foot.videos, 'video') : '', t.foot.photos ? plural(t.foot.photos, 'photo') : ''].filter(Boolean).join(', ') : 'none within 3 days, some within a month'}</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
   $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
+  // a click anywhere on a song's row (not on one of its buttons) opens or closes everything under it
+  $$('.trk.has-more', el).forEach((row) => (row.onclick = (ev) => {
+    if (ev.target.closest('button,select,input,a,canvas,.rib')) return;
+    const id = +row.dataset.card, t = state.tracks.find((x) => x.id === id), open = state.trackOpen === id || state.trackFoot === id;
+    state.trackOpen = !open && (t.used || []).length ? id : state.trackOpen === id ? null : state.trackOpen;
+    state.trackFoot = !open && t.foot ? id : state.trackFoot === id ? null : state.trackFoot;
+    drawTracks();
+  }));
   if (state.trackFoot && $(`[data-footbox="${state.trackFoot}"]`, el)) drawTrackFoot(state.trackFoot);
   wireTap(el);
   $$('[data-used]', el).forEach((b) => (b.onclick = () => { state.trackOpen = state.trackOpen === +b.dataset.used ? null : +b.dataset.used; drawTracks(); }));

@@ -109,6 +109,7 @@ export function install(ctx) {
       camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
       music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
+      outro: (plan.scenes || []).some((sc) => sc.segments.some((s) => (s.words || []).some((w) => w.role === 'credits'))),
     };
     state.ed.lib = (await api('/sfx').catch(() => ({ sounds: [] }))).sounds;
     if (location.hash.endsWith('/cut')) { const e0 = state.ed; e0.cut = { open: true, cuts: [], total: Math.max(5, Math.round(e0.segs.reduce((a, s) => a + s.length, 0))), at: 0 }; await cutSong(e0); }
@@ -248,6 +249,27 @@ export function install(ctx) {
   });
   addEventListener('hashchange', () => { if (!location.hash.startsWith('#editor/')) cutStop(); });
 
+  // A new cut from Extend / shorten or Regenerate comes onto the timeline shot by shot, so you see it being made.
+  // Nothing is written: Render new version does that.
+  const takeDraft = async (e, d) => {
+    const plan = d.plan || {};
+    for (const c of d.clips || []) if (!e.byId[c.id]) { e.byId[c.id] = c; e.clips.push(c); }
+    const next = (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(+s.start || 0).toFixed(2), length: +(+s.length || 3).toFixed(2), speed: s.speed || 1, label: sc.label, words: (s.words || []).filter((w) => w.role !== 'credits') })));
+    const had = new Set(e.segs.map((s) => `${s.clip_id}@${s.start.toFixed(1)}`));
+    const fresh = next.filter((s) => !had.has(`${s.clip_id}@${s.start.toFixed(1)}`)).length;
+    e.lane = null; e.sel = 0; e.draft = (plan.notes || []).slice(0, 6); e.segs = [];
+    const step = Math.max(1, Math.ceil(next.length / 30));
+    for (let i = 0; i < next.length; i += step) {
+      if (state.ed !== e || !location.hash.startsWith('#editor/')) return;
+      e.segs = next.slice(0, i + step); e.sel = Math.min(e.segs.length - 1, i + step - 1);
+      drawEditor();
+      await new Promise((r) => setTimeout(r, 45));
+    }
+    e.segs = next; e.sel = 0; drawEditor();
+    const secs = next.reduce((a, s) => a + s.length, 0);
+    toast(`The timeline now runs ${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, '0')} with ${plural(next.length, 'shot')}${fresh ? `, ${fresh} of them new or moved` : ''}. Play it, change it, then press Render new version.`);
+  };
+
   function drawEditor() {
     const v = $('#v-editor');
     const e = state.ed;
@@ -261,8 +283,8 @@ export function install(ctx) {
         <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Cancel</a><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
-        <button class="btn sm key" id="edFresh" title="A fresh version of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed.">Regenerate…</button>
-        <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. It is made as a new version from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
+        <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render new version.">Regenerate…</button>
+        <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. The timeline here changes as you watch; nothing is written until you press Render new version. It starts from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
         <button class="btn sm" id="edResolve" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Export to Resolve</button>
         <button class="btn sm" id="edFiles" title="Opens the video and the folders of its source clips">Show files and sources</button>
@@ -361,8 +383,8 @@ export function install(ctx) {
     });
     $('#edPlayAll').onclick = () => playAll(e);
     $$('[data-blk]', v).forEach((b) => (b.onclick = () => { e.sel = +b.dataset.blk; drawEditor(); const r = $(`.ed-row[data-i="${e.sel}"]`); if (r) r.scrollIntoView({ block: 'nearest' }); }));
-    $('#edFresh').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a fresh version is made from the saved one'); window.freshDialog(s.id, s.title); } catch (err) { toast(err.message); } };
-    $('#edLen').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: the new length is cut from the saved version'); window.lengthDialog(s.id, s.duration, s.title); } catch (err) { toast(err.message); } };
+    $('#edFresh').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a fresh version is made from the saved one'); window.freshDialog(s.id, s.title, (d) => takeDraft(e, d)); } catch (err) { toast(err.message); } };
+    $('#edLen').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: the new length is cut from the saved version'); window.lengthDialog(s.id, s.duration, s.title, (d) => takeDraft(e, d)); } catch (err) { toast(err.message); } };
     $('#edCutOpen').onclick = () => { const o = $('#ecOpen'); if (o) { o.click(); } const box = $('#ecBox') || o; if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
     $('#edResolve').onclick = () => api(`/stories/${e.id}/timeline`, { method: 'POST' }).then((r) => toast(`Saved the timeline${r.missing?.length ? `, but ${plural(r.missing.length, 'source file')} can’t be found right now` : ''}. In DaVinci Resolve: File → Import → Timeline, and choose the .xml file beside the video.`)).catch((err) => toast(err.message));
     $('#edFiles').onclick = () => api(`/stories/${e.id}/reveal?sources=1`, { method: 'POST' }).then((r) => toast(`Opened the video${r.opened ? ` and ${plural(r.opened, 'folder')} of source clips` : ''}.`)).catch((err) => toast(err.message));

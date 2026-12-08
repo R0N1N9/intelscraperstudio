@@ -902,15 +902,19 @@ def find_story(body: FindStoryIn):
             for i in range(0, len(body.ids), 500):
                 part = body.ids[i:i + 500]
                 vids += db.rows(con.execute(f"SELECT * FROM clips WHERE kind='video' AND id IN ({','.join('?' * len(part))})", part))
-        n = story.shapes_of([c for c in vids if story._usable(c)])
-        if n["wide"] and n["tall"]:
+        way = [story.orient(c, look=True) for c in vids if story._usable(c)]
+        n = {k: way.count(k) for k in ("wide", "tall")}
+        if n["wide"] and n["tall"] and min(n.values()) < 2:     # one stray clip of the other shape is left out, not given a video
+            body = body.model_copy(update={"shape": "wide" if n["wide"] >= n["tall"] else "tall"})
+        elif n["wide"] and n["tall"]:
             first = find_story(body.model_copy(update={"shape": "wide"}))
             try:
                 find_story(body.model_copy(update={"shape": "tall", "title": f"{title} (vertical)"}))
             except HTTPException:
                 pass    # the wide one is still made
             return first
-        body = body.model_copy(update={"shape": "tall" if n["tall"] and not n["wide"] else None})
+        else:
+            body = body.model_copy(update={"shape": "tall" if n["tall"] and not n["wide"] else None})
 
     def plan(request=None, music_on=body.music, track=body.track_id):
         return story.plan_story(None, body.seconds, music_on, track, request, body.mode, clip_ids=body.ids, title=title,
@@ -969,6 +973,28 @@ def shoots_story(body: ShootsStoryIn):
         raise HTTPException(400, "Those shoots hold fewer than two usable clips between them")
     title = body.title.strip() or (shoots[0]["name"] if len(shoots) == 1 else f"{shoots[0]['name']} – {shoots[-1]['name']}")
     return find_story(FindStoryIn(ids=use, title=title[:120], seconds=body.seconds))
+
+
+@app.get("/api/calendar")
+def footage_calendar():
+    """How much was shot on each day: videos, photos, seconds of film, and which camera each came from."""
+    with db.session() as con:
+        rows = con.execute("SELECT substr(recorded_at, 1, 10), kind, COALESCE(camera, ''), COUNT(*), SUM(COALESCE(duration, 0)) FROM clips "
+                           "WHERE recorded_at IS NOT NULL GROUP BY 1, 2, 3").fetchall()
+    days: dict[str, dict] = {}
+    for day, kind, camera, n, secs in rows:
+        if not day or len(day) != 10:
+            continue
+        d = days.setdefault(day, {"day": day, "videos": 0, "photos": 0, "seconds": 0.0, "sources": {}})
+        key = "videos" if kind == "video" else "photos"
+        d[key] += n
+        d["seconds"] += float(secs or 0) if kind == "video" else 0.0
+        src = d["sources"].setdefault(camera or "Unknown camera", {"videos": 0, "photos": 0, "sort": media.device_kind(camera)})
+        src[key] += n
+    out = sorted(days.values(), key=lambda d: d["day"])
+    for d in out:
+        d["seconds"] = round(d["seconds"])
+    return {"days": out}
 
 
 @app.get("/api/shoots")
@@ -1773,7 +1799,23 @@ def story_fill_cuts(story_id: int, body: FillCutsIn):
     return {**res, "clips": clips}
 
 
+def _draft(plan: dict) -> dict:
+    """A plan handed back to the editor to look at and change, with the clips it uses. Nothing is rendered."""
+    ids = sorted({s["clip_id"] for sc in plan.get("scenes", []) for s in sc["segments"]})
+    clips = []
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            clips += db.rows(con.execute(
+                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, best_start, best_end, "
+                f"recorded_at, path FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500]))
+    for c in clips:
+        c["final"] = _eff(c)
+        c["usable"] = c["status"] == "analyzed" and Path(c.pop("path")).exists()
+    return {"plan": plan, "clips": clips}
+
+
 class LengthIn(BaseModel):
+    draft: bool = False     # hand the new cut back to the editor instead of rendering it
     seconds: float
     hours: float = 6
     wider: bool = True      # look further away in time when there is not enough close by
@@ -1798,6 +1840,8 @@ def story_length(story_id: int, body: LengthIn):
         plan = story.resize(story_id, body.seconds, body.hours, body.wider, body.side, body.since, body.until)
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    if body.draft:
+        return _draft(plan)
     return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
 
 
@@ -1823,6 +1867,7 @@ def story_touch_up(story_id: int, body: TouchIn):
 
 
 class FreshIn(BaseModel):
+    draft: bool = False     # hand the new cut back to the editor instead of rendering it
     how: str = "cuts"       # cuts | more | both
     hours: float = 6
 
@@ -1834,6 +1879,8 @@ def story_refresh(story_id: int, body: FreshIn):
         plan = story.refresh(story_id, body.how, body.hours)
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+    if body.draft:
+        return _draft(plan)
     return jobs.submit("story", f"Story · {plan['title']} (freshened up)", lambda p: story.render_story(plan, p))
 
 
@@ -2035,7 +2082,7 @@ async def dictate(request: Request):
     data = await request.body()
     if not data or len(data) > 60 * 1024 * 1024:
         raise HTTPException(400, "No recording, or one that is too long")
-    work = config.cache_dir("render") / f"dictate{os.getpid()}_{threading.get_ident()}"
+    work = config.cache_dir("render") / f"dictate{os.getpid()}_{time.monotonic_ns()}"
     try:
         work.write_bytes(data)
         got = await asyncio.to_thread(lambda: speech.transcribe(speech.audio(work)))
@@ -2546,6 +2593,20 @@ def photos_export(sid: int, body: ExportIn | None = None):
 @app.get("/api/music")
 def list_tracks():
     music.fill_tags()
+    foot: dict[int, dict] = {}
+    try:    # footage shot within three days of each song's first add, and whether a month either side holds any
+        from . import playlists
+        for days, key in ((30, "far"), (3, "near")):
+            for f in playlists.footage(days):
+                if f["track_id"]:
+                    d = foot.setdefault(f["track_id"], {"videos": 0, "photos": 0, "far": 0})
+                    if key == "far":
+                        d["far"] += f["videos"] + f["photos"]
+                    else:
+                        d["videos"] += f["videos"]
+                        d["photos"] += f["photos"]
+    except Exception:  # noqa: BLE001
+        foot = {}
     with db.session() as con:
         ts = db.rows(con.execute("SELECT id, path, folder, title, duration, bpm, bpm_auto, energy, sections, vibe, also, vibe_auto, marks, "
                                  "vibe_scores, features, tags, status, error FROM tracks ORDER BY title COLLATE NOCASE"))
@@ -2573,6 +2634,7 @@ def list_tracks():
         dup = {}
     for t in ts:
         t["dup_of"] = dup.get(t["id"])
+        t["foot"] = foot.get(t["id"])   # what was filmed around when the song joined a playlist; None = nothing yet
         t["missing"] = not Path(t["path"]).exists()     # the file was moved or deleted since it was added
         t["categories"] = music.categories(t)
         t["tags"] = t["tags"] or {}

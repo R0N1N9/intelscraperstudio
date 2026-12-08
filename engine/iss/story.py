@@ -264,7 +264,8 @@ def cut_on_marks(segs: list[dict], marks: list[float]) -> int:
     return landed
 
 
-def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None) -> str | None:
+def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None,
+                rhythm: bool = False) -> str | None:
     """Line the song up with the picture and move the cuts as `sync` says. Returns a line about what happened."""
     every = every or EVERY.get(sync)
     if every:
@@ -287,7 +288,12 @@ def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, 
     if sync == "marks":
         landed = cut_on_marks(segs, track["marks"])
         return f"Music: cuts on the marks you tapped on “{track['title']}” ({landed} of {len(segs) - 1} cuts landed on a mark)"
-    landed = cut_to_music(segs, track, sync, lo, hi, every)
+    landed = cut_to_music(segs, track, sync, lo, hi, every, rhythm)
+    if rhythm and not every and sync in SYNC_NOTES and len(track["beats"]) >= 4:
+        held = sorted(s["length"] for s in segs[:-1] if s.get("kind") == "photo")
+        if len(held) >= 4 and held[-1] > held[0] * 1.9:
+            note = (f"Photos follow the music: quick runs where the song is loud and longer holds where it is quiet "
+                    f"({held[0]:.1f} to {held[-1]:.1f} seconds each)")
     if note or sync not in SYNC_NOTES:
         return note
     what = SYNC_NOTES[sync] if not every else "a cut every beat" if every == 1 else f"a cut every {every} beats"
@@ -351,7 +357,7 @@ def _song_parts(scene_segs: list[list[dict]], first: dict, vibe: str | None) -> 
 
 
 def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, hi: float, every: int | None = None,
-              several: bool = False, vibe: str | None = None) -> tuple[list[dict], list[str]]:
+              several: bool = False, vibe: str | None = None, rhythm: bool = False) -> tuple[list[dict], list[str]]:
     """Put the music under the cut and move the cuts onto it. Returns the songs in order and lines about them.
 
     Each song is {"id", "title", "path", "offset" (where in the song it starts), "start" and "end" (when it plays
@@ -361,7 +367,7 @@ def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, h
     brief = lambda t: {"id": t["id"], "title": t["title"], "path": t["path"]}  # noqa: E731
     parts = _song_parts(scene_segs, first, vibe) if several and sync != "marks" and len(segs) > 1 else [(0, first)]
     if len(parts) == 1:
-        said = follow_song(segs, first, sync, lo, hi, every)
+        said = follow_song(segs, first, sync, lo, hi, every, rhythm)
         return [{**brief(first), "offset": first.get("offset", 0.0), "start": 0.0, "end": None}], [said] if said else []
     on_grid = bool(every) or sync in EVERY or sync in SYNC_NOTES
     first_seg = [sum(len(g) for g in scene_segs[:i]) for i, _ in parts]  # the shot each song starts on
@@ -386,7 +392,7 @@ def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, h
             if 0 <= j < len(se):
                 energy[sec] = se[j]
     grid = {"title": first["title"], "beats": sorted(beats), "energy": energy, "marks": None}
-    said = follow_song(segs, grid, sync, lo, hi, every)
+    said = follow_song(segs, grid, sync, lo, hi, every, rhythm)
     actual, t = [], 0.0
     for i, s in enumerate(segs):
         if i in first_seg:
@@ -422,7 +428,15 @@ def _effects(scenes: list[dict], clips: dict[int, dict], camera_sound: bool, tra
     return sorted(out, key=lambda e: e["at"])
 
 
-def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None) -> int:
+# How many beats each photo in a row is held, by how loud the song is there: quick runs that end on a longer
+# hold when it is loud, long holds when it is quiet. One photo after another steps through its row.
+RHYTHM = {"loud": (1, 1, 1, 1, 2, 1, 1, 4), "mid": (2, 2, 4, 2, 1, 1, 2, 4), "quiet": (4, 4, 8, 4)}
+RHYTHM_MIN, RHYTHM_MAX = 0.45, 6.0      # no photo shorter or longer than this when it follows the music
+SWING = (1.0, 0.6, 1.0, 1.5)            # film cut by the song's loudness: short and long shots take turns
+
+
+def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None,
+                 rhythm: bool = False) -> int:
     """Set segment lengths so the cuts between them follow the song. Returns how many cuts landed on a beat.
 
     sync:
@@ -431,6 +445,7 @@ def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float,
       "energy"  like tight, but shots get shorter where the song is louder and longer where it is quiet
     every: hold each shot for exactly this many beats (overrides the length choice of tight/energy).
     A clip that is too short for the grid keeps its own length and the next cut picks the beat up again.
+    rhythm: photos are held for a changing number of beats (RHYTHM), and film cut by loudness swings short and long.
     """
     beats = track.get("beats") or []
     if sync not in SYNC_NOTES or len(beats) < 4:
@@ -438,22 +453,40 @@ def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float,
     energy = track.get("energy") or []
     period = (beats[-1] - beats[0]) / (len(beats) - 1)
     t, landed = 0.0, 0
+    rhythm = rhythm and not every
+    photos = [s["length"] for s in segs if s.get("kind") == "photo"]
+    # the photo rows count in beats; this many beats to a count keeps the photos about as long as planned
+    unit = min((0.5, 1, 2, 4), key=lambda m: abs(m * 2.25 * period - sum(photos) / len(photos))) if photos else 1
+    n_photo = n_film = 0
     for s in segs[:-1]:
         room = s["win"][1] - s["win"][0]
         want = s["length"]
-        if sync == "energy" and energy and not every:
-            e = energy[min(int(t), len(energy) - 1)]
-            want = min(room, hi - (hi - lo) * e)
+        floor = min(lo, room)
+        e = float(energy[min(int(t), len(energy) - 1)]) if energy else 0.5
+        photo = rhythm and s.get("kind") == "photo"
+        if photo:
+            row = RHYTHM["loud" if e >= 0.66 else "quiet" if e < 0.33 else "mid"]
+            want = min(RHYTHM_MAX, max(RHYTHM_MIN, row[n_photo % len(row)] * unit * period))
+            n_photo += 1
+            room, floor = max(room, want + period), RHYTHM_MIN
+        elif sync == "energy" and energy and not every:
+            want = hi - (hi - lo) * e
+            if rhythm:
+                want *= SWING[n_film % len(SWING)]
+                n_film += 1
+            want = min(room, max(min(lo, room), want))
         if every:
             want = every * period
         goal = t + want
         if goal > beats[-1] + period:  # past the end of the song: nothing left to follow
             t += s["length"]
             continue
-        near = sorted(beats, key=lambda b: abs(b - goal))[: 1 if sync == "loose" and not every else 6]
-        fit = next((b - t for b in near if min(lo, room) - 0.06 <= b - t <= room + 1e-6), None)
+        near = sorted(beats, key=lambda b: abs(b - goal))[: 1 if sync == "loose" and not every and not photo else 6]
+        fit = next((b - t for b in near if floor - 0.06 <= b - t <= room + 1e-6), None)
         if fit is not None:
             s["length"] = fit
+            if photo:
+                s["win"] = [0.0, max(s["win"][1], round(fit, 3))]
             landed += 1
         t += s["length"]
     return landed
@@ -1187,6 +1220,19 @@ def apply_shape(usable: list[dict], shape: str | None, notes: list[str] | None =
     return keep
 
 
+def shape_fit(own: list[dict]):
+    """A test for footage that may join a video made of `own`: film shot the way most of its film is (horizontal
+    with horizontal, vertical with vertical). Photos and square film always pass."""
+    n = {"wide": 0, "tall": 0}
+    for c in own:
+        if c.get("kind") == "video":
+            o = orient(c, look=True)
+            if o in n:
+                n[o] += 1
+    shape = None if n["wide"] == n["tall"] else "wide" if n["wide"] > n["tall"] else "tall"
+    return lambda c: shape is None or c.get("kind") != "video" or orient(c, look=True) in (shape, "square")
+
+
 SHOT_TYPES = {"opening": "Opening and aerial views", "landscape": "Landscapes and wide views", "people": "People",
               "action": "Things happening", "detail": "Objects and details", "macro": "Close-ups", "other": "Not sorted yet"}
 SHOT_MOTION = {"moving": "The camera moves", "still": "The camera holds still"}
@@ -1883,11 +1929,14 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     tracks: list[dict] = []
     if track:
         tracks, said = lay_music([sc["segments"] for sc in scenes], track, sync, lo, hi, d.get("every"),
-                                 several=songs == "several", vibe=d.get("vibe"))
-        notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x]
+                                 several=songs == "several", vibe=d.get("vibe"), rhythm=not photo_seconds and not mine)
+        notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x
+                  or x.startswith("Photos follow")]
     broke = False
     if tracks and amount in ("breaks", "little", "turns") and d.get("camera_sound", True) is not False and sync != "marks":
         tracks, broke = lay_breaks(scenes, tracks, {c["id"]: c for c in usable}, amount, track, notes)
+        if amount == "turns" and not broke:     # too short to take turns: the camera stays quietly under the music
+            amount = "full"
 
     t = 0.0
     for sc in scenes:
@@ -2275,7 +2324,7 @@ def style_amount(style: str | None, cfg: dict | None = None) -> str | None:
         raise ValueError(f"style must be one of {', '.join(STYLES)}")
     if style == "cinematic":
         how = (cfg if cfg is not None else config.load()).get("music_amount", "breaks")
-        return how if how in ("breaks", "full", "vary") else "breaks"
+        return how if how in ("breaks", "full", "vary", "little") else "breaks"
     return "turns" if style == "vlog" else "none"
 
 
@@ -2334,9 +2383,8 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                         plan = plan_story(None, target, clip_ids=ids, title=f"{title} (vertical)" if shp == "tall" and len(group_shapes) > 1 else title,
                                           shape=shp if made_from != "photos" else None, amount="breaks" if style_how == "vary" else style_how)
                     except ValueError:
-                        if made_here or shp is group_shapes[-1] and not made_here:
-                            if not made_here:
-                                raise
+                        if shp is group_shapes[-1] and not made_here:
+                            raise
                         continue
                     plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
                     res["stories"].append(render_story(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
@@ -2488,6 +2536,7 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
             raise ValueError("This story has no clips to go by")
         marks = ",".join("?" * len(ids))
         at = {r[0]: r[1] for r in con.execute(f"SELECT id, recorded_at FROM clips WHERE id IN ({marks})", ids)}
+        mine_rows = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
         h = max(0.0, min(24.0 * 14, float(hours)))
         near = db.rows(con.execute(
@@ -2495,7 +2544,8 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
             (*ids, span[0], f"-{h + 24} hours", span[1], f"+{h + 24} hours")))   # wide: files without a time zone are read as local time
     stamp = lambda v: ingest.to_dt(v).timestamp()  # noqa: E731
     lo, hi = min(stamp(v) for v in at.values() if v) - h * 3600, max(stamp(v) for v in at.values() if v) + h * 3600
-    near = [c for c in near if c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi]
+    fit = shape_fit(mine_rows)
+    near = [c for c in near if c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi and fit(c)]
     kind_of = lambda c: (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))  # noqa: E731
     pool = sorted((c for c in near if kind_of(c) == sort and _usable(c)), key=lambda c: -(c.get("score") or 0))[:count]
     what = media.DEVICE_KINDS[sort].lower().rstrip("s") if sort != "phone" else "phone"
@@ -2624,8 +2674,9 @@ def length_room(story_id: int) -> dict:
             (*ids, span[0], span[1])))
     only_photos = all(c["kind"] == "photo" for c in own)
     far = []
+    fit = shape_fit(own)
     for c in near:
-        if c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos:
+        if c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos and fit(c):
             t = ingest.to_dt(c["recorded_at"]).timestamp()
             far.append(max(0.0, min(times) - t, t - max(times)) / 3600)
     out["within"] = [{"hours": hrs, "clips": sum(1 for x in far if x <= hrs)} for hrs in (6, 24, 72, 168, 720)]
@@ -2703,7 +2754,8 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True, 
         times = [stamp(v) for v in at.values() if v]
         only_photos = all(c["kind"] == "photo" for c in own.values())
         away = lambda c: max(0.0, min(times) - stamp(c["recorded_at"]), stamp(c["recorded_at"]) - max(times)) / 3600  # noqa: E731
-        fits = [c for c in near if times and c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos]
+        fit = shape_fit(list(own.values()))     # vertical film never joins a wide video, or the other way
+        fits = [c for c in near if times and c["recorded_at"] and _usable(c) and (c["kind"] == "video") != only_photos and fit(c)]
         if side == "before":
             fits = [c for c in fits if stamp(c["recorded_at"]) < min(times)]
         elif side == "after":
@@ -2966,7 +3018,8 @@ def refresh(story_id: int, how: str = "cuts", hours: float = FRESH_HOURS) -> dic
     if how in ("more", "both"):
         times = [stamp(c["recorded_at"]) for c in own.values() if c.get("recorded_at")]
         only_photos = all(c["kind"] == "photo" for c in own.values())
-        fits = [c for c in near if times and c.get("recorded_at") and _usable(c) and (c["kind"] == "video") != only_photos
+        fit = shape_fit(list(own.values()))
+        fits = [c for c in near if times and c.get("recorded_at") and _usable(c) and (c["kind"] == "video") != only_photos and fit(c)
                 and max(0.0, min(times) - stamp(c["recorded_at"]), stamp(c["recorded_at"]) - max(times)) / 3600 <= h]
         want = max(2, round(len(segs) * FRESH_SHARE))
         added = 0
@@ -3189,7 +3242,8 @@ def fill_cuts(story_id: int, cuts: list[dict], total: float | None = None, track
         ts = [stamp(c["recorded_at"]) for c in own if c.get("recorded_at")]
         if ts:
             lo, hi = min(ts) - h * 3600, max(ts) + h * 3600
-            pool = sorted((c for c in near if c["kind"] == "video" and c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi and _usable(c)),
+            fit = shape_fit(own)
+            pool = sorted((c for c in near if c["kind"] == "video" and c["recorded_at"] and lo <= stamp(c["recorded_at"]) <= hi and _usable(c) and fit(c)),
                           key=lambda c: -(c.get("score") or 0))
             extra = pool[:slots - len(videos)]
     lanes = [{"start": 0.0, "end": total, "track_id": int(track_id), "offset": offset}] if track_id else []
@@ -3329,7 +3383,12 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     camera_sound = edit.get("camera_sound", True) is not False
     every = [s for sc in scenes for s in sc["segments"]]
     if edit.get("title_auto") and not any(w.get("role", "title") == "title" for s in every for w in s.get("words") or []):
-        add_words(scenes, clips, title, "title", {**track, "offset": tracks[0].get("offset", 0)} if track and tracks else None, notes)
+        # music laid out by hand carries only where each song plays, so the song is read in full to find where it opens up
+        song = {**(pick_track(0, tracks[0]["id"]) or {}), "offset": tracks[0].get("offset", 0)} if tracks and not tracks[0].get("start") else None
+        add_words(scenes, clips, title, "title", song, notes)
+    for s in every:     # credits are written afresh for the cut as it is now, so none stay on a shot that moved
+        if any(w.get("role") == "credits" for w in s.get("words") or []):
+            s["words"] = [w for w in s["words"] if w.get("role") != "credits"]
     if edit.get("outro"):
         add_outro(scenes, clips, tracks, notes)
     effects = _effects(scenes, clips, camera_sound, track, bool(edit.get("sfx_auto")), edit.get("sfx"), notes)

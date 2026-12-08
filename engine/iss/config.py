@@ -6,7 +6,7 @@ import os
 import threading
 from pathlib import Path
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def app_dir() -> Path:
@@ -123,10 +123,10 @@ def load() -> dict:
 
 
 def save(updates: dict) -> dict:
-    cfg = load()
     allowed = set(_defaults())
-    cfg.update({k: v for k, v in updates.items() if k in allowed})
-    with _lock:
+    with _lock:     # read and written under one lock, so two saves at once never lose each other's keys
+        cfg = load()
+        cfg.update({k: v for k, v in updates.items() if k in allowed})
         config_path().write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return cfg
 

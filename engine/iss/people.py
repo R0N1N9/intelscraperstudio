@@ -217,17 +217,23 @@ def tidy() -> int:
     while True:
         cs = _centres()
         ids = sorted(cs)
+        if len(ids) < 2:
+            return joined
+        with db.session() as con:
+            named = {r[0]: r[1] for r in con.execute("SELECT id, name FROM persons") if r[1]}
+        close = np.triu(np.stack([cs[i] for i in ids]) @ np.stack([cs[i] for i in ids]).T >= SAME + 0.08, 1)
         pair = None
-        for i, a in enumerate(ids):
-            for b in ids[i + 1:]:
-                if float(cs[a] @ cs[b]) >= SAME + 0.08:
-                    pair = (a, b)
-                    break
-            if pair:
+        for i, j in np.argwhere(close):
+            a, b = ids[int(i)], ids[int(j)]
+            if not (a in named and b in named and named[a] != named[b]):    # two people you named apart stay apart
+                pair = (a, b)
                 break
         if not pair:
             return joined
-        merge(pair[1], pair[0])
+        try:
+            merge(pair[1], pair[0])
+        except ValueError:      # one of them was removed while this ran
+            return joined
         joined += 1
 
 

@@ -250,8 +250,10 @@ def library_duplicates() -> dict[int, int]:
         keys = [k for k in _names(t) if k[1]] or [k for k in _names(t)]
         hit = None
         for k in keys:
+            # a name with no artist to go by (or a track number in its place) needs the lengths to agree closely
+            close = 2.0 if k[1] and not k[1].isdigit() else 0.5
             for o in seen.get(k, []):
-                if abs(float(o["duration"] or 0) - float(t["duration"] or 0)) <= 2.0:
+                if o["duration"] and t["duration"] and abs(float(o["duration"]) - float(t["duration"])) <= close:
                     hit = o["id"]
                     break
             if hit:

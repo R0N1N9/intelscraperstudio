@@ -500,6 +500,26 @@ it before you paste it if that matters.
 - Extend: more footage can come from around the video, only before its first clip, only after its last, or
   from two dates you choose.
 - Video editor: the *More footage from around then* panel also takes two dates.
+- **Photos cut to the music.** In a video with photos and a song, each photo is held for a changing number of
+  beats: quick runs that end on a longer hold where the song is loud, long holds where it is quiet, every cut on
+  a beat. A photo time you set yourself is left alone. With *quicker where the song is louder*, film swings
+  between short and long shots too.
+- **A length you ask for is reached** with the best moments first, then other good moments of the same clips
+  (up to six a clip), and only then by letting shots run past their best moment.
+- **One shape per video.** Vertical film is never put in a wide video or the other way: a mixed selection makes
+  a wide video and a vertical reel (a single stray clip of the other shape is left out). Extend, Regenerate,
+  *More footage* and *Cut to the song* in the editor only bring in film shot the same way as the video.
+- **Vlog style takes turns**: a stretch of music, then the camera's own sound alone, and so on; the camera is
+  silent under the music.
+- **Extend / shorten and Regenerate in the Video editor work on the timeline you are looking at**: the new cut
+  arrives shot by shot, and nothing is written until you press **Render new version**. From the Stories screen
+  the same buttons still make a new file. The editor also has ticks for *Add the title where the song opens
+  up* and *Outro*, beside cinema bars.
+- **When you filmed** (Studio): a square for each day of the year, brighter the more was shot. Hover a day for
+  its videos, photos, minutes of film and which camera each came from; click it to open that day in Find & build.
+- **Music library rows**: *Footage to edit to this song* shows how many videos and photos were shot around the
+  day the song joined a playlist, and is left out for songs with none until footage comes in. Click anywhere on
+  a song's row to open or close what is under it.
 
 ## Screenshots
 

@@ -80,7 +80,7 @@ def submit(kind: str, title: str, fn: Callable[[Callable[[int, int, str], None]]
                 return
             _owner[pool] = None
             line.append(jid)
-            line.sort(key=lambda j: _jobs[j]["started"])
+            line.sort(key=lambda j: (_jobs.get(j) or {}).get("started") or 0)
             take()
             job.update(status="running")
 

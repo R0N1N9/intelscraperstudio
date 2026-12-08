@@ -662,6 +662,18 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .pl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
 .pl-pick{display:flex;flex-direction:column;gap:3px;max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 8px;margin-top:6px;font-size:12.5px}
 
+.trk.has-more{cursor:pointer}.trk.has-more:hover{background:var(--hover)}
+.hm-wrap{overflow-x:auto;padding-bottom:4px}
+.hm,.hm-months{display:grid;grid-auto-columns:13px;gap:3px;width:max-content}
+.hm{grid-template-rows:repeat(7,13px)}
+.hm-months{grid-auto-flow:column;font-size:11px;color:var(--muted,#8b8d94);margin-bottom:4px;height:14px}
+.hm-months span{white-space:nowrap}
+.hm-c{display:inline-block;width:13px;height:13px;border-radius:3px;background:var(--raise);outline:0}
+.hm-c.l1{background:rgba(232,176,74,.28)}.hm-c.l2{background:rgba(232,176,74,.5)}.hm-c.l3{background:rgba(232,176,74,.75)}.hm-c.l4{background:var(--accent)}
+.hm-c[data-day]{cursor:pointer}.hm-c[data-day]:hover,.hm-c[data-day]:focus-visible{box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--accent)}
+#heatBox{position:relative}
+.hm-tip{position:absolute;z-index:5;display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;background:var(--raise);border:1px solid var(--line);font-size:12.5px;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:320px}
+.hm-tip[hidden]{display:none}
 .song-find { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
 .song-hits { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
