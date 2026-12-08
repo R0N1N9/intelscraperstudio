@@ -275,7 +275,7 @@ it only aerial views and camera movement are known.
 
 ### Speed, good moments and camera moves
 
-- **Slow motion and speed-ups.** With the option on, footage filmed at 50 frames a second or more may be slowed
+- **Slow motion and speed-ups.** With the option on, footage whose frame rate allows it (see *Frames a second*) may be slowed
   (at most one shot in four), and long steady moves play at double speed. A re-timed shot plays without its sound.
 - **Several good moments per clip.** Review clips shows every steady, sharp stretch the analysis found, not
   only the best one. Drag across the strip to mark a moment of your own, and give each its own speed (quarter
@@ -447,11 +447,22 @@ videos made before keep the style they were made in.
   holds in slow motion in a breakdown; a dip to black on a dropout with a hard cut back in. The biggest part
   of the trip starts on the strongest drop it can reach without changing the order, and the last hit takes
   the strongest shot with the credits. A song with no drops is cut as one even stretch.
-- **Slow motion** is half speed, and only on film shot at 60 frames a second (59.94) or more: in the opening
-  and the breakdowns, on the first shot of a drop or after a dip, and on the last shot. Film at 30 frames a
-  second is never slowed, not even a little: a clip too short for its place is passed over for one that
-  fits, and half speed written by hand on such a clip is taken off, with a note. Every automatic cut gets at
-  least one slowed shot when any of its film allows it. The slowed stretch always stays inside the clip.
+- **Frames a second, and slow motion that follows it.** A video is made at 24, 30 or 60 frames a second
+  (Settings, Find & build, or per video in the editor; `story_fps`). The app slows a shot on its own only
+  where every slowed frame is a real one: in a video of 30, film shot at 60 (59.94) or more plays at half
+  speed; in a video of 24, film shot at 30 plays at 80% and film shot at 60 at 40%; in a video of 60, only
+  film shot at 120. It does so in the opening and the breakdowns, on the first shot of a drop or after a
+  dip, and on the last shot, and every automatic cut gets at least one slowed shot when its film allows it.
+  A clip too short for its place is passed over for one that fits. By hand, in the editor, a shot goes from
+  8× slower to 8× faster; slower than its frame rate gives, neighbouring frames are blended (softer than
+  true slow motion) and the plan says so. The slowed stretch always stays inside the clip.
+- **Quick cuts, answered by a held shot** (`story_musicality`: `calm`, `balanced`, `lively`). The last two
+  beats before a drop become four cuts of half a beat that jump forward inside the same camera shot, and
+  the shot the drop lands on is held four beats (slowed when its film allows). `lively` does the same where
+  the song picks up again after a quiet part; `calm` never does. Views from the air are never jump cut.
+- **Framing is varied.** Each shot carries how it is composed where analysis read it (`framing`: subject on a
+  third, subject centred, the camera moving, a wide view), the plan notes the mix, and in a video cut on
+  your marks two shots framed the same way are kept apart where there is a choice.
 - **Photos as cards on white.** In a video with film, a photo is shown as a card in the middle of a white
   frame (56% of the width, 62% of the height), with no zoom: the shot before fades to white, the photo pops
   in with a shutter sound, and the next shot fades in from white. Settings has `photo_style`: `card` or
@@ -478,8 +489,9 @@ videos made before keep the style they were made in.
   takes that fit a place equally the one whose movement matches is not yet chosen (only the start slides);
   people in bursts and dronies are found by what stands out from the background, without the face finder;
   the editor keeps a shot's dip or rise but has no control to set one. A cut you tap by hand in Find & build follows the same
-  slow-motion rule: a clip not filmed at 60 frames a second that is shorter than its place is passed over for
-  one that fits, or shares the place with a second clip. The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
+  slow-motion rule: a clip that cannot be slowed and is shorter than its place is passed over for one that
+  fits, or shares the place with a second clip. In a trip vlog, photos still go where the trip puts them
+  (the choice of where photos go is for videos cut on a timeline). The time zone a camera writes into a photo (EXIF OffsetTime) is not read; clocks are lined
   up from the footage alone, which needs one device with positions. A clip filmed sideways is left out rather
   than turned. Town names are used in captions and credits only; the library's *place* filter still lists
   national parks.
@@ -514,6 +526,17 @@ can be started again.
   mark you tapped. It stays at the top of the page while you choose the footage: a month or days, a place on
   the map, a device, or words. *Make the video* then cuts that footage on your timeline. You can still add,
   move and remove cuts there, and stretches you leave without cuts are cut up by the app.
+- **A cut generator.** On the timeline, *Generate cuts…* reads each song's shape (quiet opening, groove, drops,
+  breakdowns) for the part that plays and places the cuts at one of three levels: *calm* (long holds, a cut
+  on each phrase), *balanced* (cuts on the bar, and the two beats before each drop as four quick cuts) and
+  *lively* (cuts on the beat, quick cuts wherever the song picks up). *Another variation* keeps the level
+  and arranges the long and short shots differently; the same song, level and variation always give the
+  same cuts (`GET /api/music/{id}/cuts?level=&variation=&a=&b=`). A quick cut is the shot before it jumped
+  forward 0.6 seconds, or the next photo of a run when the selection has enough unused photos; every run is
+  answered by a held shot, film, from the air or steady.
+- **Where photos go, and ground or air.** On the timeline: photos mixed in, in the quick cuts (film takes
+  every paced shot), the first half, the second half, or none. *Ground first* prefers film with the
+  camera's own sound; *Air first* prefers views from the air, which are silent, so the music carries them.
 - **As much of the song as you want.** On the timeline in Find & build, the bracket on a song shows the part
   that plays. Drag it along the song, or drag either end to take more or less, up to the whole song (or
   double-click it, or press *Whole song*). The video is as long as what plays, up to 30 minutes, and the
@@ -774,6 +797,7 @@ engine/iss/
   timeline.py  timeline export for DaVinci Resolve (FCP7 XML), rough cuts from A-roll and B-roll
   resolve.py   export for Resolve: FCPXML 1.9, the script that sorts a trip into bins, bins.csv
   shape.py     the shape of a song read from its sound: opening, drops, breakdowns, dropouts
+  cuts.py      the cut generator: cuts from a song's shape at three levels of musicality
   drone.py     how a drone clip moves, a second at a time: static, rise, orbit, yaw, jerky; dronies
   photo.py     photo scoring, edits, export
   sorting.py   photo genres, looks score, best of each set
