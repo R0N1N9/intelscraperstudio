@@ -1110,6 +1110,7 @@ class ZipIn(BaseModel):
     ids: list[int]
     name: str = ""
     folder: str | None = None   # where the zip is saved; None = the Exports folder inside your Stories folder
+    how: str = "zip"            # zip (one zip file) | files (the files themselves, copied into a folder of that name)
 
 
 def zip_folder(folder: str | None) -> Path | None:
@@ -1131,6 +1132,42 @@ def zip_folder(folder: str | None) -> Path | None:
     if not os.access(p, os.W_OK):
         raise ValueError("Nothing can be saved in that folder. Choose another")
     return p
+
+
+def copy_clips(ids: list[int], name: str, progress=lambda *a: None, folder: Path | None = None) -> dict:
+    """Copies of the chosen files, as they are on disk, side by side in a new folder named `name` inside `folder`
+    (the Exports folder inside your Stories folder when none is given). The originals are only read; dates are
+    kept; two files with the same name get a number; an existing folder of that name is never written into."""
+    import shutil
+    from datetime import datetime
+    rows: list[dict] = []
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            rows += db.rows(con.execute(f"SELECT id, src_name, path, recorded_at FROM clips WHERE id IN ({','.join('?' * len(part))})", part))
+    rows.sort(key=lambda c: (c["recorded_at"] or "", c["id"]))
+    there = [c for c in rows if c.get("path") and Path(c["path"]).is_file()]
+    if not there:
+        raise ValueError("None of those files can be reached. Is their drive connected?")
+    folder = folder or Path(config.load()["stories_root"]) / "Exports"
+    stem = "".join(ch if ch.isalnum() or ch in " -_()" else "_" for ch in " ".join(name.split())).strip()[:80] or f"Selection {datetime.now():%Y-%m-%d %H%M}"
+    out, n = folder / stem, 1
+    while out.exists():
+        n += 1
+        out = folder / f"{stem} {n}"
+    out.mkdir(parents=True)
+    seen: dict[str, int] = {}
+    size = 0
+    for k, c in enumerate(there):
+        progress(k, len(there), f"Copying {c['src_name'] or Path(c['path']).name} ({k + 1} of {len(there)})")
+        nm = c["src_name"] or Path(c["path"]).name
+        seen[nm.lower()] = seen.get(nm.lower(), 0) + 1
+        if seen[nm.lower()] > 1:
+            nm = f"{Path(nm).stem} ({seen[nm.lower()]}){Path(nm).suffix}"
+        shutil.copy2(c["path"], out / nm)
+        size += Path(c["path"]).stat().st_size
+    progress(len(there), len(there), f"Copied into {out.name}")
+    return {"path": str(out), "files": len(there), "bytes": size, "missing": len(rows) - len(there), "how": "files"}
 
 
 def zip_clips(ids: list[int], name: str, progress=lambda *a: None, folder: Path | None = None) -> dict:
@@ -1188,14 +1225,17 @@ def clips_zip(body: ZipIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+    if body.how not in ("zip", "files"):
+        raise HTTPException(400, "how must be zip or files")
+
     def work(progress):
-        res = zip_clips(ids, body.name, progress, folder)
+        res = (copy_clips if body.how == "files" else zip_clips)(ids, body.name, progress, folder)
         try:
             _reveal(Path(res["path"]))
         except Exception:
             pass  # showing the file is a convenience
         return res
-    return jobs.submit("zip", f"Zip · {plural_n(len(ids))}", work)
+    return jobs.submit("zip", f"{'Copy' if body.how == 'files' else 'Zip'} · {plural_n(len(ids))}", work)
 
 
 def plural_n(n: int) -> str:

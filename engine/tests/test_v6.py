@@ -383,6 +383,14 @@ def test_chosen_files_are_copied_into_a_zip_and_the_originals_left_alone(journey
     with pytest.raises(ValueError):
         server.zip_clips([10 ** 9], "x", folder=tmp_path)
     assert TestClient(server.app).post("/api/clips/zip", json={"ids": []}).status_code == 400
+    # or the files themselves, side by side in a new folder
+    got = server.copy_clips([r["id"] for r in rows], "Beach: day/1", folder=tmp_path)
+    kept = sorted(x.name for x in Path(got["path"]).iterdir())
+    assert got["files"] == 5 == len(kept) and Path(got["path"]).name == "Beach_ day_1" and any(" (2)" in n for n in kept)
+    assert sum((Path(got["path"]) / n).stat().st_size for n in kept) == got["bytes"] and got["how"] == "files"
+    assert Path(server.copy_clips([rows[0]["id"]], "Beach: day/1", folder=tmp_path)["path"]).name == "Beach_ day_1 2"
+    assert before == {p: (Path(p).stat().st_size, Path(p).stat().st_mtime) for p in before}
+    assert TestClient(server.app).post("/api/clips/zip", json={"ids": [rows[0]["id"]], "how": "tar"}).status_code == 400
     # a folder of your choosing: it must exist, and never be where footage was indexed from
     assert server.zip_folder(None) is None and server.zip_folder(str(tmp_path)) == tmp_path
     with pytest.raises(ValueError):
