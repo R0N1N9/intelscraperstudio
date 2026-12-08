@@ -64,6 +64,8 @@ RUN_HOLD = 2            # the first and the last photo of a run are held this ma
 FILM_KEEPS = 4          # half-beats a film shot keeps when photos take time from it
 DRONE_MIN = 2.0         # a drone clip needs this long without a yaw or a jerk to be used at all
 BURST_GAP, BURST_MIN = 2.5, 4   # photos from one device this close together, this many or more, are a burst
+OFF_CENTRE = 0.25       # and a frame whose subject is further than this from the middle is never the one kept
+BODY_MIN = 0.1          # the subject is at least this tall, as a part of the frame's height: smaller is not a person
 CENTRED = 0.13          # a burst frame's subject is this near the middle of the frame, as a part of its width
 LOUDNESS = -13.0        # LUFS, with the true peak at or under -1 dBTP
 SCALE = {0: "wide", 1: "medium", 2: "detail"}
@@ -358,8 +360,9 @@ def bursts_of(photos: list[dict]) -> list[list[dict]]:
 
 
 def burst_boxes(frames: list[np.ndarray]) -> list[dict]:
-    """Where the person is in each frame of a burst: [{"i", "cx", "w", "h", "edge", "box" (x0, y0, x1, y1 as parts of
-    the frame), "sharp"}], one for each frame somebody is in. The empty view is what stays the same through the
+    """Where the person is in each frame of a burst: [{"i", "cx", "w", "h", "edge" (off a side of the frame), "cut"
+    (head or feet off the top or bottom), "box" (x0, y0, x1, y1 as parts of the frame), "sharp"}], one for each frame
+    somebody is in. The empty view is what stays the same through the
     series (the median "background plate"); what differs from it in a frame is the person. `sharp` is the variance
     of the Laplacian inside the person's box: how crisp their edges are."""
     if len(frames) < 3:
@@ -378,7 +381,7 @@ def burst_boxes(frames: list[np.ndarray]) -> list[dict]:
         rows = np.flatnonzero(mask[:, x0:x1 + 1].sum(axis=1) >= 1)
         y0, y1 = int(rows[0]), int(rows[-1])
         found.append({"i": i, "cx": (x0 + x1 + 1) / 2 / w, "w": (x1 - x0 + 1) / w, "h": (y1 - y0 + 1) / h,
-                      "edge": x0 <= 0.02 * w or x1 >= 0.98 * w - 1, "box": (x0 / w, y0 / h, (x1 + 1) / w, (y1 + 1) / h),
+                      "edge": x0 <= 0.02 * w or x1 >= 0.98 * w - 1, "cut": y0 <= 0.02 * h or y1 >= 0.98 * h - 1, "box": (x0 / w, y0 / h, (x1 + 1) / w, (y1 + 1) / h),
                       "sharp": sharpness(f, (x0 / w, y0 / h, (x1 + 1) / w, (y1 + 1) / h))})
     return found
 
@@ -394,9 +397,30 @@ def sharpness(img: np.ndarray, box: tuple[float, float, float, float]) -> float:
     return float(lap.var())
 
 
+def _whole(found: list[dict]) -> list[dict]:
+    """The frames the whole person is in: head to feet, off no edge, not filling the lens, and not a speck."""
+    return [p for p in found if not p["edge"] and not p["cut"] and p["w"] <= 0.5 and p["h"] >= BODY_MIN
+            and not (p["h"] > 0.92 and p["w"] > 0.35)]
+
+
+def burst_walk(frames: list[np.ndarray], sharp_of=None) -> dict | None:
+    """A burst as a walk: {"hero": the frame to keep, "walk": frames in the order taken, "way": "in" | "out"}.
+    The walk is every frame with the whole person in it from where they come into view up to the hero frame
+    (walking in to the middle), or from the hero frame until they leave (walking out from it), whichever is the
+    longer. Frames they are not wholly in are never part of it. None when no frame will do."""
+    hero = burst_frame(frames, sharp_of)
+    if hero is None:
+        return None
+    ok = sorted(p["i"] for p in _whole(burst_boxes(frames)))
+    before, after = [i for i in ok if i < hero], [i for i in ok if i > hero]
+    if len(after) > len(before):
+        return {"hero": hero, "walk": [hero] + after, "way": "out"}
+    return {"hero": hero, "walk": before + [hero], "way": "in"}
+
+
 def burst_frame(frames: list[np.ndarray], sharp_of=None) -> int | None:
     """Which frame of a burst to keep: from the middle of the series, with the person in the middle of the picture
-    (within about 13% of its width), whole, and sharp. Sharpness is compared only inside this burst, since a busy
+    (within about 13% of its width, and never further than 25% from it), whole from head to feet, and sharp. Sharpness is compared only inside this burst, since a busy
     background lifts every frame's figure: a frame under 60% of the burst's crispest is motion-blurred or out of
     focus and is never chosen. `sharp_of(i, box)` may measure it on a larger copy of the frame. None when no frame
     will do."""
@@ -408,11 +432,13 @@ def burst_frame(frames: list[np.ndarray], sharp_of=None) -> int | None:
             got = sharp_of(p["i"], p["box"])
             if got is not None:
                 p["sharp"] = got
-    whole = [p for p in found if not p["edge"] and p["w"] <= 0.5 and not (p["h"] > 0.92 and p["w"] > 0.35)]
+    whole = _whole(found)
     if not whole:
         return None
     crisp = max(p["sharp"] for p in whole)
-    fit = [p for p in whole if p["sharp"] >= 0.6 * crisp]
+    fit = [p for p in whole if p["sharp"] >= 0.6 * crisp and abs(p["cx"] - 0.5) <= OFF_CENTRE]
+    if not fit:
+        return None
     mid = (len(frames) - 1) / 2
     centred = [p for p in fit if abs(p["cx"] - 0.5) <= CENTRED]
     if centred:
@@ -447,6 +473,8 @@ def keep_of_burst(burst: list[dict], look: bool = True) -> dict | None:
     if look:
         frames = [_small(k["c"]["path"]) for k in burst]
         if all(f is not None for f in frames) and len({f.shape for f in frames}) == 1:
+            if not burst_boxes(frames):          # nobody walks through it: a view taken several times over
+                return max(burst, key=lambda k: (k.get("q") or 0, -k["t"]))
             i = burst_frame(frames, lambda j, box: _half_sharp(burst[j]["c"]["path"], box))
             return burst[i] if i is not None else None
     return burst[len(burst) // 2]
@@ -606,7 +634,7 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         if keep is not None:
             keep["burst_of"] = len(burst)
     if n_bursts:
-        notes.append(f"{n_bursts} {'burst' if n_bursts == 1 else 'bursts'} of photos: one frame of each may go in, where the person is nearest the middle "
+        notes.append(f"{n_bursts} {'burst' if n_bursts == 1 else 'bursts'} of photos: one frame of each may go in, where the whole person is in the frame and nearest the middle "
                      f"({dropped} other frames left out)")
     set_places(items)
     set_subjects(items)

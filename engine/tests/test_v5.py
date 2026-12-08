@@ -201,10 +201,10 @@ def test_the_sharpest_frame_near_the_middle_of_a_burst():
     def frame(x=None, soft=False):
         f = np.full((60, 160), 120.0) + np.random.default_rng(3).normal(0, 2, (60, 160))
         if x is not None:
-            f[20:, x:x + 8] = 20.0
+            f[20:56, x:x + 8] = 20.0
             f[24:56:4, x + 2:x + 6] = 200.0            # detail on the person
             if soft:
-                f[20:, x - 6:x + 14] = cv2.GaussianBlur(f, (0, 0), 3)[20:, x - 6:x + 14]
+                f[20:56, x - 6:x + 14] = cv2.GaussianBlur(f, (0, 0), 3)[20:56, x - 6:x + 14]
         return f
     # someone walks in from the left: frame 3 is the middle and they are centred, but they moved: frame 4 is crisp
     frames = [frame(), frame(20), frame(40), frame(74, soft=True), frame(80), frame(118), frame(150)]

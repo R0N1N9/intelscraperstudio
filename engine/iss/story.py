@@ -3564,6 +3564,29 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
                 series[twin["id"]].append(c)
         for fam in series.values():
             fam.sort(key=lambda c: (c.get("recorded_at") or "", c["id"]))
+        # A set somebody walks through: the one kept is the frame with the whole person in it, nearest the middle; the
+        # series is them walking in to that frame (or out from it), and never a frame they are not wholly in.
+        from . import trip
+        walks = 0
+        for cid, fam in list(series.items()):
+            if len(fam) < 3:
+                continue
+            frames = [trip._small(c["path"]) for c in fam]
+            if any(f is None for f in frames) or len({f.shape for f in frames}) != 1 or not trip.burst_boxes(frames):
+                continue
+            got = trip.burst_walk(frames, lambda j, box: trip._half_sharp(fam[j]["path"], box))
+            del series[cid]
+            if got is None:         # the person is never wholly in the frame: the set is left out
+                kept = [k for k in kept if k["id"] != cid]
+                kept_notes.append(f"A set of {len(fam)} photos is left out: the person is never wholly in the frame near the middle")
+                continue
+            hero = fam[got["hero"]]
+            kept = [hero if k["id"] == cid else k for k in kept]
+            series[hero["id"]] = [fam[i] for i in got["walk"]]
+            walks += 1
+        if walks:
+            kept_notes.append(f"{walks} {'set' if walks == 1 else 'sets'} of photos with someone walking through: the frame kept has the whole person in it, "
+                              "nearest the middle; in quick cuts the set plays as the walk in to that frame, or out from it")
         if len(kept) < len(stills):
             kept_notes.append(f"{len(stills) - len(kept)} photos that look like another are kept for runs of quick cuts only: elsewhere the best of each is used")
             drop = {c["id"] for c in stills} - {c["id"] for c in kept}
@@ -3587,7 +3610,7 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
                 fam = series.get(c["id"], [])
                 if len(fam) >= n:
                     used[c["id"]] = used.get(c["id"], 0) + 1       # the series is spent
-                    return [fam[int(k * len(fam) / n)] for k in range(n)]
+                    return [fam[round(k * (len(fam) - 1) / (n - 1))] for k in range(n)]       # first and last always: the walk ends (or starts) on the kept frame
         if len(free) < n:
             return []
         later = [c for c in free if pool.index(c) > last_photo[0]]

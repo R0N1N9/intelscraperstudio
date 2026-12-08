@@ -385,6 +385,19 @@ def read_box(box) -> tuple[float, float, float, float] | None:
     return s, w, n, e
 
 
+def read_boxes(box) -> list[tuple[float, float, float, float]]:
+    """Several areas: "s,w,n,e;s,w,n,e", a list of boxes, or one box. Footage inside any of them is kept."""
+    if not box:
+        return []
+    if isinstance(box, str):
+        parts = [x for x in box.split(";") if x.strip()]
+    else:
+        parts = list(box) if box and isinstance(box[0], (list, tuple, str)) else [box]
+    if len(parts) > 24:
+        raise ValueError("At most 24 areas at once")
+    return [read_box(x) for x in parts]
+
+
 def _span_words(minutes: int) -> str:
     if minutes < 60:
         return f"{minutes} minutes"
@@ -436,7 +449,8 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
            park: str | None = None, weekdays=None, fps: float | None = None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day.
     `box` (south, west, north, east) keeps what was shot inside that area; `months` keeps those months of any year."""
-    box, months = read_box(box), read_months(months)
+    boxes, months = read_boxes(box), read_months(months)
+    box = boxes[0] if boxes else None
     place = " ".join((place or "").split())[:80]
     text = (text or "").strip()
     notes: list[str] = []
@@ -492,7 +506,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
     pos = positions(clips, within) if box else {}
     outside_box = 0
     if box:
-        there = [c for c in pool if c["id"] in pos and _inside(pos[c["id"]][0], pos[c["id"]][1], box)]
+        there = [c for c in pool if c["id"] in pos and any(_inside(pos[c["id"]][0], pos[c["id"]][1], b) for b in boxes)]
         outside_box = len(pool) - len(there)   # what matches everything else but is not inside the box
         nowhere = sum(1 for c in pool if c["id"] not in pos)
         guessed = sum(1 for c in there if pos[c["id"]][2])
@@ -595,7 +609,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         it["alike"] = top(it["id"]) if sizes[top(it["id"])] > 1 else None
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
-            "around": bool(around_used), "box": list(box) if box else None, "outside_box": outside_box, "within": within, "months": months,
+            "around": bool(around_used), "box": list(box) if box else None, "boxes": [list(b) for b in boxes], "outside_box": outside_box, "within": within, "months": months,
             "devices": cams, "total": len(items), "videos": sum(1 for i in items if i["kind"] == "video"),
             "photos": sum(1 for i in items if i["kind"] == "photo"), "usable": sum(1 for i in items if i["usable"]),
             "shoots": len({i["shoot_id"] for i in items}), "by_device": dict(by_cam.most_common()),

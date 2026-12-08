@@ -537,6 +537,10 @@ def test_find_by_place_on_the_map_and_time_of_year(home):
     assert june["title"] == "Atlanta · June" and len(june["by_device"]) == 3
     assert find.search(box=box, months=[6, 7, 8], start="2025-01-01", end="2026-01-01")["total"] == 2
     assert find.search(months="12")["total"] == 1 and find.search(box="36,-123,37,-121")["total"] == 1
+    both = find.search(box=box + ";36,-123,37,-121", place="Atlanta + Big Sur")           # two places at once: footage from either
+    assert both["total"] == got["total"] + 1 and len(both["boxes"]) == 2 and both["title"].startswith("Atlanta + Big Sur")
+    assert find.search(box=[[33.4, -84.8, 34.1, -84.0], [36, -123, 37, -121]])["total"] == both["total"]
+    assert find.read_boxes("") == [] and len(find.read_boxes(box)) == 1
     for bad in ("1,2,3", "40,-84,30,-80", "a,b,c,d"):
         with pytest.raises(ValueError):
             find.search(box=bad)

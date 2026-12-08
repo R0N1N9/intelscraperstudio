@@ -260,13 +260,18 @@ def test_one_frame_of_a_burst_where_the_person_is_nearest_the_middle():
     def frame(x=None, w=6, blur=False, tall=30):
         f = np.full((60, 160), 120.0) + np.random.default_rng(3).normal(0, 2, (60, 160))
         if x is not None:
-            f[60 - tall:, max(0, x):x + w] = 20.0 if not blur else 100.0
+            f[max(0, 56 - tall):56, max(0, x):x + w] = 20.0 if not blur else 100.0
             if not blur:
-                f[60 - tall:, max(0, x):x + w:2] = 40.0        # detail: a sharp figure
+                f[max(0, 56 - tall):56, max(0, x):x + w:2] = 40.0        # detail: a sharp figure
         return f
     walk = [frame(), frame(-3), frame(30), frame(77), frame(120), frame(157), frame()]     # in from the left, across, out to the right
     assert trip.burst_frame(walk) == 3                                    # the frame where they stand in the middle
     assert trip.burst_frame([frame(), frame(-3), frame(157), frame()]) is None             # only ever half in the frame
+    assert trip.burst_frame([frame(), frame(77, tall=56), frame(), frame()]) is None       # head off the top: not the whole person
+    assert trip.burst_frame([frame(), frame(12), frame(20), frame()]) is None              # whole, but never near the middle
+    assert trip.burst_frame([frame(), frame(77, w=3, tall=4), frame(), frame()]) is None   # a speck is not a person
+    assert trip.burst_walk(walk) == {"hero": 3, "walk": [2, 3], "way": "in"}               # in to the middle; the half-in frame is not part of it
+    assert trip.burst_walk([frame(), frame(77), frame(100), frame(120), frame(140), frame()]) == {"hero": 1, "walk": [1, 2, 3, 4], "way": "out"}
     assert trip.burst_frame([frame(), frame(40, w=100, tall=58), frame(), frame()]) is None      # filling the lens
     assert trip.burst_frame([frame(), frame(60), frame(77, blur=True), frame(100), frame()]) in (1, 3)     # the blurred one is never taken
     assert trip.burst_frame([frame(), frame(), frame()]) is None and trip.burst_frame([frame(77)]) is None

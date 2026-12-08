@@ -176,7 +176,7 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **More than one cut from a long clip.** When a story would run short of its length, long clips give further cuts from their other good moments: as steady and sharp as the clip's best one (at least three quarters as good), well apart from it, in the order they were filmed, with another shot set between them where the scene has one. Up to three extra cuts a clip. A clip that is good only once is still used once.
 
-**By place, on a map.** Find & build has a map of where your footage was shot: a dot per place, larger where there is more. Drag a box over a place (or type a city and press Go) and everything shot inside comes up, from every camera, drone and phone. Pick months under *Time of year, any year* to keep it to, say, every June; combine with the month and device filters as you like. Then choose a song (one is picked for you) and make one video of it; *Change song / recut* on the story makes it again with another. Positions come from the files: a drone's flight log, a phone's GPS, a camera paired with a phone. A file with no position borrows the one from a GPS-tagged file shot within the hour, or from its shoot; those are drawn as rings and the result says how many there are. The map is an outline that ships with the app (Natural Earth, public domain; rebuilt with `engine/tools/build_map.py`), so it works offline and no map service learns where you looked.
+**By place, on a map.** Find & build has a map of where your footage was shot: a dot per place, larger where there is more. Drag a box over a place (or type a city and press Go) and everything shot inside comes up, from every camera, drone and phone. Do it again, by box or by city, to add another place: each one shows as a chip you can take off on its own, and the footage is whatever was shot in any of them. Pick months under *Time of year, any year* to keep it to, say, every June; combine with the month and device filters as you like. Then choose a song (one is picked for you) and make one video of it; *Change song / recut* on the story makes it again with another. Positions come from the files: a drone's flight log, a phone's GPS, a camera paired with a phone. A file with no position borrows the one from a GPS-tagged file shot within the hour, or from its shoot; those are drawn as rings and the result says how many there are. The map is an outline that ships with the app (Natural Earth, public domain; rebuilt with `engine/tools/build_map.py`), so it works offline and no map service learns where you looked.
 
 **What indexing makes.** Videos made while indexing are cut from video only. Settings has *Videos made while indexing are cut from* (video only, video with photos set between the clips, or film and photos as they come) and the *Make photo compilations while indexing* switch.
 
@@ -426,7 +426,10 @@ videos made before keep the style they were made in.
   the first and the last are held two beats and the ones between cut every half beat (2 + 5 × ½ + 2), so
   the run breathes. The film shots beside the photos give up the time and keep two beats at least. A burst
   of someone walking into the frame gives one frame: from the middle of the series, the person within about
-  13% of the middle of the frame and not touching its edge, and sharp. Sharpness is the crispness inside
+  13% of the middle of the frame (never further than 25% from it), whole from head to feet with no part off
+  an edge, and sharp. A set where the person is never wholly in the frame gives nothing. With cuts on your own
+  marks, a run of quick cuts plays such a set as the walk: in to that frame, or out from it, whichever is longer,
+  skipping every frame the person is not wholly in. Sharpness is the crispness inside
   the person's own box, compared only within that burst; a frame under 60% of the burst's crispest is left
   out. A subject is shown once. RAW photos, clips of the other shape and stretches with a whip-pan or a blur
   inside are left out.

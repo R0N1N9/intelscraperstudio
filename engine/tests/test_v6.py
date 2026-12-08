@@ -230,3 +230,36 @@ def test_a_series_of_one_subject_plays_only_in_a_run_of_quick_cuts(journey):  # 
     paced = story.plan_on_cuts(pics, [{"t": float(t)} for t in range(3, 30, 3)], lanes, total=30, title="Paced")
     shown = [s["clip_id"] for s in _shots(paced)]
     assert len([i for i in shown if i in burst]) <= 1 and len(set(shown)) == len(shown)
+
+
+def test_a_set_someone_walks_through_keeps_the_whole_person_and_plays_as_the_walk(journey, monkeypatch):  # noqa: F811
+    import numpy as np
+
+    def frame(x=None, tall=30):
+        f = np.full((60, 160), 120.0) + np.random.default_rng(3).normal(0, 2, (60, 160))
+        if x is not None:
+            f[56 - tall:56, max(0, x):x + 6] = 20.0
+            f[56 - tall:56, max(0, x):x + 6:2] = 40.0
+        return f
+    with db.session() as con:
+        vids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND verdict='keep' ORDER BY recorded_at LIMIT 6")]
+        con.execute("UPDATE clips SET dhash='00000000000000ff' WHERE src_name LIKE 'BURST%'")
+        burst = {r[1]: r[0] for r in con.execute("SELECT id, src_name FROM clips WHERE src_name LIKE 'BURST%'")}
+        paths = {r[0]: r[1] for r in con.execute("SELECT path, src_name FROM clips WHERE src_name LIKE 'BURST%'")}
+    # nobody yet, half in at the edge, walking in, in the middle, then two with the head off the top of the frame
+    seen = {"BURST0.JPG": frame(), "BURST1.JPG": frame(-3), "BURST2.JPG": frame(30), "BURST3.JPG": frame(50),
+            "BURST4.JPG": frame(77), "BURST5.JPG": frame(100, tall=56)}
+    monkeypatch.setattr(trip, "_small", lambda path: seen.get(paths.get(path)))
+    monkeypatch.setattr(trip, "_half_sharp", lambda path, box: None)
+    lanes = [{"start": 0, "end": 30, "track_id": 1, "offset": 0}]
+    quick = [{"t": 4.0}, {"t": 8.0, "kind": "jump"}, {"t": 8.25, "kind": "jump"}, {"t": 8.5, "kind": "jump"},
+             {"t": 9.0, "kind": "hold"}, {"t": 13.0}, {"t": 17.0}, {"t": 21.0}, {"t": 25.0}]
+    plan = story.plan_on_cuts(vids + list(burst.values()), quick, lanes, total=30, title="Walk", photos="fast")
+    run = [s["clip_id"] for s in _shots(plan) if s["length"] <= 0.5 and s["clip_id"] in burst.values()]
+    assert run == [burst["BURST2.JPG"], burst["BURST3.JPG"], burst["BURST4.JPG"]]       # walking in, ending in the middle
+    assert any("whole person" in n for n in plan["notes"])
+    # the person never wholly in the frame: the set is left out altogether
+    for k in ("BURST2.JPG", "BURST3.JPG", "BURST4.JPG"):
+        seen[k] = frame(-3)
+    gone = story.plan_on_cuts(vids + list(burst.values()), quick, lanes, total=30, title="Walk", photos="fast")
+    assert not [s for s in _shots(gone) if s["clip_id"] in burst.values()] and any("left out" in n for n in gone["notes"])

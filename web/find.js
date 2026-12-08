@@ -369,7 +369,7 @@ export function install(ctx) {
     for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around', 'park']) if (f[k]) p.set(k, f[k]);
     if (f.wdays && f.wdays.size) p.set('weekdays', [...f.wdays].join(','));
     if (f.fps) p.set('fps', f.fps);
-    if (f.box) { p.set('box', f.box.join(',')); if (f.place) p.set('place', f.place); }
+    if (f.box) { p.set('box', f.boxes.map((x) => x.b.join(',')).join(';')); if (f.place) p.set('place', f.place); }
     if (f.months.size) p.set('months', [...f.months].join(','));
     if (f.within) p.set('within', f.within);
     try {
@@ -625,12 +625,16 @@ export function install(ctx) {
           <button type="button" class="btn sm key" id="fdEverything" style="align-self:flex-start">Show everything in the library</button>
           <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">From <input class="input" type="date" id="fdFrom" value="${esc(f.start || '')}" style="width:auto"> to <input class="input" type="date" id="fdTo" value="${esc(lastDay)}" style="width:auto"></span></div></div></div>`;
   }
+  // Several places at once: each box drawn on the map, or city found by name, is kept until it is taken off. `f.box`
+  // still reads as the first of them (and setting it to nothing clears them all), for everything that only asks "is there one".
+  delete f.box; f.boxes = [];
+  Object.defineProperty(f, 'box', { get: () => (f.boxes[0] ? f.boxes[0].b : null), set: (v) => { f.boxes = v ? [{ b: v, name: '' }] : []; } });
   // The map as a picture to show where you have been: what is on screen now, drawn larger, with a caption under it.
   async function saveMap() {
     const el = $('#fdMap');
     if (!el || !f.geo) return;
-    const box = f.box;
-    f.box = null; f.mapScale = Math.max(1, Math.min(4, 3200 / (el.clientWidth * (window.devicePixelRatio || 1))));
+    const boxes = f.boxes;
+    f.boxes = []; f.mapScale = Math.max(1, Math.min(4, 3200 / (el.clientWidth * (window.devicePixelRatio || 1))));
     paintMap();
     const t = f.pts || {}, pad = Math.round(el.width * 0.018), bar = Math.round(el.width * 0.06);
     const out = document.createElement('canvas');
@@ -645,7 +649,7 @@ export function install(ctx) {
     const months = f.months?.size ? ' · ' + [...f.months].sort((a, b) => a - b).map((m) => ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]).join(', ') : '';
     g.fillStyle = col('--mute', '#9aa0a8'); g.font = `${Math.round(bar * 0.26)}px ${font}`; g.textAlign = 'right';
     g.fillText(`${(t.placed || 0).toLocaleString()} photos and videos · ${(t.points || []).length.toLocaleString()} places${months}`, out.width - pad, el.height + bar / 2);
-    f.box = box; f.mapScale = 1; paintMap();
+    f.boxes = boxes; f.mapScale = 1; paintMap();
     const blob = await new Promise((r) => out.toBlob(r, 'image/png'));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '.png';
@@ -689,8 +693,7 @@ export function install(ctx) {
       taken.push([x, y]); shown++;
       g.fillStyle = col('--mute', '#9aa0a8'); g.fillRect(x - 1.5, y - 1.5, 3, 3); g.fillText(c[0], x + 5, y);
     }
-    const b = live || f.box;
-    if (b) {
+    for (const b of [...f.boxes.map((x) => x.b), ...(live ? [live] : [])]) {
       const x0 = X(b[1]), x1 = X(b[3]), y0 = Y(b[2]), y1 = Y(b[0]);
       g.fillStyle = acc; g.globalAlpha = 0.14; g.fillRect(x0, y0, x1 - x0, y1 - y0); g.globalAlpha = 1;
       g.strokeStyle = acc; g.lineWidth = 2; g.strokeRect(x0, y0, x1 - x0, y1 - y0);
@@ -724,9 +727,14 @@ export function install(ctx) {
       const z = Math.max(W() / 360, Math.min(6000, m.z * k));
       f.map = { ...m, z, lon: lon - (px - W() / 2) / z, lat: unmy(mm + (py - H() / 2) / z) }; paintMap();
     };
-    const setBox = (b) => {
-      f.box = b && [Math.max(-85, b[0]), Math.max(-180, b[1]), Math.min(85, b[2]), Math.min(180, b[3])].map((x) => +x.toFixed(4));
-      f.place = f.box ? placeName(f.box) : ''; f.title = null; f.q = $('#fdQ').value; run();
+    const setBox = (b, name) => {      // adds a place to the ones already chosen; nothing clears them all
+      if (!b) f.boxes = [];
+      else {
+        const box = [Math.max(-85, b[0]), Math.max(-180, b[1]), Math.min(85, b[2]), Math.min(180, b[3])].map((x) => +x.toFixed(4));
+        if (f.boxes.length >= 24) { toast('That is as many places as fit at once. Take one off first.'); return; }
+        if (!f.boxes.some((x) => x.b.every((v, k) => Math.abs(v - box[k]) < 0.01))) { let nm = name || placeName(box) || 'Chosen area', k = 1; const base = nm; while (f.boxes.some((x) => x.name === nm)) nm = base + ' ' + (++k); f.boxes.push({ b: box, name: nm }); }
+      }
+      f.place = [...new Set(f.boxes.map((x) => x.name))].join(' + ').slice(0, 80); f.title = null; f.q = $('#fdQ').value; run();
     };
     let drag = null;
     el.onpointerdown = (e) => { if (e.button) return; const p = at(e); drag = { p, pan: f.map.mode === 'move' || e.shiftKey, m: { ...f.map }, moved: false }; el.setPointerCapture(e.pointerId); e.preventDefault(); };
@@ -771,8 +779,10 @@ export function install(ctx) {
       if (!hit) { toast('That place is not on the built-in map. Move the map there and draw a box instead.'); return; }
       const dLat = 0.3, dLon = 0.3 / Math.cos(hit[3] * RAD);   // about 33 km each way
       f.map = { ...f.map, lat: hit[3], lon: hit[4], z: Math.min(W(), H()) / (dLon * 5) };
-      setBox([hit[3] - dLat, hit[4] - dLon, hit[3] + dLat, hit[4] + dLon]);
+      $('#fdPlaceQ').value = '';
+      setBox([hit[3] - dLat, hit[4] - dLon, hit[3] + dLat, hit[4] + dLon], hit[0]);
     };
+    $$('[data-unbox]').forEach((x) => (x.onclick = () => { f.boxes.splice(+x.dataset.unbox, 1); f.place = [...new Set(f.boxes.map((y) => y.name))].join(' + ').slice(0, 80); f.title = null; f.q = $('#fdQ').value; if (f.boxes.length || f.res) run(); else draw(); }));
     el.style.cursor = f.map.mode === 'move' ? 'grab' : 'crosshair';
     start();
   }
@@ -780,9 +790,9 @@ export function install(ctx) {
       <div class="fd-map"><div class="fd-mapbox"><canvas id="fdMap" tabindex="0" aria-label="Map of where your footage was shot. Drag to draw a box over a place. Arrow keys move the map, plus and minus zoom, Enter puts a box over the middle."></canvas>
           <div class="fd-maptools"><button class="chip ${f.map.mode !== 'move' ? 'on' : ''}" data-mapmode="box" title="Drag across the map to choose everything shot inside">Draw a box</button><button class="chip ${f.map.mode === 'move' ? 'on' : ''}" data-mapmode="move" title="Drag to move the map (or hold Shift and drag)">Move the map</button><button class="chip" id="fdZin" aria-label="Zoom in">+</button><button class="chip" id="fdZout" aria-label="Zoom out">−</button><button class="chip" id="fdFit" title="Show everywhere you have footage">My footage</button></div></div>
         <div class="stack" style="gap:10px">
-          <form id="fdPlace" style="display:flex;gap:6px"><input class="input sm" id="fdPlaceQ" placeholder="A city, e.g. Atlanta" aria-label="Go to a city and choose the area around it"><button class="btn sm" style="flex:none">Go</button></form>
+          <form id="fdPlace" style="display:flex;gap:6px"><input class="input sm" id="fdPlaceQ" placeholder="A city, e.g. Atlanta; then another" aria-label="Go to a city and add the area around it to the places chosen"><button class="btn sm" style="flex:none">Go</button></form>
           <div><span class="dim" style="font-size:12px">Time of year, any year</span><div class="fd-moy">${MONTH.map((n, i) => `<button class="chip ${f.months.has(i + 1) ? 'on' : ''}" data-moy="${i + 1}">${n}</button>`).join('')}</div></div>
-          ${f.box ? `<div class="fd-where"><b>${esc(f.place || 'Chosen area')}</b><span class="dim mono" style="font-size:11.5px">${f.box[0].toFixed(2)}, ${f.box[1].toFixed(2)} to ${f.box[2].toFixed(2)}, ${f.box[3].toFixed(2)}</span><button class="btn sm" id="fdBoxClear" title="Back to footage from everywhere">✕ Clear the box: show everywhere</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place to bring up everything shot there, from every camera, drone and phone. Add months to keep it to one time of year, then make one video of it below.</span>'}
+          ${f.box ? `<div class="fd-where"><div style="display:flex;gap:6px;flex-wrap:wrap">${f.boxes.map((x, k) => `<span class="chip on" title="${x.b[0].toFixed(2)}, ${x.b[1].toFixed(2)} to ${x.b[2].toFixed(2)}, ${x.b[3].toFixed(2)}">${esc(x.name)} <button data-unbox="${k}" aria-label="Take ${esc(x.name)} off" style="all:unset;cursor:pointer;margin-left:4px">✕</button></span>`).join('')}</div><span class="dim" style="font-size:12px">Footage from ${f.boxes.length === 1 ? 'this place' : `any of these ${f.boxes.length} places`}. Draw another box or search another city to add it.</span><button class="btn sm" id="fdBoxClear" title="Back to footage from everywhere">✕ Clear ${f.boxes.length === 1 ? 'it' : 'them all'}: show everywhere</button></div>` : '<span class="dim" style="font-size:12.5px">Drag a box over a place, or search a city, to bring up everything shot there, from every camera, drone and phone. Do it again to add another place. Add months to keep it to one time of year, then make one video of it below.</span>'}
           <label class="dim" style="font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Cameras without GPS take the place of a drone or phone file shot within <select class="input sm" id="fdWithin" style="width:auto">${[[60, '1 hour'], [360, '6 hours'], [1440, 'a day'], [10080, 'a week'], [44640, 'a month']].map(([v, l]) => `<option value="${v}" ${+(f.within || 1440) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <span class="dim" id="fdMapSay" style="font-size:12px"></span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input class="input sm" id="fdMapTitle" placeholder="Where I have filmed" value="${esc(f.mapTitle || '')}" aria-label="Title on the saved map" style="width:240px"><button class="btn sm" id="fdMapSave" type="button" title="Saves the map as you see it now, drawn large, with every place you have footage from and a caption. The box you drew is left out.">Save the map as a picture</button></div>
