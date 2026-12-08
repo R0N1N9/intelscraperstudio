@@ -404,3 +404,29 @@ def test_chosen_files_are_copied_into_a_zip_and_the_originals_left_alone(journey
     c = TestClient(server.app)
     assert c.post("/api/clips/zip", json={"ids": [rows[0]["id"]], "folder": str(src)}).status_code == 400
     assert c.post("/api/clips/zip", json={"ids": [rows[0]["id"]], "folder": str(tmp_path / "nowhere")}).status_code == 400
+
+
+def test_cuts_follow_the_songs_own_musicality(journey):  # noqa: F811
+    song = _song()
+    got = cuts.generate(song, 0, None, "song")
+    ts = [c["t"] for c in got["cuts"]]
+    gaps = [round((b - a) / 0.5) for a, b in zip(ts, ts[1:])]                    # in beats: the made-up song has one every half second
+    assert got["read"] and len(set(gaps)) >= 2                                   # quick and slow, not one length throughout
+    assert got == cuts.generate(song, 0, None, "song")                           # the same song, the same cuts
+    assert not any(x == y == z for x, y, z in zip(gaps, gaps[8:], gaps[16:])) or len(set(gaps)) >= 3
+    with db.session() as con:
+        vids = db.rows(con.execute("SELECT id, kind, duration, score FROM clips WHERE kind='video' AND verdict='keep' ORDER BY recorded_at LIMIT 6"))
+    clips = {c["id"]: c for c in vids}
+    segs = [{"clip_id": c["id"], "start": 0.0, "length": 5.0, "speed": 1} for c in vids]
+    r = cuts.refit(segs, clips, song, level="song")
+    order = [s["clip_id"] for s in r["segments"]]
+    assert [i for k, i in enumerate(order) if k == 0 or order[k - 1] != i] == [c["id"] for c in vids]   # every shot kept, in order
+    assert r["level"] == "song" and "own musicality" in r["notes"][0] and abs(r["total"] - 30) < 0.5
+    for s in r["segments"]:
+        assert s["start"] + s["length"] * s["speed"] <= float(clips[s["clip_id"]]["duration"]) + 0.05
+    with pytest.raises(ValueError):
+        cuts.refit(segs, clips, song, level="wild")
+    c = TestClient(server.app)
+    body = {"segments": [{"clip_id": s["clip_id"], "start": 0, "length": 5} for s in segs], "track_id": 1}
+    assert c.post("/api/stories/1/refit", json={**body, "level": "song"}).json()["level"] == "song"
+    assert c.post("/api/stories/1/refit", json={**body, "level": "wild"}).status_code == 400

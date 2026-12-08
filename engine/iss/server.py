@@ -2176,6 +2176,7 @@ def story_fill_cuts(story_id: int, body: FillCutsIn):
 class RefitIn(BaseModel):
     segments: list[SegIn]
     track_id: int
+    level: str | None = None    # song (the song's own musicality) | calm | balanced | lively; none: nearest to the shots there are
 
 
 @app.post("/api/stories/{story_id}/refit")
@@ -2191,7 +2192,7 @@ def story_refit(story_id: int, body: RefitIn):
             for c in db.rows(con.execute(f"SELECT id, kind, duration, score FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])):
                 clips[c["id"]] = c
     try:
-        return cuts_lib.refit([s.model_dump() for s in body.segments], clips, t)
+        return cuts_lib.refit([s.model_dump() for s in body.segments], clips, t, level=body.level or None)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

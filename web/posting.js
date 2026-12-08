@@ -335,6 +335,9 @@ export function install(ctx) {
   }
   const winIn = (e) => (e.win?.clips || []).filter((c) => { const t = tOf(c); return t >= e.win.sel[0] && t <= e.win.sel[1]; });
   // What More scenes may bring in: video clips unless told otherwise, photos only when switched on. Remembered.
+  // How the cuts are laid on the song: the song's own musicality unless another is chosen. Remembered.
+  const ED_LEVELS = [['song', 'The song’s own'], ['calm', 'Calm'], ['balanced', 'Balanced'], ['lively', 'Lively'], ['', 'Closest to my cuts']];
+  const edLevel = () => { const v = localStorage.getItem('iss.edLevel'); return ED_LEVELS.some(([k]) => k === v) ? v : 'song'; };
   const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
   const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)); };
   function winHtml(e) {
@@ -489,6 +492,7 @@ export function install(ctx) {
         <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. The timeline here changes as you watch; nothing is written until you press Render new version. It starts from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
         <button class="btn sm primary" data-recut ${e.track_id && e.segs.length ? '' : 'disabled'} title="Keeps your shots in their order and moves every cut onto the beat of the song chosen beside this button: long shots where it is calm, quick cuts where it builds, a held shot after them. The part of the song that suits this length is chosen for you. Undo puts the old cuts back.">♪ ${e.track_id && e.track_id !== (e.cutFor ?? e.track0) ? 'Cut everything to the new song' : 'Cut everything to the beat'}</button>
         <select class="input sm" id="edSongTop" style="width:auto;max-width:230px" aria-label="Song" title="The song under this video. Choose another, then press Cut everything to the beat."><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select>
+        <select class="input sm" id="edLevel" style="width:auto" aria-label="Musicality" title="How the cuts follow the song. The song’s own: every eight beats are measured against the rest of the song, with long holds where it is quiet, a cut on the bar or every two beats as it fills, and cuts on the beat at its drops, never the same way twice in a row. Changing this cuts the same shots again.">${ED_LEVELS.map(([k, n]) => `<option value="${k}" ${edLevel() === k ? 'selected' : ''}>Musicality: ${n}</option>`).join('')}</select>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
         <button class="btn sm" id="edResolve" title="Saves a folder beside the saved video that opens in DaVinci Resolve (the free version too): the cut with your original files, slow motion and the song, and a script that sorts every file of the trip into bins by day and place. It exports the saved video, so render your changes first.">Export for Resolve</button>
         <button class="btn sm" id="edResolve" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Export to Resolve</button>
@@ -755,15 +759,21 @@ export function install(ctx) {
     window.songFinder($('#edSong'));
     $('#edSongTop').onchange = (ev) => { $('#edSong').value = ev.target.value; $('#edSong').onchange({ target: $('#edSong') }); };
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); if (e.track_id && e.track_id !== (e.cutFor ?? e.track0)) toast('New song chosen. Press “Cut to the new song” to move the cuts onto its beat.'); };
+    if ($('#edLevel')) $('#edLevel').onchange = (ev) => {       // a new musicality: the same shots are cut again straight away
+      localStorage.setItem('iss.edLevel', ev.target.value);
+      const b = $('[data-recut]', v);
+      if (b && !b.disabled && e.cutFor === e.track_id) b.click();
+    };
     $$('[data-recut]', v).forEach((b) => (b.onclick = async () => {
       b.disabled = true; b.textContent = 'Listening to the song…';
       try {
-        const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id } });
+        const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id, level: edLevel() || null } });
         const labels = Object.fromEntries(e.segs.map((s) => [s.clip_id, s.label]));
         e.segs = r.segments.map((s) => ({ clip_id: s.clip_id, start: +(+s.start).toFixed(2), length: +(+s.length).toFixed(2), speed: s.speed || 1, label: labels[s.clip_id] || '', words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }));
         e.sel = 0; e.sync = 'off'; e.lane = { track_id: e.track_id, offset: r.offset, total: r.total }; e.cutFor = e.track_id; e.draft = r.notes;
         drawEditor();
-        toast(`${r.notes[0]}. ${plural(e.segs.length, 'shot')}, ${fmtDur(r.total)}. Play the whole edit to hear it, then render. Undo puts the old cuts back.`);
+        const tight = r.notes.find((n) => n.startsWith('You have'));
+        toast(`${r.notes[0]}. ${plural(e.segs.length, 'shot')}, ${fmtDur(r.total)}. ${tight ? tight + '.' : 'Play the whole edit to hear it, then render.'} Undo puts the old cuts back.`);
       } catch (err) { toast(err.message); drawEditor(); }
     }));
     cutWire(e);

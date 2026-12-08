@@ -23,6 +23,16 @@ PATTERNS = {
     "lively": {"intro": [[4], [8, 4]], "groove": [[2, 2, 4], [4, 2, 2], [2, 2, 2, 2, 4]],
                "drop": [[2, 2, 1, 1, 2], [1, 1, 2, 4], [2, 1, 1, 4]], "breakdown": [[4], [8, 4]]},
 }
+# "song": the song's own musicality. Every eight beats are measured against the rest of the same song and cut
+# quicker the fuller they are. Shot lengths in beats by how full the phrase is (0 quiet .. 3 the top of a drop); a
+# negative length is a quick cut inside the same shot. Two patterns for each, taken in turn, so no two phrases
+# in a row are cut the same way.
+SONG = "song"
+SONG_PATTERNS = {0: [[8], [8]], 1: [[4, 4], [4, 2, 2]], 2: [[2, 2, 4], [2, 2, 2, 2]], 3: [[1, -1, 2, 4], [2, 1, -1, 4]]}
+SONG_WORDS = {0: "long holds", 1: "a cut on the bar", 2: "a cut every two beats", 3: "cuts on the beat"}
+SONG_FAST = 0.42    # seconds a beat: quicker than this (143 BPM and up), everything is cut one step slower
+SONG_SLOW = 0.75    # slower than this (80 BPM and down), one step quicker
+SONG_FLAT = 0.08    # a song whose phrases are all this close in loudness is cut by its parts alone
 BURST_BEATS = 2     # the beats before a big moment that become quick cuts
 HOLD_BEATS = 4      # the shot that answers them
 MIN_GAP = 0.2       # seconds: no two cuts closer than this
@@ -36,29 +46,94 @@ def _time(beats: list[float], pos: float) -> float:
     return t + (pos - i) * (nxt - t)
 
 
+def _phrases(song: dict, parts: list[dict], period: float) -> tuple[dict[int, list[int]], str]:
+    """How quick each eight beats of the song are cut, 0 (quiet) to 3 (the top of a drop), by the first beat of the
+    phrase and for each part, and the same in words."""
+    loud = [float(x) for x in song.get("loud") or []]
+    cells = [(pi, a, p["kind"], (a - p["a"]) // 8) for pi, p in enumerate(parts) for a in range(p["a"], p["b"], 8)]
+    mean = lambda a: sum(loud[a:a + 8]) / max(1, len(loud[a:a + 8])) if loud[a:a + 8] else 0.5  # noqa: E731
+    ms = sorted(mean(a) for _, a, _, _ in cells) or [0.5]
+    q = lambda f: ms[min(len(ms) - 1, int(f * len(ms)))]  # noqa: E731
+    lo, hi = q(0.4), q(0.75)
+    flat = hi - lo < SONG_FLAT
+    shift = -1 if period < SONG_FAST else 1 if period > SONG_SLOW else 0
+    out: dict[int, list[int]] = {}
+    count = {0: 0, 1: 0, 2: 0, 3: 0}
+    for pi, a, kind, k in cells:
+        m = mean(a)
+        t = (1 + k % 2) if flat else 0 if m <= lo else 1 if m <= hi else 2
+        if kind == "breakdown":
+            t = 0
+        elif kind == "intro":
+            t = min(t, 1)
+        elif kind == "drop":
+            t = 3 if k < 2 else max(t, 2)
+        if t and shift:
+            t = max(1, min(3, t + shift))
+        out.setdefault(pi, []).append(t)
+        count[t] += 1
+    total = max(1, sum(count.values()))
+    said = [f"{SONG_WORDS[t]} for {round(100 * count[t] / total)}%" for t in (3, 2, 1, 0) if count[t]]
+    pace = "a fast song, so cut a step slower" if shift < 0 else "a slow song, so cut a step quicker" if shift > 0 else ""
+    return out, ", ".join(said) + (f" ({pace})" if pace else "")
+
+
 def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "balanced", variation: int = 0,
              look: bool = True) -> dict:
     """Cuts for the stretch of a song from `a` to `b` seconds: {"cuts": [{"t": seconds into the song, "kind"}], ...}.
     `kind` is None for an ordinary cut, "jump" for a quick cut (the same shot jumped forward, or the next photo of a
     run) and "hold" for the longer shot that answers a run of quick cuts."""
-    if level not in LEVELS:
-        raise ValueError(f"The level is one of {', '.join(LEVELS)}")
+    if level not in (*LEVELS, SONG):
+        raise ValueError(f"The level is one of {', '.join((*LEVELS, SONG))}")
     song = shape.of_track(track, look)
     beats = song["beats"]
     n = len(beats)
     if n < 8:
-        return {"cuts": [], "level": level, "variation": variation, "parts": [], "bursts": 0}
+        return {"cuts": [], "level": level, "variation": variation, "parts": [], "bursts": 0, "read": ""}
     period = (beats[-1] - beats[0]) / (n - 1)
     step = 0.5 if period / 2 >= MIN_GAP else 1.0       # a very fast song: quick cuts on the beat, not the half-beat
     parts = shape.parts(song, n)
     rng = random.Random(f"{track.get('id')}:{level}:{int(variation)}")
     marks: list[tuple[float, str | None]] = []
     held, bursts = False, 0
+    tiers, read = _phrases(song, parts, period) if level == SONG else ({}, "")
+    turn = {0: int(variation), 1: int(variation), 2: int(variation), 3: int(variation)}
     for pi, p in enumerate(parts):
         nxt = parts[pi + 1] if pi + 1 < len(parts) else None
         into = bool(nxt) and (nxt["kind"] == "drop" or (level == "lively" and nxt["kind"] == "groove" and p["kind"] in ("intro", "breakdown")))
         burst = level != "calm" and into and p["b"] - p["a"] >= BURST_BEATS + 4
         end = p["b"] - (BURST_BEATS if burst else 0)
+        if level == SONG:       # each eight beats cut by how full they are, the two patterns of a pace in turn
+            at = float(p["a"])
+            for t in tiers.get(pi, []):
+                if end - at < 2 and at > p["a"]:     # too little left for a shot: the one before runs on
+                    break
+                pattern = SONG_PATTERNS[t][turn[t] % 2]
+                turn[t] += 1
+                stop = min(end, at + 8)
+                for j, size in enumerate(pattern):
+                    if at >= stop:
+                        break
+                    first = at == p["a"]
+                    if first and held:
+                        marks.append((at, "hold"))
+                        at = min(stop, at + HOLD_BEATS)
+                        break
+                    left = stop - at
+                    step_ = abs(size) if abs(size) < left and left - abs(size) >= 1 else left
+                    if stop == end and end - (at + step_) < 2:
+                        step_ = end - at            # never a sliver at the end of a part
+                    marks.append((at, "jump" if size < 0 and not first else None))
+                    at += step_
+            held = False
+            if burst:
+                k = float(end)
+                while k < p["b"] - 1e-9:
+                    marks.append((k, "jump"))
+                    k += step
+                held = True
+                bursts += 1
+            continue
         pattern = rng.choice(PATTERNS[level][p["kind"]])
         at, i = float(p["a"]), 0
         while at < end:
@@ -86,7 +161,7 @@ def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "
             cuts.append({"t": round(t, 3), "kind": kind})
     return {"cuts": cuts, "level": level, "variation": int(variation), "bursts": sum(1 for c, d in zip(cuts, cuts[1:]) if c["kind"] != "jump" and d["kind"] == "jump"),
             "parts": [{"kind": p["kind"], "start": round(_time(beats, p["a"]), 2), "end": round(_time(beats, p["b"]), 2)} for p in parts],
-            "bpm": round(60.0 / period, 1)}
+            "bpm": round(60.0 / period, 1), "read": read}
 
 
 # ---------------------------------------------------------------- the shots you have, cut to another song
@@ -95,7 +170,8 @@ REFIT_SKIP = 0.6        # a quick cut jumps this far forward inside its shot
 REFIT_MIN = 0.4         # no shot is made shorter than this when one is split to make room
 
 
-def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None) -> dict:
+def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None,
+          level: str | None = None) -> dict:
     """The same shots, in the same order, retimed onto another song.
 
     The video keeps its length (or the song's, when that is shorter). Cuts are made from the song itself at the
@@ -103,7 +179,12 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
     bent: where the song asks for fewer, neighbouring short shots share one; where it asks for more, the longest
     are split on the half; only when that is not enough are the weakest unpinned shots left out. A run of quick
     cuts is one video shot jumping forward (a photo simply holds through it), and the held shot after it stays long.
+    With a `level` ("song" for the song's own musicality, or calm, balanced, lively) the cuts are made at that
+    level whatever the number of shots: where the song asks for more cuts than there are shots, a shot takes the
+    next cut too as a quick cut inside it, so the rhythm of the song is kept.
     Returns {"segments", "offset", "total", "level", "notes"}; nothing is saved."""
+    if level is not None and level not in (*LEVELS, SONG):
+        raise ValueError(f"The level is one of {', '.join((*LEVELS, SONG))}")
     from . import story
     segs = [dict(s) for s in segments if s.get("clip_id") in clips]
     if not segs:
@@ -116,8 +197,11 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         offset = story.best_part(track, total, story.song_uses().get(track["id"]))
     offset = max(0.0, min(float(offset), max(0.0, dur - total))) if dur else 0.0
 
+    reads: dict[str, str] = {}
+
     def units_for(level: str) -> list[dict]:
         got = generate(track, offset, offset + total, level, 0)
+        reads[level] = got.get("read") or ""
         marks = sorted((round(c["t"] - offset, 3), c.get("kind")) for c in got["cuts"] if 0.25 < c["t"] - offset < total - 0.25)
         edges = [(0.0, None)] + marks + [(round(total, 3), None)]
         out: list[dict] = []
@@ -129,16 +213,23 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         return out
 
     n = len(segs)
-    tried = {lv: units_for(lv) for lv in LEVELS}
-    level = min(LEVELS, key=lambda lv: (abs(len(tried[lv]) - n), lv != "balanced"))
-    units = tried[level]
+    chosen = level is not None
+    if chosen:
+        units = units_for(level)
+    else:
+        tried = {lv: units_for(lv) for lv in LEVELS}
+        level = min(LEVELS, key=lambda lv: (abs(len(tried[lv]) - n), lv != "balanced"))
+        units = tried[level]
     span = lambda u: u["pieces"][-1][1] - u["pieces"][0][0]  # noqa: E731
     merged = split = 0
     while len(units) > n and len(units) > 1:        # the song asks for fewer shots than there are cuts: short neighbours share
         k = min(range(len(units)), key=lambda i: (units[i]["hold"], span(units[i])))
         j = k - 1 if k and (k == len(units) - 1 or span(units[k - 1]) <= span(units[k + 1])) else k + 1
         a, b = sorted((k, j))
-        units[a] = {"pieces": [(units[a]["pieces"][0][0], units[b]["pieces"][-1][1])], "hold": units[a]["hold"] or units[b]["hold"]}
+        if chosen:      # the cut stays, as a quick cut inside the one shot
+            units[a] = {"pieces": units[a]["pieces"] + units[b]["pieces"], "hold": units[a]["hold"] or units[b]["hold"]}
+        else:
+            units[a] = {"pieces": [(units[a]["pieces"][0][0], units[b]["pieces"][-1][1])], "hold": units[a]["hold"] or units[b]["hold"]}
         del units[b]
         merged += 1
     while len(units) < n:                           # more shots than the song has cuts: the longest is split on the half
@@ -185,12 +276,18 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
                 jumps += 1
             out.append(seg)
             at += (y - x) * sp + REFIT_SKIP
-    notes = [f"Cut to “{track.get('title') or 'the song'}” at {round(float(track.get('bpm') or 0))} BPM, {level}: {LEVEL_WORDS[level]}"]
+    words = f"the song's own musicality: {reads.get(SONG) or 'cut by how full each eight beats are'}" if level == SONG else f"{level}: {LEVEL_WORDS[level]}"
+    notes = [f"Cut to “{track.get('title') or 'the song'}” at {round(float(track.get('bpm') or 0))} BPM, {words}"]
     if jumps:
         notes.append(f"{jumps} quick cuts jump forward inside their shot, where the song builds")
-    if merged:
+    if merged and chosen:
+        notes.append(f"The song has {merged} more cuts than you have shots: those became quick cuts inside a shot")
+    elif merged:
         notes.append(f"{merged} places where the song wants one longer shot: two short cuts became one")
-    if split:
+    if split and chosen:
+        notes.append(f"You have {split} more shots than the song has cuts at this length, so its long holds were split to give each "
+                     "a place. For longer holds, take some shots out (Fewer) and cut again")
+    elif split:
         notes.append(f"{split} long stretches split on the half, so every shot has a place")
     if dropped:
         notes.append(f"{dropped} of the weakest shots left out: the song has no room for them at this length")
