@@ -375,7 +375,7 @@ export function install(ctx) {
     try {
       const res = await api('/find?' + p);
       if (mine !== asked) return;   // a newer choice was made while this one was on its way
-      f.res = res;
+      f.res = res; f.page = 0;
       f.picked = new Set(f.res.items.filter((i) => i.usable).map((i) => i.id));  // what a video can use, to start with
     } catch (e) { if (mine !== asked) return; toast(e.message); }
     f.busy = false;
@@ -397,8 +397,21 @@ export function install(ctx) {
       el.innerHTML = `<div class="empty"><b>Nothing found</b><span>${r.when ? `Nothing in the library was shot in ${esc(r.when.label)}${r.subject ? ` that matches “${esc(r.subject)}”` : ''}.` : r.subject ? `Nothing matches “${esc(r.subject)}”.` : 'The library is empty. Import a card or index a drive from the Studio screen.'}</span>${r.notes.map((n) => `<span class="dim" style="font-size:12.5px">${esc(n)}</span>`).join('')}</div>`;
       return;
     }
+    // So many pictures at once can freeze the page: they are shown a page at a time. What is chosen is kept across
+    // pages, and the buttons above (All, Best of both, Look-alikes…) still work on everything found.
+    const PER = [60, 120, 240, 480, 960];
+    f.per = PER.includes(+f.per) || f.per === 'all' ? f.per : +localStorage.getItem('iss.findPer') || 240;
+    if (!PER.includes(+f.per) && f.per !== 'all') f.per = 240;
+    const per = f.per === 'all' ? r.items.length || 1 : +f.per, pages = Math.max(1, Math.ceil(r.items.length / per));
+    f.page = Math.max(0, Math.min(pages - 1, f.page || 0));
+    const shown = r.items.slice(f.page * per, (f.page + 1) * per);
+    const pager = (where) => (r.items.length > PER[0] ? `<div class="fd-pager" data-pager="${where}">
+        <span><b>${(f.page * per + 1).toLocaleString()}–${(f.page * per + shown.length).toLocaleString()}</b> of ${r.items.length.toLocaleString()}${chosenOff ? ` · <span class="dim">${chosenOff.toLocaleString()} chosen on other pages</span>` : ''}</span>
+        <label class="dim" style="display:flex;gap:6px;align-items:center">Show <select class="input sm" data-per style="width:auto" aria-label="How many to show at a time">${PER.map((n) => `<option value="${n}" ${+f.per === n ? 'selected' : ''}>${n}</option>`).join('')}<option value="all" ${f.per === 'all' ? 'selected' : ''}>All ${r.items.length.toLocaleString()}${r.items.length > 1000 ? ' (slow)' : ''}</option></select> at a time</label>
+        ${pages > 1 ? `<span class="fd-pages"><button class="btn sm" data-pg="0" ${f.page ? '' : 'disabled'} aria-label="First page">«</button><button class="btn sm" data-pg="${f.page - 1}" ${f.page ? '' : 'disabled'}>‹ Earlier</button><span class="mono">Page ${f.page + 1} of ${pages}</span><button class="btn sm" data-pg="${f.page + 1}" ${f.page < pages - 1 ? '' : 'disabled'}>Later ›</button><button class="btn sm" data-pg="${pages - 1}" ${f.page < pages - 1 ? '' : 'disabled'} aria-label="Last page">»</button></span>` : ''}</div>` : '');
+    const onPage = new Set(shown.map((i) => i.id)), chosenOff = r.items.filter((i) => f.picked.has(i.id) && !onPage.has(i.id)).length;
     const groups = new Map();
-    for (const i of r.items) { const k = r.subject && !r.around ? 'Best matches first' : i.day; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+    for (const i of shown) { const k = r.subject && !r.around ? 'Best matches first' : i.day; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
     const card = (i) => `<button class="clip fd ${f.picked.has(i.id) ? 'sel' : ''} ${i.final === 'reject' ? 'rejected' : ''}" data-pick="${i.id}" aria-pressed="${f.picked.has(i.id)}" title="${esc(i.name)}${i.usable ? '' : ' · not ready for a video (rejected, a near-duplicate, still being analyzed or its drive is not connected)'}">
         <div class="frame">${i.thumb ? `<img src="/api/clips/${i.id}/thumb" alt="" loading="lazy">` : '<div class="ph">No picture yet</div>'}<span class="badge b-tl">${i.kind === 'photo' ? 'Photo' : fmtDur(i.duration)}</span>${i.score != null ? `<span class="badge b-tr">${i.score}</span>` : ''}${f.picked.has(i.id) ? '<span class="badge b-br tick">✓ In the video</span>' : ''}</div>
         <div class="ln"><b class="mono" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(i.name)}</b></div>
@@ -482,11 +495,15 @@ export function install(ctx) {
         </div>
         <div data-jobs="story" hidden></div>
       </div>
-      ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject && !r.around ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
+      ${pager('top')}
+      ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject && !r.around ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}
+      ${pager('bottom')}`;
     const keep = () => { f.title = $('#fdTitle').value; f.seconds = lenSecs($('#fdLen').value) || ''; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.style = $('#fdStyle').value; f.titleOn = $('#fdTitleOn').value; f.stamps = $('#fdStamps').checked; f.words = f.titleOn === 'none' ? (f.stamps ? 'stamps' : 'none') : (f.stamps ? 'both' : 'title'); f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.outro = $('#fdOutro').checked; f.bars = $('#fdBars').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
     ctx.mixWire('fdMix');
     // Picking: a click toggles one; Shift or Ctrl and a click selects everything between it and the last one clicked;
     // pressing and dragging across pictures puts them all in (or takes them all out, if the first one was in).
+    $$('[data-per]', el).forEach((x) => (x.onchange = () => { keep(); const first = f.page * per; f.per = x.value === 'all' ? 'all' : +x.value; localStorage.setItem('iss.findPer', f.per); f.page = f.per === 'all' ? 0 : Math.floor(first / +f.per); draw(); }));
+    $$('[data-pg]', el).forEach((x) => (x.onclick = () => { keep(); f.page = +x.dataset.pg; draw(); const top = $('[data-pager="top"]', el); if (top && x.closest('[data-pager="bottom"]')) top.scrollIntoView({ block: 'start' }); }));
     const tiles = $$('[data-pick]', el), order = tiles.map((b) => +b.dataset.pick);
     const redraw = () => { keep(); const y = $('#main').scrollTop; drawResults(); $('#main').scrollTop = y; };
     const mark = (b, on) => { const id = +b.dataset.pick; on ? f.picked.add(id) : f.picked.delete(id); b.classList.toggle('sel', on); drawTypes(); };
