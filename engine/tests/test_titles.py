@@ -189,6 +189,7 @@ def test_fonts_from_a_zip_and_the_web(home, monkeypatch):
 
 
 def test_quit_and_restart(home, monkeypatch):
+    import os
     from iss import jobs, lifecycle
     c = TestClient(server.app)
     assert c.get("/api/app").json()["can_stop"] is False  # not started as the app: nothing to stop
@@ -204,7 +205,7 @@ def test_quit_and_restart(home, monkeypatch):
     import threading
     gate = threading.Event()
     job = jobs.submit("test", "A long task", lambda progress: (gate.wait(20), progress(1, 2, "x"), {})[2])
-    assert c.get("/api/app").json() == {"can_stop": True, "started": lifecycle.started, "running_jobs": 1}
+    assert c.get("/api/app").json() == {"can_stop": True, "started": lifecycle.started, "running_jobs": 1, "pid": os.getpid()}
     r = c.post("/api/app/restart").json()
     assert r == {"ok": True, "restart": True, "stopped_jobs": 1}
     gate.set()

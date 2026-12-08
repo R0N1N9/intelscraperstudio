@@ -52,6 +52,19 @@ def main() -> None:
     from . import lifecycle
     port = getattr(args, "port", 8765)
     url = f"http://127.0.0.1:{port}"
+    way = lifecycle.make_way(port)
+    if way == "busy":
+        if not getattr(args, "no_browser", False):
+            webbrowser.open(url)
+        return
+    if way == "other":
+        print(f"Another program is using port {port}, and it is not this app. Close it, or restart the computer, "
+              "and start again.")
+        try:
+            input("Press Enter to close this window. ")
+        except EOFError:
+            pass
+        raise SystemExit(4)
     if not getattr(args, "no_browser", False):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     print(f"intelscraperstudio is running at {url}  (to stop it: Quit in the app, or close this window)")

@@ -1700,7 +1700,8 @@ def recheck_cameras():
 @app.get("/api/app")
 def app_state():
     """Whether the app can be quit or restarted from its window, and when this run started."""
-    return {"can_stop": lifecycle.available(), "started": lifecycle.started, "running_jobs": lifecycle.running_jobs()}
+    return {"can_stop": lifecycle.available(), "started": lifecycle.started, "running_jobs": lifecycle.running_jobs(),
+            "pid": os.getpid()}
 
 
 @app.post("/api/app/quit")
@@ -3195,5 +3196,14 @@ def _runtime(_, exc: RuntimeError):
     return JSONResponse({"detail": str(exc)}, status_code=500)
 
 
+class _Fresh(StaticFiles):
+    """The app's own pages: the browser asks each time whether they changed, so an update never shows an old screen."""
+
+    async def get_response(self, path, scope):
+        res = await super().get_response(path, scope)
+        res.headers["Cache-Control"] = "no-cache"
+        return res
+
+
 if WEB.is_dir():
-    app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+    app.mount("/", _Fresh(directory=WEB, html=True), name="web")
