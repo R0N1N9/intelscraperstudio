@@ -362,3 +362,24 @@ def test_an_automatic_cut_can_follow_the_videos_you_finished_yourself(journey, m
     c = TestClient(server.app)
     assert c.put("/api/config", json={"story_musicality": "mine"}).status_code == 200 and config.load()["story_musicality"] == "mine"
     c.put("/api/config", json={"story_musicality": "balanced"})
+
+
+def test_chosen_files_are_copied_into_a_zip_and_the_originals_left_alone(journey, tmp_path):  # noqa: F811
+    import zipfile
+    from pathlib import Path
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, src_name, path FROM clips ORDER BY recorded_at LIMIT 5"))
+        con.execute("UPDATE clips SET src_name=? WHERE id=?", (rows[0]["src_name"], rows[1]["id"]))      # two files with one name
+    before = {r["path"]: (Path(r["path"]).stat().st_size, Path(r["path"]).stat().st_mtime) for r in rows}
+    res = server.zip_clips([r["id"] for r in rows] + [10 ** 9], "Beach: day/1", folder=tmp_path)
+    assert res["files"] == 5 and res["missing"] == 0 and Path(res["path"]).name == "Beach_ day_1.zip"
+    with zipfile.ZipFile(res["path"]) as z:
+        names = z.namelist()
+        assert len(names) == 5 == len(set(names)) and any(" (2)" in n for n in names) and z.testzip() is None
+        assert sum(i.file_size for i in z.infolist()) == res["bytes"] == sum(v[0] for v in before.values())
+    assert before == {p: (Path(p).stat().st_size, Path(p).stat().st_mtime) for p in before}
+    assert Path(server.zip_clips([rows[0]["id"]], "Beach: day/1", folder=tmp_path)["path"]).name == "Beach_ day_1 2.zip"     # never written over
+    assert not list(tmp_path.glob("*.part"))
+    with pytest.raises(ValueError):
+        server.zip_clips([10 ** 9], "x", folder=tmp_path)
+    assert TestClient(server.app).post("/api/clips/zip", json={"ids": []}).status_code == 400

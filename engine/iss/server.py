@@ -1106,6 +1106,75 @@ def find_story(body: FindStoryIn):
     return jobs.submit("story", f"Video · {title}", lambda pr: story.render_story(p, pr))
 
 
+class ZipIn(BaseModel):
+    ids: list[int]
+    name: str = ""
+
+
+def zip_clips(ids: list[int], name: str, progress=lambda *a: None, folder: Path | None = None) -> dict:
+    """Copies of the chosen files, as they are on disk, in one zip in the Exports folder inside your Stories folder.
+    The originals are only read. Files are stored without squeezing (photos and film do not get smaller), in the
+    order they were shot; two with the same name get a number."""
+    import zipfile
+    from datetime import datetime
+    rows: list[dict] = []
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            rows += db.rows(con.execute(f"SELECT id, src_name, path, recorded_at FROM clips WHERE id IN ({','.join('?' * len(part))})", part))
+    rows.sort(key=lambda c: (c["recorded_at"] or "", c["id"]))
+    there = [c for c in rows if c.get("path") and Path(c["path"]).is_file()]
+    if not there:
+        raise ValueError("None of those files can be reached. Is their drive connected?")
+    folder = folder or Path(config.load()["stories_root"]) / "Exports"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = "".join(ch if ch.isalnum() or ch in " -_()" else "_" for ch in " ".join(name.split())).strip()[:80] or f"Selection {datetime.now():%Y-%m-%d %H%M}"
+    out, n = folder / f"{stem}.zip", 1
+    while out.exists():
+        n += 1
+        out = folder / f"{stem} {n}.zip"
+    part_file = out.with_suffix(".zip.part")
+    seen: dict[str, int] = {}
+    size = 0
+    try:
+        with zipfile.ZipFile(part_file, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+            for k, c in enumerate(there):
+                progress(k, len(there), f"Adding {c['src_name'] or Path(c['path']).name} ({k + 1} of {len(there)})")
+                nm = c["src_name"] or Path(c["path"]).name
+                seen[nm.lower()] = seen.get(nm.lower(), 0) + 1
+                if seen[nm.lower()] > 1:
+                    nm = f"{Path(nm).stem} ({seen[nm.lower()]}){Path(nm).suffix}"
+                z.write(c["path"], nm)
+                size += Path(c["path"]).stat().st_size
+        part_file.replace(out)
+    finally:
+        if part_file.exists():
+            part_file.unlink()
+    progress(len(there), len(there), f"Saved {out.name}")
+    return {"path": str(out), "files": len(there), "bytes": size, "missing": len(rows) - len(there)}
+
+
+@app.post("/api/clips/zip")
+def clips_zip(body: ZipIn):
+    """The chosen photos and clips, copied into one zip file. The folder opens when it is done."""
+    ids = list(dict.fromkeys(body.ids))[:20000]
+    if not ids:
+        raise HTTPException(400, "Choose at least one file")
+
+    def work(progress):
+        res = zip_clips(ids, body.name, progress)
+        try:
+            _reveal(Path(res["path"]))
+        except Exception:
+            pass  # showing the file is a convenience
+        return res
+    return jobs.submit("zip", f"Zip · {plural_n(len(ids))}", work)
+
+
+def plural_n(n: int) -> str:
+    return f"{n} file" + ("" if n == 1 else "s")
+
+
 class FindResolveIn(BaseModel):
     ids: list[int]
     title: str = ""

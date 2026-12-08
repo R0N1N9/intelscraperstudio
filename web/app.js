@@ -695,6 +695,7 @@ function summary(j) {
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}${r.stories ? ` · ${plural(r.stories.length, 'video', 'videos')} made` : ''}`;
   if (j.kind === 'cleanup') return r.deleted != null ? `${plural(r.deleted, 'photo')} deleted for good` : `${plural(r.moved || 0, 'photo')} moved to the To delete folder`;
   if (j.kind === 'resolve') return `Saved for Resolve: ${plural(r.selects, 'good moment')} (${fmtDur(r.select_seconds)}) on the lower track, ${plural(r.clips, 'shot')} (${fmtDur(r.cut_seconds)}) cut to the song over them${r.missing?.length ? ` · ${plural(r.missing.length, 'file')} not reachable now` : ''}. In Resolve: File → Import → Timeline, and choose the .fcpxml file in the folder that opened.`;
+  if (j.kind === 'zip') return `${plural(r.files, 'file')} saved in ${String(r.path || '').split(/[\\/]/).pop()} (${r.bytes >= 1e9 ? (r.bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(r.bytes / 1e6)) + ' MB'})${r.missing ? ` · ${plural(r.missing, 'file')} could not be reached` : ''}`;
   if (j.kind === 'vision') return 'Content search is ready';
   if (j.kind === 'speech') return 'Speech is ready';
   if (j.kind === 'listen') return `Listened to ${plural(r.listened, 'clip')} · ${r.a} A-roll · ${r.b} B-roll${r.missing?.length ? ` · ${r.missing.length} not found` : ''}`;
@@ -1024,6 +1025,14 @@ function bulkBar(grid, marks, what, acts) {
   grid.prepend(bar);
   $$('[data-k]', bar).forEach((b) => (b.onclick = () => acts[+b.dataset.k][1]()));
 }
+// Copies of the chosen files, as they are, in one zip. The originals are only read.
+async function bulkZip(marks, what) {
+  const ids = [...marks];
+  const name = prompt(`A name for the zip of these ${plural(ids.length, what)} (leave empty for today’s date):`, '');
+  if (name === null) return;
+  try { await api('/clips/zip', { method: 'POST', body: { ids, name } }); toast(`Copying ${plural(ids.length, what)} into a zip in the Exports folder of your Stories folder. It opens when it is done; the originals are not touched.`); pollJobs(true); }
+  catch (e) { toast(e.message); }
+}
 async function bulkVerdict(marks, list, verdict, redraw) {
   const ids = [...marks];
   try { await api('/clips/verdicts', { method: 'POST', body: { ids, verdict } }); } catch (e) { toast(e.message); return; }
@@ -1053,7 +1062,7 @@ function drawClips() {
   cardSelect($('#clipGrid'), list, state.marked, () => state.sel, (i) => { state.sel = i; }, drawClips);
   bulkBar($('#clipGrid'), state.marked, 'clips', [
     ['✓ Keep all', () => bulkVerdict(state.marked, all, 'keep', drawClips), 'primary'], ['✕ Reject all', () => bulkVerdict(state.marked, all, 'reject', drawClips)],
-    ['Engine’s call', () => bulkVerdict(state.marked, all, null, drawClips), 'ghost'], ['Make a video from these', () => bulkVideo(state.marked, 'Selected clips')],
+    ['Engine’s call', () => bulkVerdict(state.marked, all, null, drawClips), 'ghost'], ['Make a video from these', () => bulkVideo(state.marked, 'Selected clips')], ['Save as a zip', () => bulkZip(state.marked, 'clip')],
     ['Clear', () => { state.marked.clear(); drawClips(); }, 'ghost']]);
   if ($('#moreClips')) $('#moreClips').onclick = () => { state.shown += PAGE; drawClips(); };
   drawDetail();
@@ -1288,7 +1297,7 @@ function drawPhotos() {
   cardSelect($('#photoGrid'), list, state.pmarked, () => state.psel, (i) => { state.psel = i; }, drawPhotos);
   bulkBar($('#photoGrid'), state.pmarked, 'photos', [
     ['✓ Keep all', () => bulkVerdict(state.pmarked, list, 'keep', drawPhotos), 'primary'], ['✕ Reject all', () => bulkVerdict(state.pmarked, list, 'reject', drawPhotos)],
-    ['Engine’s call', () => bulkVerdict(state.pmarked, list, null, drawPhotos), 'ghost'], ['Make a photo video from these', () => bulkVideo(state.pmarked, 'Selected photos')],
+    ['Engine’s call', () => bulkVerdict(state.pmarked, list, null, drawPhotos), 'ghost'], ['Make a photo video from these', () => bulkVideo(state.pmarked, 'Selected photos')], ['Save as a zip', () => bulkZip(state.pmarked, 'photo')],
     ['Clear', () => { state.pmarked.clear(); drawPhotos(); }, 'ghost']]);
   drawPhotoDetail();
 }
