@@ -78,7 +78,7 @@ export function install(ctx) {
     $('#plCheck').onclick = async () => { try { p.res = await send(false); draw(); } catch (e) { toast(e.message); } };
     $('#plBuild').onclick = async (ev) => {
       ev.target.disabled = true;
-      try { p.res = await send(true); toast('Building the video. It appears on the Stories screen when it is done.'); pollJobs(true); draw(); }
+      try { p.res = await send(true); toast('Building the video. It appears on the Videos screen when it is done.'); pollJobs(true); draw(); }
       catch (e) { toast(e.message); ev.target.disabled = false; }
     };
   }

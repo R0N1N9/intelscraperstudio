@@ -1325,7 +1325,7 @@ def shape_arc(scenes: list[dict], clips: dict[int, dict], notes: list[str] | Non
         except Exception:  # noqa: BLE001
             return None
     near = lambda a, b: when(a) is None or when(b) is None or abs(when(a) - when(b)) <= ARC_MINUTES * 60  # noqa: E731
-    moved, opened, way_out = 0, 0, False
+    moved, opened, way_out, stepped = 0, 0, False, 0
     last = scenes[-1]["segments"]
     if len(last) > 2:   # the way out: people leaving, when the last scene has that
         lv = leaving_scores([clips[s["clip_id"]] for s in last if s["clip_id"] in clips])
@@ -1350,6 +1350,16 @@ def shape_arc(scenes: list[dict], clips: dict[int, dict], notes: list[str] | Non
                 segs.insert(0, lead)
                 moved += 1
                 opened += 1
+        if grp(segs[0]) == "wide" and len(segs) >= 4:   # then closer in: people next, a detail after them
+            for pos, want in ((1, "people"), (2, "close")):
+                if pos >= len(segs) - 1 or grp(segs[pos]) == want:
+                    continue
+                nxt = next((s for s in segs[pos + 1:pos + 5] if grp(s) == want and s is not closer and near(s, segs[pos])), None)
+                if nxt is not None:
+                    segs.remove(nxt)
+                    segs.insert(pos, nxt)
+                    moved += 1
+                    stepped += 1
         for i in range(2, len(segs)):   # no three of a kind together
             if segs[i] is closer or grp(segs[i]) == "other" or not grp(segs[i]) == grp(segs[i - 1]) == grp(segs[i - 2]):
                 continue
@@ -1360,8 +1370,9 @@ def shape_arc(scenes: list[dict], clips: dict[int, dict], notes: list[str] | Non
                     break
     if moved and notes is not None:
         said = ([f"{opened} {'scene opens' if opened == 1 else 'scenes open'} on a wide shot"] if opened else []) + (
+            ["scenes go from wide to people to a detail"] if stepped else []) + (
             ["it ends on people walking away"] if way_out else [])
-        notes.append("Shaped as a story: " + (", ".join(said) if said else "kinds of shot alternate") + (", and wide, people and close shots alternate" if said and moved > opened + way_out else ""))
+        notes.append("Shaped as a story: " + (", ".join(said) if said else "kinds of shot alternate") + (", and wide, people and close shots alternate" if said and moved > opened + way_out + stepped else ""))
     return moved
 
 
@@ -1610,12 +1621,14 @@ def _stored_vectors(ids: list[int]) -> dict:
                 for r in con.execute(f"SELECT clip_id, vec FROM embeds WHERE clip_id IN ({','.join('?' * len(ids))})", ids)}
 
 
-def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = None, notes: list[str] | None = None) -> dict:
+def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = None, notes: list[str] | None = None,
+         drop: bool = True, reach: int | None = None) -> dict:
     """Variety in an automatic cut: no two shots that look alike side by side, and no two drone shots in a row.
 
     A shot that repeats its neighbour swaps places with a later one in the same scene; when the scene has nothing
     else to set between them and they are the same shot taken twice, the weaker is left out. The first shot of each
-    scene and the shots in `keep` (the opener and the closer) stay where they are."""
+    scene and the shots in `keep` (the opener and the closer) stay where they are. With drop off nothing is left out
+    (the shots were chosen by hand); reach limits how many places ahead a shot may be fetched from."""
     keep = keep or set()
     if vecs is None:
         vecs = _stored_vectors([s["clip_id"] for sc in scenes for s in sc["segments"]])
@@ -1629,7 +1642,7 @@ def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = N
             return False
         if a["clip_id"] == b["clip_id"]:
             return True
-        return bool(a["aerial"] and b["aerial"] and a["kind"] == "video") or near(a, b) >= ALIKE
+        return bool(a.get("aerial") and b.get("aerial") and a["kind"] == "video") or near(a, b) >= ALIKE
 
     moved = dropped = 0
     before = None
@@ -1641,13 +1654,13 @@ def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = N
             if id(segs[i]) in keep or not alike(prev, segs[i]):
                 i += 1
                 continue
-            j = next((j for j in range(i + 1, len(segs)) if id(segs[j]) not in keep and not alike(prev, segs[j])
+            j = next((j for j in range(i + 1, min(len(segs), i + 1 + reach) if reach else len(segs)) if id(segs[j]) not in keep and not alike(prev, segs[j])
                       and not alike(segs[j], segs[i])), None)
             if j is not None:
                 segs.insert(i, segs.pop(j))
                 moved += 1
                 i += 1
-            elif i and prev["clip_id"] != segs[i]["clip_id"] and near(prev, segs[i]) >= SAME_SHOT and len(segs) > 2:
+            elif drop and i and prev["clip_id"] != segs[i]["clip_id"] and near(prev, segs[i]) >= SAME_SHOT and len(segs) > 2:
                 weaker = i if segs[i]["score"] <= prev["score"] or id(prev) in keep or i == 1 else i - 1
                 segs.pop(weaker)
                 dropped += 1
@@ -1663,6 +1676,24 @@ def vary(scenes: list[dict], keep: set[int] | None = None, vecs: dict | None = N
             said.append(f"{dropped} repeated {'shot' if dropped == 1 else 'shots'} left out")
         notes.append("Variety: " + ", ".join(said))
     return {"moved": moved, "dropped": dropped}
+
+
+def set_apart(segs: list[dict], clips: dict[int, dict], notes: list[str] | None = None) -> int:
+    """The same variety for a cut that is being extended or regenerated: look-alike shots and drone shots that came
+    to sit together change places with a shot a few places on. Nothing is left out, and the first and last shots
+    and pinned shots stay."""
+    if len(segs) < 4:
+        return 0
+    shadow = [{"clip_id": s["clip_id"], "kind": (clips.get(s["clip_id"]) or {}).get("kind") or s.get("kind") or "video",
+               "aerial": bool(clips.get(s["clip_id"]) and _aerial(clips[s["clip_id"]])),
+               "score": float((clips.get(s["clip_id"]) or {}).get("score") or 0), "seg": s} for s in segs]
+    keep = {id(shadow[0]), id(shadow[-1])} | {id(x) for x in shadow if x["seg"].get("pin")}
+    one = [{"segments": shadow}]
+    moved = vary(one, keep, notes=None, drop=False, reach=4)["moved"]
+    segs[:] = [x["seg"] for x in one[0]["segments"]]
+    if moved and notes is not None:
+        notes.append(f"{moved} {'shot' if moved == 1 else 'shots'} moved so look-alike and drone shots do not sit together")
+    return moved
 
 
 def made_of(plan: dict | None) -> dict:
@@ -1802,7 +1833,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         lacking = "film" if use in ("video", "both") and "video" not in kinds else \
                   "photos" if use in ("photos", "both") and "photo" not in kinds else None
         if lacking:
-            raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} story.")
+            raise ValueError(f"There are no usable {lacking} in {here} for a {USES[use].lower()} video.")
     if mix is not None or not clip_ids:  # a hand-picked selection is used as picked, unless a mix was asked for
         usable = apply_mix(usable, mix if mix is not None else cfg.get("story_mix"), notes)
     if shape in (None, ""):
@@ -1874,11 +1905,13 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         opener = scenes[0]["segments"][0]
         if opener["kind"] == "video" and opener is not last[-1]:
             opener["length"] = max(lo, min(mine["opener"], opener["win"][1] - opener["win"][0]))
-    if cfg.get("story_variety", True) and not arranged and not clip_ids and use != "both":
-        fixed = {id(scenes[0]["segments"][0]), id(last[-1])}
-        vary(scenes, fixed, notes=notes)
+    apart = cfg.get("story_variety", True) and not arranged and use != "both"
+    if apart:     # clips you picked yourself are set apart too, but none of them is left out
+        vary(scenes, {id(scenes[0]["segments"][0]), id(last[-1])}, notes=notes, drop=not clip_ids)
     if cfg.get("story_arc", True) and not arranged and use != "both":
-        shape_arc(scenes, {c["id"]: c for c in usable}, notes)
+        if shape_arc(scenes, {c["id"]: c for c in usable}, notes) and apart:
+            # the arc moved shots: make sure it set no two look-alikes or drone shots side by side
+            vary(scenes, {id(scenes[0]["segments"][0]), id(scenes[-1]["segments"][-1])}, drop=False, reach=4)
     if cfg.get("story_speed", False) if speed is None else speed:
         apply_speed(scenes, {c["id"]: c for c in usable}, hi, notes)
     if cfg.get("story_moves", True) and not arranged:
@@ -2215,7 +2248,7 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
         total = sum(s["length"] for _, s in segs if "skipped" not in s)
         listing = work / "parts.txt"
         listing.write_text("".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in parts), encoding="utf-8")
-        progress(len(segs), len(segs) + 1, "Joining the story")
+        progress(len(segs), len(segs) + 1, "Joining the video")
         tmp = out.with_suffix(".part.mp4")
         cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
         track = plan.get("track")
@@ -2299,7 +2332,7 @@ def _save_story(plan: dict, out: Path, total: float, n_parts: int, skipped: list
         pack = publish.build_pack(sid)
     except Exception as e:
         plan.setdefault("notes", []).append(f"The post pack could not be made: {str(e)[:120]}")
-    progress(n_segs + 1, n_segs + 1, f"Story saved: {out.name}")
+    progress(n_segs + 1, n_segs + 1, f"Video saved: {out.name}")
     return {"id": sid, "shoot_id": plan["shoot_id"], "title": plan["title"], "path": str(out),
             "duration": plan["duration"], "clips": n_parts, "scenes": len(plan["scenes"]), "skipped": skipped,
             "understood": plan.get("understood", []), "notes": plan.get("notes", []), "pack": pack}
@@ -2351,7 +2384,7 @@ def drive_pipeline(source: str | Path, progress: Progress = _noop, stories: bool
             "SELECT DISTINCT shoot_id FROM clips WHERE linked=1 AND source_root=? "
             "AND shoot_id NOT IN (SELECT shoot_id FROM stories WHERE shoot_id IS NOT NULL)", (str(root),))}
     stories_for_shoots(touched, res, progress, span_days, seconds, use)
-    progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} stories")
+    progress(1, 1, f"Indexed {res['indexed']} files, made {len(res['stories'])} videos")
     return res
 
 
@@ -2455,7 +2488,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                             raise
                         continue
                     plan["notes"].append(f"Made from {len(g)} shoots that began within {span:g} {'day' if span == 1 else 'days'} of each other")
-                    res["stories"].append(render_draft(plan, lambda d, t, m, n=n: progress(d, t, f"Story {n + 1} of {len(joined)} over several shoots · {m}")))
+                    res["stories"].append(render_draft(plan, lambda d, t, m, n=n: progress(d, t, f"Video {n + 1} of {len(joined)} over several shoots · {m}")))
                     made_here += 1
                 if not made_here:
                     raise ValueError(f"{title}: not enough usable clips of one shape for a video")
@@ -2464,7 +2497,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                 res["story_notes"].append(str(e))
     for i, sid in enumerate(todo):
         def sub(done: int, total: int, msg: str, i=i) -> None:
-            progress(done, total, f"Story {i + 1} of {len(todo)} · {msg}")
+            progress(done, total, f"Video {i + 1} of {len(todo)} · {msg}")
         try:
             if made_from == "photos":
                 plan = plan_story(sid, target, use="photos")
@@ -2508,7 +2541,7 @@ def stories_for_shoots(touched: set[int], res: dict, progress: Progress = _noop,
                         if sum(len(sc["segments"]) for sc in plan["scenes"]) >= 2:
                             res["stories"].append(render_draft(plan, sub))
             if sum(len(sc["segments"]) for sc in plan["scenes"]) < 2:
-                res["story_notes"].append(f"{plan['title']}: only one usable clip, no story made")
+                res["story_notes"].append(f"{plan['title']}: only one usable clip, no video made")
                 continue
             res["stories"].append(render_draft(plan, sub))
         except ValueError as e:
@@ -2527,7 +2560,7 @@ def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = No
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not src or not src.get("plan"):
-        raise ValueError("No such story")
+        raise ValueError("No such video")
     old = src["plan"]
     r = old.get("render") or {}
     if sync is not None and sync not in SYNCS:
@@ -2544,7 +2577,7 @@ def recut_edit(story_id: int, sync: str | None = None, shutter: bool | None = No
         if sync is None and not old.get("sync"):
             sync = config.load().get("music_sync", "loose")
     if sync not in (None, "off") and not track.get("id"):
-        raise ValueError("This story has no song. Choose one in the editor first.")
+        raise ValueError("This video has no song. Choose one in the editor first.")
     if sync == "marks":
         with db.session() as con:
             t = db.row(con.execute("SELECT marks FROM tracks WHERE id=?", (track["id"],)).fetchone())
@@ -2596,12 +2629,12 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
         old = src["plan"] or {}
         was = [s for sc in old.get("scenes", []) for s in sc["segments"]]
         ids = sorted({s["clip_id"] for s in was})
         if not ids:
-            raise ValueError("This story has no clips to go by")
+            raise ValueError("This video has no clips to go by")
         marks = ",".join("?" * len(ids))
         at = {r[0]: r[1] for r in con.execute(f"SELECT id, recorded_at FROM clips WHERE id IN ({marks})", ids)}
         mine_rows = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))
@@ -2618,7 +2651,7 @@ def add_footage(story_id: int, sort: str, count: int = 3, hours: float = 6) -> d
     pool = sorted((c for c in near if kind_of(c) == sort and _usable(c)), key=lambda c: -(c.get("score") or 0))[:count]
     what = media.DEVICE_KINDS[sort].lower().rstrip("s") if sort != "phone" else "phone"
     if not pool:
-        raise ValueError(f"There is no unused {what} footage within {h:g} hours of this story.")
+        raise ValueError(f"There is no unused {what} footage within {h:g} hours of this video.")
     when = lambda cid: ingest.to_dt(at[cid]).timestamp() if at.get(cid) else 0.0  # noqa: E731
     segs = [{"clip_id": s["clip_id"], "start": s.get("start", 0), "length": s["length"], "speed": s.get("speed", 1)} for s in was]
     for c in sorted(pool, key=lambda c: c["recorded_at"] or ""):
@@ -2729,7 +2762,7 @@ def length_room(story_id: int) -> dict:
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
         ids = sorted({s["clip_id"] for sc in (src["plan"] or {}).get("scenes", []) for s in sc["segments"]})
         own = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)) if ids else []
         times = [ingest.to_dt(c["recorded_at"]).timestamp() for c in own if c["recorded_at"]]
@@ -2793,12 +2826,12 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True, 
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
         old = src["plan"] or {}
         was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
         ids = sorted({s["clip_id"] for s in was})
         if not ids:
-            raise ValueError("This story has no clips to go by")
+            raise ValueError("This video has no clips to go by")
         marks = ",".join("?" * len(ids))
         own = {c["id"]: c for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))}
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
@@ -2925,6 +2958,8 @@ def resize(story_id: int, seconds: float, hours: float = 6, wider: bool = True, 
                 s["length"] = round(max(floor, s["length"] * k), 3)
             have = sum(s["length"] for s in segs)
             notes.append("Shots trimmed to fit")
+    if config.load().get("story_variety", True):
+        set_apart(segs, own, notes)
     r = old.get("render") or {}
     plan = plan_from_edit(story_id, {
         "segments": segs[:MAX_SEGMENTS], "track_id": (old.get("track") or {}).get("id"), "sync": old.get("sync"),
@@ -2976,12 +3011,12 @@ def touch_up(story_id: int, mood: str | None = None, bars: bool | None = None, e
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not src or not src.get("plan"):
-        raise ValueError("No such story")
+        raise ValueError("No such video")
     old = src["plan"]
     r = old.get("render") or {}
     was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
     if not was:
-        raise ValueError("This story has no clips to go by")
+        raise ValueError("This video has no clips to go by")
     segs = [{"clip_id": s["clip_id"], "start": float(s.get("start") or 0), "length": float(s["length"]),
              "speed": clean_speed(s.get("speed")), **({"words": s["words"]} if s.get("words") else {})} for s in was]
     lanes = [{"start": t.get("start") or 0, "end": t.get("end"), "track_id": t["id"], "offset": t.get("offset")}
@@ -3024,12 +3059,12 @@ def refresh(story_id: int, how: str = "cuts", hours: float = FRESH_HOURS) -> dic
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
         old = src["plan"] or {}
         was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
         ids = sorted({s["clip_id"] for s in was})
         if not ids:
-            raise ValueError("This story has no clips to go by")
+            raise ValueError("This video has no clips to go by")
         marks = ",".join("?" * len(ids))
         own = {c["id"]: c for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))}
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
@@ -3115,6 +3150,8 @@ def refresh(story_id: int, how: str = "cuts", hours: float = FRESH_HOURS) -> dic
     if order != list(range(len(segs))):
         notes.append("Shots put in the order they were filmed")
     segs = [segs[i] for i in order]
+    if config.load().get("story_variety", True):
+        set_apart(segs, own, notes)
 
     tr = old.get("track") or {}
     goal = sum(x["length"] for x in segs)
@@ -3285,12 +3322,12 @@ def fill_cuts(story_id: int, cuts: list[dict], total: float | None = None, track
     with db.session() as con:
         src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
         old = src["plan"] or {}
         was = [s for sc in old.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
         ids = list(dict.fromkeys(s["clip_id"] for s in was))
         if not ids:
-            raise ValueError("This story has no clips to go by")
+            raise ValueError("This video has no clips to go by")
         marks = ",".join("?" * len(ids))
         own = db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({marks})", ids))
         span = con.execute(f"SELECT MIN(datetime(recorded_at)), MAX(datetime(recorded_at)) FROM clips WHERE id IN ({marks})", ids).fetchone()
@@ -3338,13 +3375,13 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
         with db.session() as con:
             src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
     old = src["plan"] or {}
     segs_in = edit.get("segments") or []
     if not segs_in:
         raise ValueError("Add at least one clip")
     if len(segs_in) > MAX_SEGMENTS:
-        raise ValueError(f"A story can hold at most {MAX_SEGMENTS} clips")
+        raise ValueError(f"A video can hold at most {MAX_SEGMENTS} clips")
     ids = {int(s["clip_id"]) for s in segs_in}
     with db.session() as con:
         clips = {c["id"]: c for c in db.rows(con.execute(
@@ -3359,12 +3396,12 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
     for raw in segs_in:
         c = clips.get(int(raw["clip_id"]))
         if not c:
-            raise ValueError("A clip in this edit is not part of the story's shoot")
+            raise ValueError("A clip in this edit is not part of the video's shoot")
         if not Path(c["path"]).exists():
             raise ValueError(f"{c['src_name']} is not reachable. Is its drive connected?")
         if c["kind"] == "photo":
             if Path(c["path"]).suffix.lower() not in PHOTO_OK:
-                raise ValueError(f"{c['src_name']} is a photo format stories can't use yet")
+                raise ValueError(f"{c['src_name']} is a photo format videos can't use yet")
             start, room = 0.0, 10.0
             length = float(min(10.0, max(1.0, float(raw.get("length") or PHOTO_SEG))))
         else:

@@ -51,7 +51,7 @@ def _story(story_id: int) -> dict:
     with db.session() as con:
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not st:
-        raise ValueError("No such story")
+        raise ValueError("No such video")
     return st
 
 
@@ -125,7 +125,7 @@ def draft(story_id: int, tone: str = "documentary", brief: str = "") -> dict:
     st = _story(story_id)
     sl = slots(st)
     if not sl:
-        raise ValueError("This story has no scenes to write for")
+        raise ValueError("This video has no scenes to write for")
     tone = tone if tone in TONES else "documentary"
     plan = st["plan"] or {}
     day = ingest.to_dt(plan.get("started_at")).astimezone()
@@ -358,7 +358,7 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
         raise ValueError("Choose captions, voiceover or both")
     src = Path(st["path"])
     if not src.exists():
-        raise ValueError("The story's video file was moved or deleted")
+        raise ValueError("The video file was moved or deleted")
     if voice and not voice_status()["engine"]:
         raise ValueError(voice_status()["why"])
     total = float(st["duration"])
@@ -445,7 +445,7 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
         pack = publish.build_pack(sid)
     except Exception as e:
         notes.append(f"The post pack could not be made: {str(e)[:120]}")
-    progress(len(lines) + 2, len(lines) + 2, f"Narrated story saved: {out.name}")
+    progress(len(lines) + 2, len(lines) + 2, f"Narrated video saved: {out.name}")
     return {"id": sid, "shoot_id": st["shoot_id"], "title": title, "path": str(out), "duration": total,
             "clips": sum(len(sc["segments"]) for sc in plan.get("scenes", [])), "scenes": len(plan.get("scenes", [])),
             "skipped": [], "notes": plan["notes"], "pack": pack, "captions": captions, "voice": voice}

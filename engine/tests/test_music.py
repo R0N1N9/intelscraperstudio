@@ -308,7 +308,7 @@ def test_playlists_from_soundify(tmp_path, home):
         assert c.get(f"/api/music/{tid}/footage", params={"days": 0}).json()["adds"][0]["videos"] == 1
         assert c.get("/api/stories/99999/songs").status_code == 404
         from iss import config
-        assert config.load()["music_sync"] == "tight" and config.load()["sync_default"] == 2
+        assert config.load()["music_sync"] == "energy" and config.load()["sync_default"] == 2
 
 
 
@@ -369,6 +369,26 @@ def test_song_dates_are_the_first_add_and_copies_count_once(tmp_path, home):
         assert json.loads((root / "duplicates" / "duplicates.json").read_text())["copies"] == 1
         assert (two / "Someone - Morning Drive.wav").exists()       # nothing moved
         assert {t["id"]: t["dup_of"] for t in c.get("/api/music").json()}[copy] == first
+        # the extra copy can be taken out of the library: the file stays, the video and the cut marks move to the copy kept
+        with db.session() as con:
+            con.execute("UPDATE tracks SET marks='[1.5]' WHERE id=?", (copy,))
+            vid = con.execute("INSERT INTO stories(title, path, duration, track_id, plan) VALUES ('v', '/nowhere/v.mp4', 5, ?, ?)",
+                              (copy, db.dumps({"track": {"id": copy, "path": "x"}, "tracks": [{"id": copy, "path": "x"}], "scenes": []}))).lastrowid
+        assert c.delete("/api/music/99999").status_code == 404
+        assert c.post("/api/music/duplicates/remove").json() == {"removed": 1}
+        assert (two / "Someone - Morning Drive.wav").exists()
+        assert copy not in {t["id"] for t in c.get("/api/music").json()} and c.get("/api/music/duplicates").json()["copies"] == 0
+        with db.session() as con:
+            kept = db.row(con.execute("SELECT marks FROM tracks WHERE id=?", (first,)).fetchone())
+            v = db.row(con.execute("SELECT track_id, plan FROM stories WHERE id=?", (vid,)).fetchone())
+        assert kept["marks"] == [1.5] and v["track_id"] == first
+        assert v["plan"]["track"]["id"] == first and v["plan"]["tracks"][0]["path"] == str(one / "Someone - Morning Drive.wav")
+        assert [r["path"] for r in c.get("/api/music/removed").json()] == [str(two / "Someone - Morning Drive.wav")]
+        music.import_folder(two)                                    # reading the folder again leaves it out
+        assert playlists.library_duplicates() == {}
+        assert c.post("/api/music/removed/restore", json={}).json() == {"restored": 1}
+        music.import_folder(two)                                    # asked back, it comes back
+        assert list(playlists.library_duplicates().values()) == [first]
     # a Spotify export item with no date gets no date, and a date an older version made up is taken back
     exp = tmp_path / "Playlist1.json"
     exp.write_text(json.dumps({"playlists": [{"name": "Old", "lastModifiedDate": "2025-09-09", "items": [

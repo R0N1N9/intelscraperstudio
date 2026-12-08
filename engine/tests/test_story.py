@@ -442,7 +442,7 @@ def test_cuts_on_matching_camera_moves_and_a_new_length(tmp_path, home):
     assert [round(s["length"], 1) for s in filled["segments"]] == [2.0, 2.0, 2.0, 2.0, 2.0] and filled["total"] == 10
     assert filled["added"] == [rows["A002.mp4"]["id"]] and any("brought in" in n for n in filled["notes"])
     assert all(a["clip_id"] != b["clip_id"] for a, b in zip(filled["segments"], filled["segments"][1:]))
-    with pytest.raises(ValueError, match="No such story"):
+    with pytest.raises(ValueError, match="No such video"):
         story.fill_cuts(9999, [])
     with TestClient(server.app) as c:
         assert c.get("/api/moves").json() == {"waiting": 0} and c.post("/api/moves").status_code == 400

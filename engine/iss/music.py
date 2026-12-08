@@ -360,6 +360,10 @@ def import_folder(folder: str | Path, progress: Progress = _noop) -> dict:
     progress(0, len(files), f"Found {len(files)} songs")
     todo = []
     with db.session() as con:
+        gone = set()
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_tracks'").fetchone():
+            gone = {r[0] for r in con.execute("SELECT path FROM removed_tracks")}   # songs you took out of the library stay out
+        files = [f for f in files if str(f) not in gone]
         for f in files:
             mtime = f.stat().st_mtime
             r = con.execute("SELECT id, mtime, status FROM tracks WHERE path=?", (str(f),)).fetchone()

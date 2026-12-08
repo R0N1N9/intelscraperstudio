@@ -112,8 +112,8 @@ def test_effects_and_fades_are_heard(library, tmp_path, monkeypatch):  # noqa: F
 
     # the music comes in softly or straight away, and goes out slowly or quickly
     song = music.generate("energetic", 30)
-    slow = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3, music_in="slow", music_out="slow")
-    fast = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3, music_in="quick", music_out="quick")
+    slow = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3, sync="tight", music_in="slow", music_out="slow")
+    fast = story.plan_story(None, music=True, track_id=song["id"], clip_ids=ids, photo_seconds=3, sync="tight", music_in="quick", music_out="quick")
     assert slow["render"]["music_in"] == "slow" and fast["render"]["music_out"] == "quick"
     a, b = heard(story.render_story(slow)["path"], tmp_path), heard(story.render_story(fast)["path"], tmp_path)
     assert a(0.6) < 0.45 * b(0.6) and a(7.6) < 0.6 * b(7.6) and abs(a(4.5) - b(4.5)) < 0.25 * b(4.5)

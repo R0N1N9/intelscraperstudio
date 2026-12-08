@@ -52,3 +52,36 @@ def test_drafts_are_kept_and_the_menu_layout_is_a_setting(home):
     finally:
         story.render_story = real
     assert seen["draft"] is True
+
+
+def test_cuts_stay_varied_and_follow_the_song(home, monkeypatch):
+    import json
+
+    from iss import config
+    # settings saved before cuts followed the song's energy step up once; a later choice of "on the beat" is kept
+    assert config.load()["music_sync"] == "energy"
+    raw = json.loads(config.config_path().read_text())
+    raw.pop("engage")
+    config.config_path().write_text(json.dumps({**raw, "music_sync": "tight"}))
+    assert config.load()["music_sync"] == "energy"
+    config.save({"music_sync": "tight"})
+    assert config.load()["music_sync"] == "tight"
+    # two drone shots in a row change places with a later shot; nothing is left out, and pinned shots stay
+    drone = {"camera": "FC3582", "kind": "video", "score": 0.5}
+    monkeypatch.setattr(story, "_aerial", lambda c: c.get("camera") == "FC3582")
+    monkeypatch.setattr(story, "_stored_vectors", lambda ids: {})
+    clips = {1: {"kind": "video"}, 2: drone, 3: drone, 4: {"kind": "video"}, 5: {"kind": "video"}}
+    segs = [{"clip_id": i, "start": 0.0, "length": 2.0} for i in (1, 2, 3, 4, 5)]
+    notes = []
+    assert story.set_apart(segs, clips, notes) == 1 and [s["clip_id"] for s in segs] == [1, 2, 4, 3, 5]
+    assert set(segs[0]) == {"clip_id", "start", "length"} and "drone" in notes[0]
+    held = [{"clip_id": i, "start": 0.0, "length": 2.0, **({"pin": True} if i == 3 else {})} for i in (1, 2, 3, 4, 5)]
+    assert story.set_apart(held, clips) == 0 and [s["clip_id"] for s in held] == [1, 2, 3, 4, 5]
+    # a scene goes wide, then people, then a detail, when it has them
+    kinds = {1: "landscape", 2: "landscape", 3: "detail", 4: "people", 5: "landscape", 6: "people"}
+    monkeypatch.setattr(story, "shot_types", lambda cs: {c["id"]: {"type": kinds[c["id"]]} for c in cs})
+    monkeypatch.setattr(story, "leaving_scores", lambda cs: {})
+    sc = [{"label": "A", "segments": [{"clip_id": i, "kind": "video", "score": 0.5, "length": 2.0, "win": [0.0, 5.0]} for i in range(1, 7)]}]
+    said = []
+    story.shape_arc(sc, {i: {"id": i, "kind": "video", "recorded_at": None} for i in range(1, 7)}, said)
+    assert [s["clip_id"] for s in sc[0]["segments"]][:3] == [1, 4, 3] and "wide to people to a detail" in said[0]

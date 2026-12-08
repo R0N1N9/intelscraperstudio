@@ -515,7 +515,7 @@ def for_story(story_id: int, days: int = DAYS) -> list[dict]:
     with db.session() as con:
         src = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
         if not src:
-            raise ValueError("No such story")
+            raise ValueError("No such video")
         ids = sorted({s["clip_id"] for sc in (src["plan"] or {}).get("scenes", []) for s in sc["segments"]})
         at = [r[0] for i in range(0, len(ids), 500) for r in con.execute(
             f"SELECT recorded_at FROM clips WHERE recorded_at IS NOT NULL AND id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])]
@@ -576,6 +576,71 @@ def summary() -> dict:
             p["last"] = max(p["last"] or r["added_on"], r["added_on"])
     return {"playlists": sorted(lists.values(), key=lambda p: p["last"] or "", reverse=True), "songs": len(rows),
             "in_library": sum(1 for r in rows if r["track_id"] is not None)}
+
+
+LEFT_OUT = """CREATE TABLE IF NOT EXISTS removed_tracks (
+    path TEXT PRIMARY KEY,    -- a song file taken out of the library: reading its folder again leaves it out
+    title TEXT,
+    kept TEXT,                -- the copy that stands for it, when it was an extra copy
+    removed_at TEXT DEFAULT CURRENT_TIMESTAMP
+)"""
+
+
+def remove_track(tid: int, keep: int | None = None) -> dict:
+    """Take one song out of the music library. Only the library entry goes: the file on disk is never touched.
+    With keep (the copy that stays), playlist adds, finished videos and cut marks move over to that copy. The path
+    is remembered so reading the music folder again does not bring the song back."""
+    _table()
+    with db.session() as con:
+        con.execute(LEFT_OUT)
+        t = db.row(con.execute("SELECT id, title, path, marks FROM tracks WHERE id=?", (tid,)).fetchone())
+        if not t:
+            raise ValueError("No such song")
+        k = db.row(con.execute("SELECT id, title, path, marks FROM tracks WHERE id=?", (keep,)).fetchone()) if keep and keep != tid else None
+        if k and t.get("marks") and not k.get("marks"):
+            con.execute("UPDATE tracks SET marks=? WHERE id=?", (db.dumps(t["marks"]), k["id"]))
+        if k:
+            con.execute("UPDATE playlist_songs SET track_id=? WHERE track_id=?", (k["id"], tid))
+        else:
+            con.execute("UPDATE playlist_songs SET track_id=NULL, matched_by=NULL WHERE track_id=?", (tid,))
+        for s in db.rows(con.execute("SELECT id, plan FROM stories WHERE track_id=? OR plan LIKE ?", (tid, f'%"id":{tid}%'))):
+            plan = s.get("plan")
+            if k and isinstance(plan, dict):     # the video goes on naming a song the library still has
+                for x in [plan.get("track")] + list(plan.get("tracks") or []):
+                    if isinstance(x, dict) and x.get("id") == tid:
+                        x.update(id=k["id"], title=k["title"], path=k["path"])
+                con.execute("UPDATE stories SET plan=? WHERE id=?", (db.dumps(plan), s["id"]))
+        con.execute("UPDATE stories SET track_id=? WHERE track_id=?", (k["id"] if k else None, tid))
+        con.execute("INSERT OR REPLACE INTO removed_tracks(path, title, kept) VALUES (?,?,?)", (t["path"], t["title"], k["path"] if k else None))
+        con.execute("DELETE FROM tracks WHERE id=?", (tid,))
+    _foot_cache.clear()
+    return {"removed": 1, "title": t["title"], "path": t["path"], "kept": k["id"] if k else None}
+
+
+def remove_duplicates() -> dict:
+    """Take every extra copy out of the music library, keeping the copy that is used. No file is touched."""
+    dup = library_duplicates()
+    for extra, keep in sorted(dup.items()):
+        remove_track(extra, keep)
+    return {"removed": len(dup)}
+
+
+def left_out() -> list[dict]:
+    """Songs taken out of the library, newest first."""
+    with db.session() as con:
+        con.execute(LEFT_OUT)
+        return db.rows(con.execute("SELECT path, title, kept, removed_at FROM removed_tracks ORDER BY removed_at DESC, path"))
+
+
+def bring_back(paths: list[str] | None = None) -> dict:
+    """Forget that these songs (or all of them) were taken out: the next read of their folder adds them again."""
+    with db.session() as con:
+        con.execute(LEFT_OUT)
+        if paths is None:
+            n = con.execute("DELETE FROM removed_tracks").rowcount
+        else:
+            n = sum(con.execute("DELETE FROM removed_tracks WHERE path=?", (p,)).rowcount for p in paths)
+    return {"restored": n}
 
 
 def duplicate_report() -> dict:

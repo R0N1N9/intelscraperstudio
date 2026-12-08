@@ -49,22 +49,22 @@ export function install(ctx) {
           most: ['Most clips first', (x, y) => (y.clips || 0) - (x.clips || 0)], long: ['Most film first', (x, y) => (y.seconds || 0) - (x.seconds || 0)], short: ['Least film first', (x, y) => (x.seconds || 0) - (y.seconds || 0)] };
         const shoots = (state.shoots || []).filter((x) => x.clips || x.photos).sort(SH[k.ssort][1]);
         const chosen = shoots.filter((x) => k.sel.has(x.id));
-        v.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">Video editor</span><h1>Choose a story to edit</h1></div></div>
-        <div class="ai-note">${ICON.spark}<span>Change the order of clips, where each one starts and how long it runs, the song, the format and the look. Rendering makes a new story; the original stays as it is.</span></div>
+        v.innerHTML = `<div class="head"><div class="t"><span class="eyebrow">Video editor</span><h1>Choose a video to edit</h1></div></div>
+        <div class="ai-note">${ICON.spark}<span>Change the order of clips, where each one starts and how long it runs, the song, the format and the look. Rendering makes a new video; the original stays as it is.</span></div>
         ${state.stories.length ? `<div class="row-sw" style="gap:8px;flex-wrap:wrap"><input class="input" id="epQ" type="search" placeholder="Search by title or song…" value="${esc(k.q)}" style="flex:1;min-width:180px">
-          <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select class="input" id="epSort" style="width:auto" aria-label="Sort stories">${Object.entries(SORTS).map(([n, [l]]) => `<option value="${n}" ${k.sort === n ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select class="input" id="epSort" style="width:auto" aria-label="Sort videos">${Object.entries(SORTS).map(([n, [l]]) => `<option value="${n}" ${k.sort === n ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <select class="input" id="epSong" style="width:auto" aria-label="Song"><option value="">Any song</option>${songs.map((n) => `<option ${k.song === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
           <select class="input" id="epMin" style="width:auto" aria-label="Number of clips">${[[0, 'Any number of clips'], [5, '5 clips or more'], [10, '10 or more'], [20, '20 or more'], [40, '40 or more']].map(([n, l]) => `<option value="${n}" ${k.min === n ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <span class="dim" style="font-size:12.5px">${list.length} of ${state.stories.length}</span></span></div>
-        <div class="stack">${list.map((s) => { const cover = (s.scenes || []).find((x) => x.cover)?.cover; return `<a class="card-detect ed-pick" href="#editor/${s.id}" aria-label="Edit ${esc(s.title)}"><div class="ed-thumb"><img src="/api/stories/${s.id}/thumbnail" alt="" loading="lazy" ${cover ? `data-alt="/api/clips/${cover}/thumb"` : ''} onerror="if(this.dataset.alt){this.src=this.dataset.alt;delete this.dataset.alt}else{this.remove()}"></div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}${s.made_of ? ` · ${{ video: 'video only', photos: 'photos only', both: 'video and photos' }[s.made_of]}` : ''}${(s.songs || []).length ? ` · ${esc(s.songs.join(', '))}` : ''}</small></div><span class="btn">Edit</span></a>`; }).join('') || '<div class="empty" style="border:0"><span>No story fits that search and those filters.</span></div>'}</div>`
-          : '<div class="empty"><b>No stories yet</b><span>Build a story first on the Stories screen or from shoots below, then fine-tune it here.</span></div>'}
+        <div class="stack">${list.map((s) => { const cover = (s.scenes || []).find((x) => x.cover)?.cover; return `<a class="card-detect ed-pick" href="#editor/${s.id}" aria-label="Edit ${esc(s.title)}"><div class="ed-thumb"><img src="/api/stories/${s.id}/thumbnail" alt="" loading="lazy" ${cover ? `data-alt="/api/clips/${cover}/thumb"` : ''} onerror="if(this.dataset.alt){this.src=this.dataset.alt;delete this.dataset.alt}else{this.remove()}"></div><div class="txt"><b>${esc(s.title)}</b><small>${fmtDur(s.duration)} · ${plural(s.clips, 'clip')} · ${esc(s.aspect || '16:9')}${s.made_of ? ` · ${{ video: 'video only', photos: 'photos only', both: 'video and photos' }[s.made_of]}` : ''}${(s.songs || []).length ? ` · ${esc(s.songs.join(', '))}` : ''}</small></div><span class="btn">Edit</span></a>`; }).join('') || '<div class="empty" style="border:0"><span>No video fits that search and those filters.</span></div>'}</div>`
+          : '<div class="empty"><b>No videos yet</b><span>Build a video first on the Videos screen or from shoots below, then fine-tune it here.</span></div>'}
         ${shoots.length ? `<div class="panel pad stack" style="gap:10px;margin-top:14px">
-          <div class="row-sw" style="gap:8px;flex-wrap:wrap"><span><b style="font-weight:500">Or start a new story from shoots</b><small class="dim" style="display:block">Click a shoot to choose it. Shift-click takes every shoot in between, Ctrl-click (⌘ on a Mac) adds or removes one, and dragging one shoot onto another puts the two together. The story is cut from all of them in the order they were shot.</small></span>
+          <div class="row-sw" style="gap:8px;flex-wrap:wrap"><span><b style="font-weight:500">Or start a new video from shoots</b><small class="dim" style="display:block">Click a shoot to choose it. Shift-click takes every shoot in between, Ctrl-click (⌘ on a Mac) adds or removes one, and dragging one shoot onto another puts the two together. The video is cut from all of them in the order they were shot.</small></span>
             <select class="input" id="epSsort" style="width:auto" aria-label="Sort shoots">${Object.entries(SH).map(([n, [l]]) => `<option value="${n}" ${k.ssort === n ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <div class="ep-shoots">${shoots.map((x, i) => `<button type="button" class="ep-shoot ${k.sel.has(x.id) ? 'on' : ''}" data-shoot="${x.id}" data-i="${i}" draggable="true" aria-pressed="${k.sel.has(x.id)}"><b>${esc(x.name)}</b><small class="dim">${[x.clips ? plural(x.clips, 'clip') : '', x.seconds ? fmtDur(x.seconds) + ' of film' : '', x.photos ? plural(x.photos, 'photo') : ''].filter(Boolean).join(' · ')}</small></button>`).join('')}</div>
           <div class="row-sw" style="gap:8px;flex-wrap:wrap"><span class="dim" style="font-size:12.5px">${chosen.length ? `${plural(chosen.length, 'shoot')} chosen · ${plural(chosen.reduce((n, x) => n + (x.clips || 0), 0), 'clip')} · ${fmtDur(chosen.reduce((n, x) => n + (x.seconds || 0), 0))} of film` : 'No shoot chosen yet.'}</span>
             <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="dim" style="font-size:12.5px;display:inline-flex;gap:5px;align-items:center"><input type="checkbox" id="epPhotos" ${k.photos ? 'checked' : ''}> photos too</label>
-            <button class="btn sm ghost" id="epClear" ${chosen.length ? '' : 'disabled'}>Clear</button><button class="btn primary" id="epMake" ${chosen.length ? '' : 'disabled'}>Make one story from ${chosen.length > 1 ? `these ${chosen.length} shoots` : 'this shoot'}</button></span></div>
+            <button class="btn sm ghost" id="epClear" ${chosen.length ? '' : 'disabled'}>Clear</button><button class="btn primary" id="epMake" ${chosen.length ? '' : 'disabled'}>Make one video from ${chosen.length > 1 ? `these ${chosen.length} shoots` : 'this shoot'}</button></span></div>
         </div>` : ''}`;
         const on = (id, ev, fn) => { const el = $(id); if (el) el[ev] = fn; };
         on('#epQ', 'oninput', (ev) => { k.q = ev.target.value; const at = ev.target.selectionStart; draw(); const q = $('#epQ'); q.focus(); q.setSelectionRange(at, at); });
@@ -88,14 +88,14 @@ export function install(ctx) {
         });
         on('#epMake', 'onclick', async (ev) => {
           ev.target.disabled = true;
-          try { await api('/shoots/story', { method: 'POST', body: { shoot_ids: [...k.sel], photos: k.photos } }); toast('Making the story. It appears here and on the Stories screen when it is done.'); pollJobs(true); k.sel.clear(); draw(); }
+          try { await api('/shoots/story', { method: 'POST', body: { shoot_ids: [...k.sel], photos: k.photos } }); toast('Making the story. It appears here and on the Videos screen when it is done.'); pollJobs(true); k.sel.clear(); draw(); }
           catch (e) { toast(e.message); ev.target.disabled = false; }
         });
       };
       draw();
       return;
     }
-    v.innerHTML = '<div class="empty">Loading the story…</div>';
+    v.innerHTML = '<div class="empty">Loading the video…</div>';
     let d;
     try { d = await api(`/stories/${arg}/plan`); } catch (e) { v.innerHTML = `<div class="empty"><b>${esc(e.message)}</b><a class="btn" href="#editor">Back</a></div>`; return; }
     const plan = d.plan || {};
@@ -200,7 +200,7 @@ export function install(ctx) {
         <button class="btn ghost sm" id="ecUndo">Undo</button><button class="btn ghost sm" id="ecClear">Clear</button></div>
       <div class="st-tl" id="ecTl" tabindex="0" title="Click to move the playhead. Click a cut to remove it."><div id="ecCuts"></div><div class="st-ph" id="ecHead"></div></div>
       <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span class="mono dim" id="ecSay" style="font-size:12px"></span>
-        <span style="display:flex;gap:8px;align-items:center"><span class="dim" style="font-size:12px">Uses this story’s clips at their good moments; brings in more from around that time if there are more shots than clips.</span><button class="btn primary" id="ecFill">Fill the cuts with footage</button></span></div>
+        <span style="display:flex;gap:8px;align-items:center"><span class="dim" style="font-size:12px">Uses this video’s clips at their good moments; brings in more from around that time if there are more shots than clips.</span><button class="btn primary" id="ecFill">Fill the cuts with footage</button></span></div>
       ${c.notes?.length ? `<div class="dim" style="font-size:12.5px">${c.notes.map(esc).join(' · ')}. Check the list below, then <b>Render new version</b>.</div>` : ''}` : ''}</div>`;
   }
   function cutWire(e) {
@@ -345,7 +345,7 @@ export function install(ctx) {
               ${c?.kind === 'video' ? `<label class="ed-num">Start<input class="input mono" type="number" step="0.1" min="0" data-k="start" value="${s.start}"></label>` : '<span class="ed-num dim">Photo</span>'}
               <label class="ed-num">Length<input class="input mono" type="number" step="0.1" min="0.5" max="30" data-k="length" value="${s.length}"></label>
               ${c?.kind === 'video' ? `<label class="ed-num">Speed<select class="input" data-sp title="Slower than filmed plays without the camera's sound">${[[0.25, '¼×'], [0.5, '½×'], [0.75, '¾×'], [1, 'As filmed'], [1.5, '1½×'], [2, '2×'], [4, '4×']].map(([k, n]) => `<option value="${k}" ${(s.speed || 1) === k ? 'selected' : ''}>${n}</option>`).join('')}${[0.25, 0.5, 0.75, 1, 1.5, 2, 4].includes(s.speed || 1) ? '' : `<option value="${s.speed}" selected>${s.speed}×</option>`}</select></label>` : ''}
-              <span class="ed-btns"><button class="btn ghost sm" data-mv="-1" title="Move earlier" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost sm" data-mv="1" title="Move later" ${i < e.segs.length - 1 ? '' : 'disabled'}>↓</button><button class="btn ghost sm" data-rm title="Take out of the story">✕</button></span>
+              <span class="ed-btns"><button class="btn ghost sm" data-mv="-1" title="Move earlier" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost sm" data-mv="1" title="Move later" ${i < e.segs.length - 1 ? '' : 'disabled'}>↓</button><button class="btn ghost sm" data-rm title="Take out of the video">✕</button></span>
             </div>`;
           }).join('') || '<div class="empty" style="margin:12px">No clips. Add one below.</div>'}</div></div>
           <div class="row-in"><select class="input" id="edAdd" aria-label="Clip to add">${usable.map((c) => `<option value="${c.id}">${esc(c.src_name)} · ${c.kind === 'video' ? fmtDur(c.duration) : 'photo'}${c.final === 'reject' ? ' · rejected' : ''}</option>`).join('')}</select><button class="btn" id="edAddBtn" ${usable.length ? '' : 'disabled'}>Add after clip ${e.segs.length ? e.sel + 1 : ''}</button><button class="btn ${e.more ? 'primary' : ''}" id="edMore" aria-expanded="${!!e.more}">${e.more ? 'Hide more footage' : 'Select more footage…'}</button></div>
@@ -354,9 +354,9 @@ export function install(ctx) {
               <select class="input sm" id="edHours" style="width:auto" aria-label="How far around">${[[2, 'Within 2 hours'], [12, 'Within 12 hours'], [72, 'Within 3 days'], [336, 'Within 2 weeks']].map(([h, l]) => `<option value="${h}" ${e.more.hours === h ? 'selected' : ''}>${l}</option>`).join('')}</select>
               <span style="display:flex;gap:6px;align-items:center;font-size:12.5px" class="dim">or from <input class="input sm" type="date" id="edSince" value="${e.more.since || ''}" aria-label="First day" style="width:auto"> to <input class="input sm" type="date" id="edUntil" value="${e.more.until || ''}" aria-label="Last day" style="width:auto"></span></div>
             <div class="scenes">${[['', 'All'], ['video', 'Video'], ['photo', 'Photos'], ['camera', 'Camera'], ['phone', 'Phone'], ['drone', 'Drone'], ['action', 'Action camera']].map(([k, l]) => { const n = moreList(e, k).length; return k && !n ? '' : `<button class="chip ${(e.more.show || '') === k ? 'on' : ''}" data-mshow="${k}">${l} <b>${n}</b></button>`; }).join('')}
-              <label class="fd-check" style="margin-left:auto"><input type="checkbox" id="edHideUsed" ${e.more.hideUsed ? 'checked' : ''}> Hide what is already in the story</label></div>
+              <label class="fd-check" style="margin-left:auto"><input type="checkbox" id="edHideUsed" ${e.more.hideUsed ? 'checked' : ''}> Hide what is already in the video</label></div>
             ${e.more.loading ? '<p class="dim">Looking…</p>' : `<div class="clips ed-more">${moreList(e, e.more.show || '').map((c) => `<button class="clip fd ${c.final === 'reject' ? 'rejected' : ''}" data-more="${c.id}" draggable="true" title="${esc(c.src_name)} · ${esc(c.shoot || '')}">
-              <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy" draggable="false">` : '<div class="ph">No picture</div>'}<span class="badge b-tl">${c.kind === 'photo' ? 'Photo' : fmtDur(c.duration)}</span>${c.score != null ? `<span class="badge b-tr">${c.score}</span>` : ''}${e.segs.some((s) => s.clip_id === c.id) ? '<span class="badge b-br tick">In the story</span>' : ''}</div>
+              <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy" draggable="false">` : '<div class="ph">No picture</div>'}<span class="badge b-tl">${c.kind === 'photo' ? 'Photo' : fmtDur(c.duration)}</span>${c.score != null ? `<span class="badge b-tr">${c.score}</span>` : ''}${e.segs.some((s) => s.clip_id === c.id) ? '<span class="badge b-br tick">In the video</span>' : ''}</div>
               <div class="ln"><b class="mono" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.src_name)}</b></div>
               <div class="ln dim"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.camera || '')}</span><span style="white-space:nowrap">${new Date(c.recorded_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span></div></button>`).join('') || '<p class="dim">Nothing else was shot in that stretch. Try a wider one.</p>'}</div>`}
           </div>` : ''}
@@ -526,7 +526,7 @@ export function install(ctx) {
       ev.target.disabled = true;
       try {
         await api(`/stories/${e.id}/edit`, { method: 'POST', body: editBody(e) });
-        toast('Rendering the new version. It appears on the Stories screen when it is done.');
+        toast('Rendering the new version. It appears on the Videos screen when it is done.');
         pollJobs(true); location.hash = '#stories';
       } catch (err) { toast(err.message); ev.target.disabled = false; }
     };
@@ -593,7 +593,7 @@ export function install(ctx) {
     const key = (l) => Math.round(l.start * 1000);
     const recorded = s.lines.filter((l) => s.takes[key(l)]).length;
     v.innerHTML = `
-      <div class="head"><div class="t"><span class="eyebrow"><a href="#stories">Stories</a> · script, subtitles and voiceover</span><h1>${esc(d.story.title)}</h1></div>
+      <div class="head"><div class="t"><span class="eyebrow"><a href="#stories">Videos</a> · script, subtitles and voiceover</span><h1>${esc(d.story.title)}</h1></div>
         <span style="display:flex;gap:8px"><a class="btn ghost" href="#stories">Back</a><button class="btn" id="scSave" ${written ? '' : 'disabled'}>Save script</button><button class="btn primary" id="scRender" ${written ? '' : 'disabled'}>Make narrated version</button></span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
@@ -613,7 +613,7 @@ export function install(ctx) {
           <div class="field"><label for="scBrief">What is this video about? (optional)</label><textarea class="input" id="scBrief" rows="3" maxlength="600" placeholder="e.g. Our first sunrise hike in Zion, and why we nearly turned back">${esc(s.brief)}</textarea></div>
           <div class="field"><label for="scTone">Tone</label><select class="input" id="scTone">${d.tones.map((t) => `<option value="${t}" ${s.tone === t ? 'selected' : ''}>${TONE_NAMES[t] || t}</option>`).join('')}</select></div>
           <button class="btn" id="scDraft">${written ? 'Write a new draft' : 'Write a draft'}</button>
-          ${d.spoken ? `<button class="btn" id="scSpoken" title="Subtitles from what is said on camera in this story's clips">Use the spoken words (${plural(d.spoken, 'line')})</button>` : ''}
+          ${d.spoken ? `<button class="btn" id="scSpoken" title="Subtitles from what is said on camera in this video's clips">Use the spoken words (${plural(d.spoken, 'line')})</button>` : ''}
           <span class="dim" style="font-size:11.5px">${d.model ? `Written by ${esc(d.model)} on this PC, from the facts of the shoot: date, place, time of day and what the pictures show.` : 'Written from a simple template. With <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> running, a local model writes it from the facts of the shoot and your note above.'} It cannot know what happened or how it felt: that part is yours to add.</span>
           <div class="sep"></div>
           <div class="row-sw"><span><b style="font-weight:500">Captions in the picture</b><br><span class="dim" style="font-size:12px">Burned in, for Reels and Shorts</span></span><button class="switch" role="switch" id="scCaptions" aria-checked="${s.captions}" aria-label="Captions in the picture"></button></div>
@@ -625,7 +625,7 @@ export function install(ctx) {
           <div class="row-sw"><span><b style="font-weight:500">My own voice</b><br><span class="dim" style="font-size:12px">${recorded ? `Recorded for ${recorded} of ${plural(s.lines.length, 'line')}. ${recorded < s.lines.length ? 'The other lines use the voiceover above if it is on, or stay silent.' : ''}` : 'Press ● Record beside a line and read it aloud. Recordings stay on this PC.'}</span></span><button class="switch" role="switch" id="scOwn" aria-checked="${s.own && recorded > 0}" aria-label="Use my own voice" ${recorded ? '' : 'disabled'}></button></div>
           ${vs.piper && !vs.voice ? `<button class="btn sm" id="scVoiceGet">${vs.engine ? 'Get the better offline voice' : 'Set up the voice'} (one ${vs.download_mb} MB download)</button>` : ''}
           <div data-jobs="voice story" hidden></div>
-          <span class="dim" style="font-size:11.5px">The narrated version is saved as a new story with its own post pack. This one is kept as it is.</span>
+          <span class="dim" style="font-size:11.5px">The narrated version is saved as a new video with its own post pack. This one is kept as it is.</span>
         </div>
       </div>`;
     const vid = $('#scVid');
@@ -671,7 +671,7 @@ export function install(ctx) {
     $('#scRender').onclick = async (ev) => {
       if (!s.captions && !(s.voice && vs.engine) && !(s.own && recorded)) return toast('Turn on captions, a voiceover or both');
       ev.target.disabled = true;
-      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine, own: s.own && recorded > 0, place: s.place, size: s.size, font: s.font || null } }); toast('Making the narrated version. It appears on the Stories screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
+      try { await save(); await api(`/stories/${s.id}/script/render`, { method: 'POST', body: { captions: s.captions, voice: s.voice && !!vs.engine, own: s.own && recorded > 0, place: s.place, size: s.size, font: s.font || null } }); toast('Making the narrated version. It appears on the Videos screen when it is done.'); pollJobs(true); location.hash = '#stories'; }
       catch (e) { toast(e.message); ev.target.disabled = false; }
     };
     if ($('#scVoiceGet')) $('#scVoiceGet').onclick = async (ev) => { ev.target.disabled = true; try { await api('/voice/install', { method: 'POST' }); toast('Downloading the voice. This happens once. Come back to this screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
@@ -726,15 +726,20 @@ export function install(ctx) {
     const v = $('#v-approve');
     await loadPosts().catch((e) => toast(e.message));
     const ps = state.posts || [];
+    const neu = document.body.classList.contains('lay-new');     // posting lives here; making and editing live on Videos
+    const focus = state.postFocus ? ps.find((p) => p.kind === 'story' && p.ref_id === state.postFocus) : null;
+    if (state.postFocus && !focus) toast('That video has no post yet. It appears here once its words are written.');
+    if (focus) state.postTab = focus.status;
+    state.postFocus = null;
     const tab = state.postTab || 'draft';
     const shown = ps.filter((p) => p.status === tab);
     const platformOpts = (cur) => Object.entries(state.platforms || {}).map(([k, n]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(n)}</option>`).join('');
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow">${plural(ps.filter((p) => p.status === 'draft').length, 'post')} to review</span><h1>Approve posts</h1></div>
         <div class="seg" id="postTabs">${TABS.map(([k, n]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${n} <span class="mono dim">${ps.filter((p) => p.status === k).length}</span></button>`).join('')}</div></div>
-      <div class="ai-note">${ICON.spark}<span>Every finished story and exported photo lands here with its words. Check them, pick where it goes and approve it. Approved posts move to the Schedule. When you post, the caption is copied, the file’s folder opens and the platform’s upload page opens: you upload it yourself, then mark it posted.</span></div>
+      <div class="ai-note">${ICON.spark}<span>Every finished video and exported photo lands here with its words. Check them, pick where it goes and approve it. Approved posts move to the Schedule. When you post, the caption is copied, the file’s folder opens and the platform’s upload page opens: you upload it yourself, then mark it posted.</span></div>
       ${shown.length ? `<div class="posts">${shown.map((p) => `
-        <div class="panel post" data-p="${p.id}">
+        <div class="panel post ${focus && focus.id === p.id ? 'focus' : ''}" data-p="${p.id}">
           <div class="post-media">${p.exists ? `<img src="${thumbOf(p)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph dim',textContent:'No thumbnail'}))">${p.kind === 'story' ? `<button class="post-play" data-play="${p.id}" aria-label="Play this video">▶</button>` : ''}` : '<div class="ph dim">The file was moved or deleted</div>'}
             <span class="chip">${p.kind === 'story' ? 'Video' : 'Photo'}</span></div>
           <div class="stack" style="gap:8px;padding:12px 14px 14px">
@@ -745,8 +750,9 @@ export function install(ctx) {
             ${p.status === 'posted' ? `<div class="field"><label>Link to the post (shown on your site)</label><input class="input mono" data-f="link" placeholder="https://" value="${esc(p.link || '')}"></div>
               <span class="dim" style="font-size:12px">Posted ${fmtDate(p.posted_at)}</span>` : ''}
             ${p.scheduled_at && p.status === 'approved' ? `<span class="dim" style="font-size:12px">Scheduled for ${new Date(p.scheduled_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
+            ${neu && p.kind === 'story' && p.exists ? `<div class="post-acts"><button class="btn sm" data-a="thumb" title="Choose the frame and the words for the thumbnail">Title thumbnail…</button><button class="btn sm" data-a="kit" title="Puts the video (named after its title), the thumbnail, the description with hashtags and any subtitles in one folder and opens it. Nothing is uploaded by the app.">Export for upload</button></div><div class="th-make" data-thbox hidden></div><div class="pack-kit dim" data-kitsay hidden></div>` : ''}
             <div class="post-acts">
-              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>${p.kind === 'story' && p.exists ? `<a class="btn sm" href="#editor/${p.ref_id}" title="Open this video in the editor: change the clips, their order, the song. Rendering makes a new version.">Edit video</a><button class="btn sm" data-len="${p.ref_id}" title="Make the video longer with more footage from around that time, or shorter. The new version appears on the Stories screen.">Extend / shorten</button>` : ''}
+              <button class="btn sm" data-a="save">Save</button><button class="btn sm" data-a="copy">Copy caption</button>${p.kind === 'story' && p.exists && neu ? `<a class="btn sm ghost" href="#editor/${p.ref_id}" title="Change the video itself on the Videos side">Open in the editor</a>` : p.kind === 'story' && p.exists ? `<a class="btn sm" href="#editor/${p.ref_id}" title="Open this video in the editor: change the clips, their order, the song. Rendering makes a new version.">Edit video</a><button class="btn sm" data-len="${p.ref_id}" title="Make the video longer with more footage from around that time, or shorter. The new version appears on the Videos screen.">Extend / shorten</button>` : ''}
               ${p.status === 'draft' ? '<button class="btn sm ghost" data-a="skip">Skip</button><button class="btn sm primary" data-a="approve">Approve</button>' : ''}
               ${p.status === 'approved' ? '<button class="btn sm ghost" data-a="draft">Back to review</button><button class="btn sm" data-a="post" ' + (p.exists ? '' : 'disabled') + '>Post now</button><button class="btn sm primary" data-a="posted">Mark posted</button>' : ''}
               ${p.status === 'posted' ? '<button class="btn sm ghost" data-a="approved">Not posted yet</button>' : ''}
@@ -754,7 +760,8 @@ export function install(ctx) {
             </div>
           </div>
         </div>`).join('')}</div>`
-        : `<div class="empty"><b>${tab === 'draft' ? 'Nothing to review' : 'Nothing here'}</b><span>${tab === 'draft' ? 'Finished stories with a post pack and exported photos show up here.' : ''}</span></div>`}`;
+        : `<div class="empty"><b>${tab === 'draft' ? 'Nothing to review' : 'Nothing here'}</b><span>${tab === 'draft' ? 'Finished videos with a post pack and exported photos show up here.' : ''}</span></div>`}`;
+    $('.post.focus', v)?.scrollIntoView({ block: 'center' });
     $$('#postTabs button', v).forEach((b) => (b.onclick = () => { state.postTab = b.dataset.t; render.approve(); }));
     $$('[data-play]', v).forEach((b) => (b.onclick = () => {
       $$('.post-media video', v).forEach((x) => x.pause());   // one at a time
@@ -769,11 +776,20 @@ export function install(ctx) {
       const words = () => { const b = { title: val('title'), caption: val('caption'), hashtags: tagsIn(val('hashtags')), platform: val('platform') }; if (val('link') !== undefined) b.link = val('link'); return b; };
       const save = (extra = {}) => api(`/posts/${id}`, { method: 'PATCH', body: { ...words(), ...extra } });
       $$('[data-f="title"],[data-f="caption"]', el).forEach((i) => (i.oninput = () => ($(`[data-count="${i.dataset.f}"]`, el).textContent = `${i.value.length}/${i.dataset.f === 'title' ? 100 : 2200}`)));
-      $$('[data-len]', el).forEach((b) => (b.onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === +b.dataset.len); if (!s) throw new Error('That video is no longer on the Stories screen'); window.lengthDialog(s.id, s.duration, s.title); } catch (e) { toast(e.message); } }));
+      $$('[data-len]', el).forEach((b) => (b.onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === +b.dataset.len); if (!s) throw new Error('That video is no longer on the Videos screen'); window.lengthDialog(s.id, s.duration, s.title); } catch (e) { toast(e.message); } }));
       $$('[data-a]', el).forEach((b) => (b.onclick = async () => {
         const a = b.dataset.a;
         try {
           if (a === 'save') { await save(); toast('Saved'); return; }
+          if (a === 'thumb') { const p = state.posts.find((x) => x.id === id); el.addEventListener('thumb', () => { p.thumb = String(Date.now()); const img = $('.post-media img', el); if (img) img.src = thumbOf(p); }, { once: true }); ctx.thumbMaker(el, p.ref_id, val('title')); return; }
+          if (a === 'kit') {
+            const p = state.posts.find((x) => x.id === id); const w = words(); await save();
+            await api(`/stories/${p.ref_id}/pack`, { method: 'PATCH', body: { title: w.title, caption: w.caption, hashtags: w.hashtags } });   // the export carries the words as they read here
+            const k = await api(`/stories/${p.ref_id}/upload-kit`, { method: 'POST' });
+            const say = $('[data-kitsay]', el); say.hidden = false;
+            say.innerHTML = `Exported to <span class="mono">${esc(k.folder)}</span>, and the folder is open: the video named “${esc(k.title)}”, ${k.files.thumbnail ? 'the thumbnail, ' : ''}Description.txt to paste${k.subtitles ? ' and the subtitles as an .srt file' : ''}.`;
+            toast('Exported. Drag the video from the open folder onto the upload page.'); return;
+          }
           if (a === 'copy') { const p = await save(); toast((await copyWords(p)) ? 'Caption and hashtags copied' : 'Could not copy. Select the text and copy it by hand.'); return; }
           if (a === 'post') { const p = await save(); await postNow({ ...p, upload_url: (state.posts.find((x) => x.id === id) || {}).upload_url }); return; }
           if (a === 'skip') { await api(`/posts/${id}`, { method: 'DELETE' }); toast('Skipped. The file is not touched.'); }
@@ -868,7 +884,7 @@ export function install(ctx) {
                   <span style="display:flex;gap:6px"><button class="btn sm" data-draft>Write a draft</button><button class="btn sm primary" data-save>Save</button></span></div>
               </div></details>
           </div>
-        </div>`).join('')}</div>` : '<div class="empty"><b>No posts yet</b><span>Finished stories and exported photos appear here once they are in the post queue.</span></div>'}`;
+        </div>`).join('')}</div>` : '<div class="empty"><b>No posts yet</b><span>Finished videos and exported photos appear here once they are in the post queue.</span></div>'}`;
     $('#siteBrowse').onclick = async () => { const p = await pickFolder('Choose the site folder', 'An empty folder on this PC. The app only changes files it made there.'); if (p) $('#siteRoot').value = p; };
     const saveSite = async () => { await api('/config', { method: 'PUT', body: { site_root: $('#siteRoot').value.trim(), site_title: $('#siteTitle').value.trim() || 'Portfolio', site_intro: $('#siteIntro').value.trim() } }); state.status = await api('/status'); };
     $('#siteSave').onclick = () => saveSite().then(() => toast('Saved')).catch((e) => toast(e.message));

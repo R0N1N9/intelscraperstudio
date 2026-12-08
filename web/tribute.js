@@ -94,7 +94,7 @@ export function install(ctx) {
       ev.target.disabled = true;
       try {
         await api('/tribute/video', { method: 'POST', body: { person: d.id, kind: t.kind, since: t.since || null, until: t.until || null, track_id: t.song ? +t.song : null, seconds: t.seconds || null, photos: t.photos, style: t.kind === 'video' && t.style ? t.style : null } });
-        toast('Making it. It appears on the Stories screen when it is done.'); pollJobs(true);
+        toast('Making it. It appears on the Videos screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;
     };

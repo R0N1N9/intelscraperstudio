@@ -214,7 +214,7 @@ export function install(ctx) {
     $('#brReply').oninput = (e) => { b.reply = e.target.value; };
     const send = async (make) => api('/find/brief/reply', { method: 'POST', body: { ids: [...f.picked], reply: b.reply, title: ($('#fdTitle')?.value || '') === (f.res?.title || '') ? '' : $('#fdTitle').value, make } });
     $('#brCheck').onclick = async () => { try { b.res = await send(false); b.err = ''; } catch (e) { b.res = null; b.err = e.message; } drawBrief(); };
-    if ($('#brGo')) $('#brGo').onclick = async (ev) => { ev.target.disabled = true; try { await send(true); toast('Cutting the video as planned. It appears on the Stories screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } ev.target.disabled = false; };
+    if ($('#brGo')) $('#brGo').onclick = async (ev) => { ev.target.disabled = true; try { await send(true); toast('Cutting the video as planned. It appears on the Videos screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } ev.target.disabled = false; };
   }
 
   // What the shots are of: a slider for each sort in the selection, saying how often it shows up.
@@ -386,7 +386,7 @@ export function install(ctx) {
     $('#fdSpeed').onchange = (e) => { f.speed = e.target.checked; };
     $('#fdGroups').onclick = async (ev) => {
       keep(); ev.target.disabled = true;
-      try { await api('/find/story', { method: 'POST', body: { ids: [...f.picked], group: 'place', seconds: f.seconds ? +f.seconds : null, music: f.music !== 'none', track_id: /^\d+$/.test(f.music) ? +f.music : null, sync: f.sync || null, amount: f.amount || null, style: f.style || null, words: f.words || null, shutter: !!f.shutter, shape: $('#fdShape') ? $('#fdShape').value : null } }); toast('Making one video for each place. They appear on the Stories screen as they finish.'); pollJobs(true); } catch (e) { toast(e.message); }
+      try { await api('/find/story', { method: 'POST', body: { ids: [...f.picked], group: 'place', seconds: f.seconds ? +f.seconds : null, music: f.music !== 'none', track_id: /^\d+$/.test(f.music) ? +f.music : null, sync: f.sync || null, amount: f.amount || null, style: f.style || null, words: f.words || null, shutter: !!f.shutter, shape: $('#fdShape') ? $('#fdShape').value : null } }); toast('Making one video for each place. They appear on the Videos screen as they finish.'); pollJobs(true); } catch (e) { toast(e.message); }
       ev.target.disabled = false;
     };
     $('#fdMake').onclick = async (ev) => {
@@ -395,12 +395,12 @@ export function install(ctx) {
         if (st.on) {   // cut where you marked, with the songs where you put them
           stStop();
           await api('/find/cuts', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, total: st.total, cuts: st.cuts, lanes: st.lanes, speed: !!$('#fdSpeed').checked, types: typesSent() } });
-          toast('Cutting the video on your timeline. It appears on the Stories screen when it is done.'); pollJobs(true); ev.target.disabled = false; return;
+          toast('Cutting the video on your timeline. It appears on the Videos screen when it is done.'); pollJobs(true); ev.target.disabled = false; return;
         }
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
           track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, amount: f.amount || null, style: f.style || null, outro: f.outro ?? null, bars: f.bars ?? null, words: f.words || null, since: f.since || null, until: f.until || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent(), shape: $('#fdShape') ? $('#fdShape').value : null } });
-        toast('Cutting the video. It appears on the Stories screen when it is done.'); pollJobs(true);
+        toast('Cutting the video. It appears on the Videos screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;
     };

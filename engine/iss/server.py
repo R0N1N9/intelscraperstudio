@@ -593,6 +593,30 @@ def music_duplicates():
     return {**playlists.duplicate_report(), "folder": config.load().get("soundify_folder") or ""}
 
 
+@app.post("/api/music/duplicates/remove")
+def music_duplicates_remove():
+    """Take every extra copy out of the music library. The copy that is used stays, and no file is touched."""
+    from . import playlists
+    return playlists.remove_duplicates()
+
+
+class PathsIn(BaseModel):
+    paths: list[str] | None = None
+
+
+@app.get("/api/music/removed")
+def music_removed():
+    from . import playlists
+    return playlists.left_out()
+
+
+@app.post("/api/music/removed/restore")
+def music_removed_restore(body: PathsIn):
+    """Let songs taken out of the library come back the next time their folder is read."""
+    from . import playlists
+    return playlists.bring_back(body.paths)
+
+
 @app.post("/api/music/duplicates/write")
 def music_duplicates_write(body: FolderIn):
     """Write that list into a "duplicates" folder inside the Soundify folder. No song file is touched."""
@@ -940,12 +964,12 @@ def find_story(body: FindStoryIn):
             plan(music_on=False)  # fail fast
         except ValueError as e:
             raise HTTPException(400, str(e))
-        return jobs.submit("story", f"Story · {title}", work)
+        return jobs.submit("story", f"Video · {title}", work)
     try:
         p = plan()  # fail fast
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {title}", lambda pr: story.render_story(p, pr))
+    return jobs.submit("story", f"Video · {title}", lambda pr: story.render_story(p, pr))
 
 
 # ---------------------------------------------------------------- shoots & clips
@@ -1163,12 +1187,12 @@ def make_story(sid: int, body: StoryIn | None = None):
             request = prompt.interpret(body.prompt)
             return story.render_story(
                 story.plan_story(sid, body.seconds, body.music, body.track_id, request, body.mode, use=body.use), progress)
-        return jobs.submit("story", f"Story · {r['name']}", work)
+        return jobs.submit("story", f"Video · {r['name']}", work)
     try:
         plan = story.plan_story(sid, body.seconds, body.music, body.track_id, mode=body.mode, use=body.use)  # fail fast
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {r['name']}", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {r['name']}", lambda p: story.render_story(plan, p))
 
 
 @app.get("/api/style")
@@ -1237,7 +1261,7 @@ def _story_file(story_id: int) -> Path:
     with db.session() as con:
         r = con.execute("SELECT path FROM stories WHERE id=?", (story_id,)).fetchone()
     if not r or not Path(r[0]).exists():
-        raise HTTPException(404, "Story file not found")
+        raise HTTPException(404, "Video file not found")
     return Path(r[0])
 
 
@@ -1579,7 +1603,7 @@ def recut_story(story_id: int, body: RecutIn):
         plan = story.plan_from_edit(story_id, story.recut_edit(story_id, body.sync, body.shutter, body.track_id))
     except ValueError as e:
         raise HTTPException(404 if "No such" in str(e) else 400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']} (recut)", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']} (recut)", lambda p: story.render_story(plan, p))
 
 
 @app.get("/api/stories/photo-reels")
@@ -1610,7 +1634,7 @@ def story_full_plan(story_id: int):
     with db.session() as con:
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not st:
-            raise HTTPException(404, "No such story")
+            raise HTTPException(404, "No such video")
         clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, reasons, "
                                     "best_start, best_end, recorded_at, path FROM clips WHERE shoot_id=? ORDER BY recorded_at",
                                     (st["shoot_id"],)))
@@ -1640,7 +1664,7 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600, since: str 
     with db.session() as con:
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not st:
-            raise HTTPException(404, "No such story")
+            raise HTTPException(404, "No such video")
         used = {s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]}
         if not used:
             return {"clips": [], "total": 0}
@@ -1731,7 +1755,7 @@ def find_brief_reply(body: BriefReplyIn):
     if plan:
         plan["notes"] = ["Cut as planned with Claude, from the reply you pasted", *[n for n in plan["notes"] if n != "Edited by hand"]]
         plan["mode"] = "brief"
-        out["job"] = jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
+        out["job"] = jobs.submit("story", f"Video · {plan['title']}", lambda p: story.render_story(plan, p))
     return out
 
 
@@ -1754,7 +1778,7 @@ def find_cuts(body: OnCutsIn):
                                   " ".join(body.title.split())[:120] or None, body.aspect, body.speed, body.types)
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']}", lambda p: story.render_story(plan, p))
 
 
 @app.get("/api/music/{tid}/part")
@@ -1773,7 +1797,7 @@ def make_cut(body: StoryEditIn):
         plan = story.plan_from_edit(None, body.model_dump())
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']}", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']}", lambda p: story.render_story(plan, p))
 
 
 class FillCutsIn(BaseModel):
@@ -1790,7 +1814,7 @@ def story_fill_cuts(story_id: int, body: FillCutsIn):
     try:
         res = story.fill_cuts(story_id, [c.model_dump() for c in body.cuts], body.total, body.track_id, body.offset, body.hours)
     except (ValueError, TypeError, KeyError) as e:
-        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+        raise HTTPException(404 if str(e) == "No such video" else 400, str(e))
     ids = sorted({s["clip_id"] for s in res["segments"]})
     clips = []
     with db.session() as con:
@@ -1844,10 +1868,10 @@ def story_length(story_id: int, body: LengthIn):
     try:
         plan = story.resize(story_id, body.seconds, body.hours, body.wider, body.side, body.since, body.until)
     except ValueError as e:
-        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+        raise HTTPException(404 if str(e) == "No such video" else 400, str(e))
     if body.draft:
         return _draft(plan)
-    return jobs.submit("story", f"Story · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']} (new length)", lambda p: story.render_story(plan, p))
 
 
 class TouchIn(BaseModel):
@@ -1867,8 +1891,8 @@ def story_touch_up(story_id: int, body: TouchIn):
     try:
         plan = story.touch_up(story_id, body.mood, body.bars, body.even)
     except ValueError as e:
-        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']} (touched up)", lambda p: story.render_story(plan, p))
+        raise HTTPException(404 if str(e) == "No such video" else 400, str(e))
+    return jobs.submit("story", f"Video · {plan['title']} (touched up)", lambda p: story.render_story(plan, p))
 
 
 class FreshIn(BaseModel):
@@ -1883,10 +1907,10 @@ def story_refresh(story_id: int, body: FreshIn):
     try:
         plan = story.refresh(story_id, body.how, body.hours)
     except ValueError as e:
-        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
+        raise HTTPException(404 if str(e) == "No such video" else 400, str(e))
     if body.draft:
         return _draft(plan)
-    return jobs.submit("story", f"Story · {plan['title']} (freshened up)", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']} (freshened up)", lambda p: story.render_story(plan, p))
 
 
 @app.get("/api/moves")
@@ -1914,8 +1938,8 @@ def story_more(story_id: int, body: MoreIn):
     try:
         plan = story.add_footage(story_id, body.sort, body.count, body.hours)
     except ValueError as e:
-        raise HTTPException(404 if str(e) == "No such story" else 400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']} (more {body.sort} footage)", lambda p: story.render_story(plan, p))
+        raise HTTPException(404 if str(e) == "No such video" else 400, str(e))
+    return jobs.submit("story", f"Video · {plan['title']} (more {body.sort} footage)", lambda p: story.render_story(plan, p))
 
 
 @app.post("/api/stories/{story_id}/edit")
@@ -1925,7 +1949,7 @@ def edit_story(story_id: int, body: StoryEditIn):
         plan = story.plan_from_edit(story_id, body.model_dump())
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']} (edited)", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']} (edited)", lambda p: story.render_story(plan, p))
 
 
 class PreviewIn(StoryEditIn):
@@ -1960,7 +1984,7 @@ def keep_story(story_id: int):
     with db.session() as con:
         row = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
         if not row:
-            raise HTTPException(404, "No such story")
+            raise HTTPException(404, "No such video")
         plan = row["plan"] or {}
         plan.pop("draft", None)
         con.execute("UPDATE stories SET plan=? WHERE id=?", (db.dumps(plan), story_id))
@@ -2038,7 +2062,7 @@ def script_from_speech(story_id: int):
     try:
         lines = speech.story_lines(narrate._story(story_id))
         if not lines:
-            raise ValueError("Nothing is said in this story's clips (or they have not been listened to yet)")
+            raise ValueError("Nothing is said in this video's clips (or they have not been listened to yet)")
         return narrate.save(story_id, lines, writer="the words spoken in the clips")
     except ValueError as e:
         raise HTTPException(404 if "No such" in str(e) else 400, str(e))
@@ -2076,7 +2100,7 @@ def render_script(story_id: int, body: NarrateIn | None = None):
             raise ValueError(f"Captions can be placed {', '.join(narrate.PLACES)}, in size {', '.join(narrate.SIZES)}")
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {st['title']} (narrated)",
+    return jobs.submit("story", f"Video · {st['title']} (narrated)",
                        lambda p: narrate.render(story_id, b.captions, b.voice, p, own=b.own, place=b.place, size=b.size, font=b.font))
 
 
@@ -2568,7 +2592,7 @@ def photo_album_video(body: AlbumVideoIn):
                                 use="photos", amount="none" if body.music == "none" else "full")
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Story · {plan['title']} (album)", lambda p: story.render_story(plan, p))
+    return jobs.submit("story", f"Video · {plan['title']} (album)", lambda p: story.render_story(plan, p))
 
 
 @app.post("/api/photos/export-set")
@@ -2720,6 +2744,18 @@ class TrackIn(BaseModel):
     tempo: str | None = None  # "half" | "double": fix a tempo read at the wrong octave; "reset": as measured
     marks: list[float] | None = None  # where you want cuts, in seconds from the start of the song
     fill: str | None = None  # start the marks from a grid: beat, beat2, bar, bar2 or sections
+
+
+@app.delete("/api/music/{tid}")
+def remove_track(tid: int, keep: int | None = None):
+    """Take one song out of the music library. The file stays where it is."""
+    from . import playlists
+    if keep is None:
+        keep = playlists.library_duplicates().get(tid)   # an extra copy hands its playlist adds to the copy that stays
+    try:
+        return playlists.remove_track(tid, keep)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.patch("/api/music/{tid}")

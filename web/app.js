@@ -72,7 +72,7 @@ function navCount(view, total, what = 'item') {
   if (here || seen > total) { seen = total; localStorage.setItem(key, total); }
   const fresh = total - seen;
   el.className = 'counts'; el.hidden = !total;
-  el.innerHTML = `<span class="tot" title="${plural(total, what, what === 'story' ? 'stories' : what === 'post to approve' ? 'posts to approve' : what + 's')} in all">${total}</span>${fresh ? `<span class="count" title="${fresh} new since you last opened this screen">${fresh}</span>` : ''}`;
+  el.innerHTML = `<span class="tot" title="${plural(total, what, what === 'video' ? 'videos' : what === 'post to approve' ? 'posts to approve' : what + 's')} in all">${total}</span>${fresh ? `<span class="count" title="${fresh} new since you last opened this screen">${fresh}</span>` : ''}`;
 }
 window.navCount = navCount;
 
@@ -83,7 +83,7 @@ const GROUPS = [
   { name: 'Library', views: [['studio', 'Overview'], ['review', 'Review clips'], ['photos', 'Photos']], also: ['cleanup'] },
   { name: 'Music', views: [['music', 'Songs & playlists']] },
   { name: 'Make', views: [['find', 'Find & build'], ['plan', 'Plan with Claude'], ['tribute', 'A person'], ['roll', 'A-roll & B-roll']] },
-  { name: 'Videos', views: [['stories', 'Videos'], ['editor', 'Editor']], also: ['script'] },
+  { name: 'Videos', views: [['stories', 'All videos'], ['editor', 'Editor']], also: ['script'] },
   { name: 'Publish', views: [['approve', 'Approve posts'], ['blog', 'Blog & portfolio'], ['schedule', 'Schedule']] },
 ];
 function drawLayout(view) {
@@ -201,7 +201,7 @@ function dropChoice(path, info) {
     bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="What to do with this folder" style="max-width:560px">
       <div class="head"><div class="t"><h2>What should happen with this folder?</h2><span class="mono dim" style="font-size:12.5px;word-break:break-all">${esc(path)}</span></div></div>
       <div class="stack" style="gap:8px">
-        <button class="btn ${songs ? '' : 'primary'}" data-do="index">${ICON.drive}Index in place and build stories</button><span class="dim" style="font-size:12px;margin-top:-4px">Nothing is copied or changed. Best for an SSD that stays plugged in.</span>
+        <button class="btn ${songs ? '' : 'primary'}" data-do="index">${ICON.drive}Index in place and build videos</button><span class="dim" style="font-size:12px;margin-top:-4px">Nothing is copied or changed. Best for an SSD that stays plugged in.</span>
         <button class="btn" data-do="import">${ICON.folder}Import a copy into the library</button><span class="dim" style="font-size:12px;margin-top:-4px">Copies the footage to your library folder. Best for camera cards.</span>
         <button class="btn ${songs ? 'primary' : ''}" data-do="music">${ICON.folder}Add as a music folder</button>
       </div>
@@ -435,7 +435,7 @@ function askWhatToTake(path, mode) {
 async function startIndex(path) {
   const ask = await askWhatToTake(path, 'index');
   if (ask === false) return;
-  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, steps: ask.steps, ...(ask.auto || {}), ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast(ask.steps.length === 1 && ask.steps[0] === 'analyze' ? 'Analyzing what is indexed from here.' : ask.steps.length === 1 && ask.steps[0] === 'stories' ? 'Making videos from what is analyzed. They appear on the Stories screen.' : 'Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
+  try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, steps: ask.steps, ...(ask.auto || {}), ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast(ask.steps.length === 1 && ask.steps[0] === 'analyze' ? 'Analyzing what is indexed from here.' : ask.steps.length === 1 && ask.steps[0] === 'stories' ? 'Making videos from what is analyzed. They appear on the Videos screen.' : 'Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
 async function startStory(shootId, prompt = '', use = '') {
@@ -517,7 +517,7 @@ render.studio = () => {
     <div class="card-detect">
       <div class="ico">${ICON.drive}</div>
       <div class="txt"><b>External drive · ${esc(src.label)}</b><small>${src.indexed ? `${src.indexed} files indexed · ${fmtBytes(src.indexed_bytes)}` : 'Not indexed yet'} · read in place, nothing is copied or changed · <span class="mono">${esc(src.path)}</span></small></div>
-      <button class="btn ${src.indexed ? '' : 'primary'}" data-index="${esc(src.path)}">${src.indexed ? 'Check for new files' : 'Index &amp; build stories'}</button>
+      <button class="btn ${src.indexed ? '' : 'primary'}" data-index="${esc(src.path)}">${src.indexed ? 'Check for new files' : 'Index &amp; build videos'}</button>
     </div>` : `
     <div class="card-detect">
       <div class="ico">${camIcon(src.camera)}</div>
@@ -536,7 +536,7 @@ render.studio = () => {
         <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-pick-footage>${ICON.folder}Import a folder of clips…</button><button class="btn" data-pick-index>${ICON.drive}Index a drive in place…</button></div>
         <details class="types" id="typesBox" ${state.typesOpen ? 'open' : ''}><summary><span>File types to bring in</span><span class="chip" id="typesSum">…</span></summary><div id="typesList" class="types-list"></div></details>
         <span class="dim" style="font-size:12.5px">Or drag a folder or drive from File Explorer onto this window.</span>
-        <span class="dim" style="font-size:12.5px">${auto ? 'Drives you plug in are indexed and turned into stories automatically.' : 'Want this to happen the moment a drive is plugged in? Turn it on in <a href="#settings">Settings</a>.'}</span>
+        <span class="dim" style="font-size:12.5px">${auto ? 'Drives you plug in are indexed and turned into videos automatically.' : 'Want this to happen the moment a drive is plugged in? Turn it on in <a href="#settings">Settings</a>.'}</span>
         <div class="sep"></div>
         <div class="card-detect">
           <div class="ico">${ICON.music}</div>
@@ -650,7 +650,7 @@ function summary(j) {
   if (j.kind === 'music') return `${r.analyzed} songs analyzed${r.unchanged ? `, ${r.unchanged} unchanged` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`;
   if (j.kind === 'index' && r.steps && !r.steps.includes('index')) return `${r.steps.includes('analyze') ? plural((r.analysis || []).length, 'file') + ' analyzed' : ''}${r.steps.length > 1 ? ' · ' : ''}${r.steps.includes('stories') ? `${plural(r.stories.length, 'video')} made${r.waiting ? `, ${plural(r.waiting, 'file')} still waiting to be analyzed` : ''}${!r.stories.length && (r.story_notes || []).length ? ` · ${r.story_notes[0]}` : ''}` : ''}`;
   if (j.kind === 'index' && r.steps && !r.steps.includes('analyze')) return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''} · ${plural(r.waiting || 0, 'file')} waiting to be analyzed`;
-  if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}${r.stories ? ` · ${plural(r.stories.length, 'story', 'stories')} made` : ''}`;
+  if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}${r.stories ? ` · ${plural(r.stories.length, 'video', 'videos')} made` : ''}`;
   if (j.kind === 'cleanup') return r.deleted != null ? `${plural(r.deleted, 'photo')} deleted for good` : `${plural(r.moved || 0, 'photo')} moved to the To delete folder`;
   if (j.kind === 'vision') return 'Content search is ready';
   if (j.kind === 'speech') return 'Speech is ready';
@@ -660,7 +660,7 @@ function summary(j) {
   if (j.kind === 'clip') return `Saved ${r.seconds} s to ${r.path}`;
   if (j.kind === 'photos') return `${plural(r.exported, 'photo')} exported${r.errors?.length ? `, ${r.errors.length} could not be written` : ''}${r.folder ? ` to ${r.folder}` : ''}`;
   if (j.kind === 'style') return `${plural(r.studied, 'video')} studied${r.unchanged ? `, ${r.unchanged} already known` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}. Your style is updated`;
-  if (j.kind === 'story') return `Story saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
+  if (j.kind === 'story') return `Video saved · ${fmtDur(r.duration)} · ${plural(r.clips, 'clip')}${r.skipped?.length ? ` · ${r.skipped.length} unreadable` : ''}`;
   if (j.kind === 'site') return `Site built with ${plural(r.posts, 'post')}${r.removed ? `, ${r.removed} old files removed` : ''}. Open Preview to see it`;
   if (j.kind === 'touchup') return `${plural(r.touched, 'photo')} touched up · ${r.ready} pass the stock checklist${r.left_alone ? ` · ${r.left_alone} with your own edits left alone` : ''}`;
   if (j.kind === 'compose') return `“${r.title}” is in your music library · ${fmtDur(r.duration)} · ${r.bpm} BPM · ${r.key}`;
@@ -989,7 +989,7 @@ async function bulkVerdict(marks, list, verdict, redraw) {
   redraw(); refreshShoots();
 }
 async function bulkVideo(marks, title) {
-  try { await api('/find/story', { method: 'POST', body: { ids: [...marks], title } }); toast('Making a video from the selected ones. It appears on the Stories screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); }
+  try { await api('/find/story', { method: 'POST', body: { ids: [...marks], title } }); toast('Making a video from the selected ones. It appears on the Videos screen when it is done.'); pollJobs(true); } catch (e) { toast(e.message); }
 }
 
 const PAGE = 240;  // clips drawn at a time, so a big library stays quick
@@ -1048,7 +1048,7 @@ function drawDetail() {
       <div style="display:flex;gap:6px;flex-wrap:wrap"><select class="input sm" id="cxPart" aria-label="Which part" style="width:auto">${c.best_end ? '<option value="best">Best moment</option>' : ''}<option value="whole">Whole clip</option></select>
         <select class="input sm" id="cxShape" aria-label="Shape" style="width:auto">${[['16:9', 'Wide 16:9'], ['9:16', 'Vertical 9:16'], ['1:1', 'Square']].map(([k, l]) => `<option value="${k}" ${(state.cxShape || '16:9') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button class="btn sm primary" id="cxGo" ${c.status === 'analyzed' ? '' : 'disabled'}>Export</button></div>
-      <span class="dim" id="cxOut" style="font-size:12px;overflow-wrap:anywhere">${state.cxBusy?.[c.id] ? 'Exporting…' : 'A new 1080p video file in Clips inside your Stories folder. The original is not changed.'}</span></div>`;
+      <span class="dim" id="cxOut" style="font-size:12px;overflow-wrap:anywhere">${state.cxBusy?.[c.id] ? 'Exporting…' : 'A new 1080p video file in Clips inside the folder your videos are saved to. The original is not changed.'}</span></div>`;
   state.cxDone ||= {}; state.cxBusy ||= {};
   const cxShown = (r) => { const o = $('#cxOut'); if (!o) return; o.innerHTML = `Saved ${r.seconds} s to <span class="mono">${esc(r.path)}</span> <button class="btn ghost sm" id="cxShow">Show file</button>`; $('#cxShow').onclick = () => api('/exports/reveal', { method: 'POST', body: { path: r.path } }).catch((err) => toast(err.message)); };
   if (state.cxDone[c.id]) cxShown(state.cxDone[c.id]);
@@ -1433,7 +1433,7 @@ async function albumsDialog() {
     $$('[data-p]', body).forEach((b) => (b.onclick = () => { const id = +b.dataset.p; if (on.has(id)) on.delete(id); else on.add(id); b.classList.toggle('on', on.has(id)); b.setAttribute('aria-pressed', on.has(id)); say(); }));
     $('[data-make]', body).onclick = async (ev) => {
       ev.target.disabled = true;
-      try { await api('/photos/albums/video', { method: 'POST', body: { ids: a.picks.filter((id) => on.has(id)), title: $('[data-title]', body).value, music: $('[data-music]', body).value, shutter: $('[data-shutter]', body).checked, hold: +$('[data-hold]', body).value || null, aspect: $('[data-aspect]', body).value || null } }); toast('Making the video. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); ev.target.disabled = false; }
+      try { await api('/photos/albums/video', { method: 'POST', body: { ids: a.picks.filter((id) => on.has(id)), title: $('[data-title]', body).value, music: $('[data-music]', body).value, shutter: $('[data-shutter]', body).checked, hold: +$('[data-hold]', body).value || null, aspect: $('[data-aspect]', body).value || null } }); toast('Making the video. It appears on the Videos screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); ev.target.disabled = false; }
     };
   };
   list();
@@ -1481,7 +1481,7 @@ function lengthDialog(id, now, title, onDraft) {   // onDraft: the editor takes 
   go.onclick = async () => {
     go.disabled = true;
     if (onDraft) { try { const d = await api(`/stories/${id}/length`, { method: 'POST', body: { draft: true, seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked, ...($('[data-side]', bg).value === 'days' ? { since: $('[data-since]', bg).value || null, until: $('[data-until]', bg).value || null } : { side: $('[data-side]', bg).value }) } }); close(); onDraft(d); } catch (e) { toast(e.message); go.disabled = false; } return; }
-    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked, ...($('[data-side]', bg).value === 'days' ? { since: $('[data-since]', bg).value || null, until: $('[data-until]', bg).value || null } : { side: $('[data-side]', bg).value }) } }); toast('Cutting the new version. It appears on the Stories screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
+    try { await api(`/stories/${id}/length`, { method: 'POST', body: { seconds: +r.value, hours: +$('[data-hours]', bg).value, wider: $('[data-wider]', bg).checked, ...($('[data-side]', bg).value === 'days' ? { since: $('[data-since]', bg).value || null, until: $('[data-until]', bg).value || null } : { side: $('[data-side]', bg).value }) } }); toast('Cutting the new version. It appears on the Videos screen when it is done.'); pollJobs(true); close(); } catch (e) { toast(e.message); go.disabled = false; }
   };
   show(); r.focus();
 }
@@ -1505,7 +1505,7 @@ function freshDialog(id, title, onDraft) {   // onDraft: the editor takes the ne
   bg.onclick = (e) => { if (e.target === bg) close(); };
   $('[data-ok]', bg).onclick = async () => {
     if (onDraft) { try { const d = await api(`/stories/${id}/refresh`, { method: 'POST', body: { draft: true, how: $('[name="fr"]:checked', bg).value, hours: +$('[data-h]', bg).value } }); close(); onDraft(d); } catch (e) { toast(e.message); } return; }
-    try { await api(`/stories/${id}/refresh`, { method: 'POST', body: { how: $('[name="fr"]:checked', bg).value, hours: +$('[data-h]', bg).value } }); close(); toast('Making a fresh version. It appears on the Stories screen when it is done.'); pollJobs(true); }
+    try { await api(`/stories/${id}/refresh`, { method: 'POST', body: { how: $('[name="fr"]:checked', bg).value, hours: +$('[data-h]', bg).value } }); close(); toast('Making a fresh version. It appears on the Videos screen when it is done.'); pollJobs(true); }
     catch (e) { toast(e.message); }
   };
 }
@@ -1529,7 +1529,7 @@ function touchDialog(id, title, now = {}) {
   $('[data-cancel]', bg).onclick = close;
   bg.onclick = (e) => { if (e.target === bg) close(); };
   $('[data-ok]', bg).onclick = async () => {
-    try { await api(`/stories/${id}/touchup`, { method: 'POST', body: { mood, bars: $('[data-bars]', bg).checked, even: $('[data-even]', bg).checked } }); close(); toast('Touching it up. The new version appears on the Stories screen when it is done.'); pollJobs(true); }
+    try { await api(`/stories/${id}/touchup`, { method: 'POST', body: { mood, bars: $('[data-bars]', bg).checked, even: $('[data-even]', bg).checked } }); close(); toast('Touching it up. The new version appears on the Videos screen when it is done.'); pollJobs(true); }
     catch (e) { toast(e.message); }
   };
 }
@@ -1541,6 +1541,8 @@ async function exportResolve(id) {
 function packPanel(s) {
   const p = s.pack;
   if (!p) return '';
+  // the new menu keeps posting on Publish: a video card only says its words are ready and links there
+  if (document.body.classList.contains('lay-new')) return `<div class="pack-line"><span class="dim">Title, caption and hashtags are written${(p.fits || []).length ? ` · fits ${esc(p.fits.join(', '))}` : ''}</span><a class="btn sm" href="#approve" data-pub="${s.id}" title="The words, the thumbnail, the export for upload and the schedule are on Publish">Publish…</a></div>`;
   const links = [...new Map((p.fits || []).map((f) => POST_LINKS[f]).filter(Boolean).map((l) => [l[1], l])).values()];
   return `<div class="pack" data-pack="${s.id}">
     <div class="row-sw"><span class="eyebrow">Ready to post</span><span class="scenes">${(p.fits || []).map((f) => `<span class="chip good">${esc(f)}</span>`).join('')}</span></div>
@@ -1555,7 +1557,7 @@ function packPanel(s) {
     <div class="th-make" data-thbox hidden></div>
     <div class="dim" style="font-size:11.5px">Written by ${esc(p.writer === 'template' ? 'a simple template' : p.writer)}</div>
     <div class="pack-go">
-      <button class="btn sm primary" data-kit title="Puts the video (named after its title), the thumbnail, the description with hashtags, and the subtitles file if the story has a script, in one folder and opens it. Drag the video from there onto the upload page. Nothing is uploaded by the app.">Export for upload</button>
+      <button class="btn sm primary" data-kit title="Puts the video (named after its title), the thumbnail, the description with hashtags, and the subtitles file if the video has a script, in one folder and opens it. Drag the video from there onto the upload page. Nothing is uploaded by the app.">Export for upload</button>
       <button class="btn sm" data-save title="Keeps your title, caption and hashtags">Save wording</button>
       <button class="btn sm" data-copy>Copy caption</button>
       ${links.map((l) => `<a class="btn sm" href="${l[1]}" target="_blank" rel="noopener" data-post title="Opens the page in your browser. You upload the file yourself.">${l[0]}</a>`).join('')}
@@ -1643,8 +1645,9 @@ async function thumbMaker(el, id, title) {
         const p = await api(`/stories/${id}/thumbnail`, { method: 'POST', body: { title: t.title, style: t.style, place: t.place, at: o.frames[t.pick]?.at ?? null, font: t.font || null } });
         const s = state.stories.find((x) => x.id === +id); if (s) s.pack = p;
         let img = $('.pack-thumb', el);
-        if (!img) { img = document.createElement('img'); img.className = `pack-thumb r${(s?.aspect || '16:9').replace(':', 'x')}`; img.alt = 'Thumbnail'; $('.pack-th', el).prepend(img); }
-        img.src = `/api/stories/${id}/thumbnail?v=${Date.now()}`;
+        el.dispatchEvent(new CustomEvent('thumb'));
+        if (!img && $('.pack-th', el)) { img = document.createElement('img'); img.className = `pack-thumb r${(s?.aspect || '16:9').replace(':', 'x')}`; img.alt = 'Thumbnail'; $('.pack-th', el).prepend(img); }
+        if (img) img.src = `/api/stories/${id}/thumbnail?v=${Date.now()}`;
         toast('Thumbnail saved beside the video as a .jpg');
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;
@@ -1677,7 +1680,7 @@ async function recutPanel(v, id) {
     </div>
     ${track || songs.length ? '' : '<span class="dim" style="font-size:12.5px">The music library is empty, so there is no beat to follow. Add songs on the Music screen first.</span>'}
     <div class="row-sw"><span>${track ? '<button class="btn sm" data-rt>Tap the cuts on this song…</button>' : ''}</span><span style="display:flex;gap:6px"><button class="btn sm ghost" data-rx>Close</button><button class="btn sm primary" data-rg>Render new version</button></span></div>
-    <span class="dim" style="font-size:12px">Same clips, order and song. The new version is saved as a new story; this one is kept.</span>`;
+    <span class="dim" style="font-size:12px">Same clips, order and song. The new version is saved as a new video; this one is kept.</span>`;
   $('[data-rs]', box).onchange = (ev) => (t.sync = ev.target.value);
   if (songs.length) songFinder($('[data-rk]', box));
   $('[data-rk]', box).onchange = (ev) => { t.song = ev.target.value; if ($('[data-rt]', box)) $('[data-rt]', box).disabled = t.song !== ''; };
@@ -1688,7 +1691,7 @@ async function recutPanel(v, id) {
 }
 async function recut(id, sync, shutter, btn, track_id = null) {
   if (btn) btn.disabled = true;
-  try { await api(`/stories/${id}/recut`, { method: 'POST', body: { sync, shutter, track_id } }); toast('Rendering the new version. It appears on the Stories screen when it is done.'); pollJobs(true); return true; }
+  try { await api(`/stories/${id}/recut`, { method: 'POST', body: { sync, shutter, track_id } }); toast('Rendering the new version. It appears on the Videos screen when it is done.'); pollJobs(true); return true; }
   catch (e) { toast(e.message); if (btn) btn.disabled = false; return false; }
 }
 
@@ -1698,7 +1701,7 @@ function stylePanel() {
   const p = st.profile;
   const mine = st.mode === 'mine' && p;
   return `<div class="panel pad stack" id="stylePanel">
-    <div class="head"><div class="t"><h2>Editing style</h2><span class="dim" style="font-size:12.5px">${mine ? 'New stories follow how you cut your own videos.' : 'New stories use the tool’s recommended cut.'} A typed request still wins where it is specific.</span></div>
+    <div class="head"><div class="t"><h2>Editing style</h2><span class="dim" style="font-size:12.5px">${mine ? 'New videos follow how you cut your own videos.' : 'New videos use the tool’s recommended cut.'} A typed request still wins where it is specific.</span></div>
       <div class="seg" id="modeSeg"><button data-m="recommended" class="${mine ? '' : 'on'}">Recommended</button><button data-m="mine" class="${mine ? 'on' : ''}" ${p ? '' : 'disabled title="Learn your style first"'}>My style</button></div></div>
     ${p ? `<div class="scenes"><span class="dim" style="font-size:12px">Learned from ${plural(p.videos, 'video')} · ${p.shots_measured} shots:</span>${p.summary.map((x) => `<span class="chip ${mine ? 'amber' : ''}">${esc(x)}</span>`).join('')}</div>` : '<span class="dim" style="font-size:12.5px">Point this at a folder of videos you have already finished. It measures how long you hold shots, how you open and close, whether your cuts keep time with the music, your usual length and format, and your colour. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos.</span>'}
     <div data-jobs="style" hidden></div>
@@ -1734,32 +1737,32 @@ render.stories = () => {
         ${(s.notes || []).map((n) => `<div class="dim" style="font-size:12px">${esc(n)}</div>`).join('')}
         <div class="scenes">${s.scenes.map((sc, i) => `<button class="chip" data-seek="${s.id}" data-t="${sc.start}" title="Jump to this scene">${i + 1} · ${esc(sc.label)}</button>`).join('')}</div>
         ${s.exists ? packPanel(s) : ''}
-        ${s.draft ? `<div class="draft-row"><span class="dim">The app made this on its own.</span><button class="btn sm primary" data-keep="${s.id}">Keep</button><button class="btn sm" data-forget="${s.id}" title="Takes it off the list. The video file stays in your Stories folder.">Discard</button></div>` : ''}
+        ${s.draft ? `<div class="draft-row"><span class="dim">The app made this on its own.</span><button class="btn sm primary" data-keep="${s.id}">Keep</button><button class="btn sm" data-forget="${s.id}" title="Takes it off the list. The video file stays in the folder your videos are saved to.">Discard</button></div>` : ''}
         <div class="st-path mono dim" title="${esc(s.path)}"><bdo dir="ltr">${esc(s.path)}</bdo></div>
         <div class="th-make" data-recutbox="${s.id}" hidden></div>
         <div class="st-btns"><a class="btn sm" href="#editor/${s.id}/cut" title="Opens the editor with the song ready to play: tap where each cut goes and the app fills the cuts with footage, bringing in more from around that time if needed. You can change the song there too.">Recut to the song</a><button class="btn sm" data-recut="${s.id}" title="Make this video again with a different song, or with the cuts following the music differently, without opening the editor">Quick recut</button><button class="btn sm key" data-touch="${s.id}" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars">Touch up</button><button class="btn sm key" data-fresh="${s.id}" title="A fresh version with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed.">Regenerate</button><button class="btn sm key" data-length="${s.id}" data-now="${s.duration}" title="Make it longer with more footage from around that time, or shorter by leaving out the weakest shots. Pick the length on a slider.">Extend / shorten</button><a class="btn sm key" href="#editor/${s.id}">Open in the editor</a><a class="btn sm" href="#script/${s.id}" title="Narration, subtitles and voiceover">Script</a><button class="btn sm" data-resolve="${s.id}" title="Saves a timeline file beside the video. DaVinci Resolve (and Premiere Pro) open it with your original clips, the cuts, the speed changes and the music on its own track, so you can keep editing there.">Export to Resolve</button><button class="btn sm key" data-reveal="${s.id}" title="Opens the video in Explorer or Finder, and the folders holding the clips it was cut from, with the first clip of each selected">Show files and sources</button><button class="btn ghost sm" data-forget="${s.id}" title="Removes it from this list. The video file is kept.">Remove</button></div>
-        ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this story, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
+        ${s.videos ? `<div class="more-row"><span class="dim">Add more from around that time:</span>${[['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']].map(([k, l]) => `<button class="btn ghost sm" data-more-sort="${k}" data-sid="${s.id}" title="Makes a new version with up to 3 more of the best unused ${l.toLowerCase()} clips shot within 6 hours of this video, each set where it belongs in time. This version stays.">+ ${l}</button>`).join('')}</div>` : ''}
       </div>
     </div>`).join('');
   const rows = state.shoots.map((s) => {
     const n = every.filter((x) => x.shoot_id === s.id).length;
     const usable = s.keep + s.review + s.photos;
     const mixable = s.clips > 0 && s.photos > 0;
-    const working = busy.has(`Story · ${s.name}`);
+    const working = busy.has(`Video · ${s.name}`);
     return `<div class="card-detect">
       <div class="ico">${ICON.film}</div>
-      <div class="txt"><b>${esc(s.name)}</b><small>${fmtDate(s.started_at)} · ${plural(s.keep, 'keeper')}${s.review ? ` · ${plural(s.review, 'close call')}` : ''}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}${s.pending ? ` · ${s.pending} still analyzing` : ''}${n ? ` · ${plural(n, 'story', 'stories')} made` : ''}</small></div>
+      <div class="txt"><b>${esc(s.name)}</b><small>${fmtDate(s.started_at)} · ${plural(s.keep, 'keeper')}${s.review ? ` · ${plural(s.review, 'close call')}` : ''}${s.photos ? ` · ${plural(s.photos, 'photo')}` : ''}${s.pending ? ` · ${s.pending} still analyzing` : ''}${n ? ` · ${plural(n, 'video', 'videos')} made` : ''}</small></div>
       <a class="btn ghost sm" href="#review/${s.id}">Review clips</a>
-      ${mixable ? `<select class="input sm" data-use="${s.id}" aria-label="What the story is made of" style="width:auto" title="This shoot has film and photos. Video and photos sets the photos between the clips: film, a photo of the place, back to film."><option value="">Film and photos as they come</option><option value="both">Video and photos, woven</option><option value="video">Video only</option><option value="photos">Photos only</option></select>` : ''}
-      <button class="btn" data-story="${s.id}" ${usable && !s.pending && !working ? '' : 'disabled'}>${working ? 'Cutting…' : n ? 'Build again' : 'Build story'}</button>
+      ${mixable ? `<select class="input sm" data-use="${s.id}" aria-label="What the video is made of" style="width:auto" title="This shoot has film and photos. Video and photos sets the photos between the clips: film, a photo of the place, back to film."><option value="">Film and photos as they come</option><option value="both">Video and photos, woven</option><option value="video">Video only</option><option value="photos">Photos only</option></select>` : ''}
+      <button class="btn" data-story="${s.id}" ${usable && !s.pending && !working ? '' : 'disabled'}>${working ? 'Cutting…' : n ? 'Build again' : 'Build video'}</button>
     </div>`;
   }).join('');
   const helpers = !ps ? '' : `
     <span>${ps.model ? `Requests are read by <b>${esc(ps.model)}</b>, running on this PC.` : 'Requests are read by built-in rules. For free-form wording, install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> and one model; it is free and runs on this PC.'}</span>
     <span>${ps.vision.ready ? 'Content search is on: you can ask for what is in the shot, like “the waves” or “no people”.' : ps.vision.packages ? `Content search is off. <button class="btn sm" id="visionOn">Turn on (one ${ps.vision.download_mb} MB download)</button>` : esc(ps.vision.why || 'Content search is not available.')}</span>`;
   v.innerHTML = `
-    <div class="head"><div class="t"><span class="eyebrow">${state.skind || state.ssong != null ? `${made.length} of ` : ''}${plural(every.length, 'story', 'stories')}</span><h1>Stories</h1></div>
-      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${state.smarked.size ? `<span class="bulk" style="margin:0"><b>${state.smarked.size} selected</b><button class="btn sm primary" id="selResolve">Export these to Resolve</button><button class="btn sm" id="selForget" title="Removes them from this list. The video files are kept.">Remove from the list</button><button class="btn sm ghost" id="selClear">Clear</button></span>` : made.length > 1 ? '<span class="dim" style="font-size:12px">Ctrl-click a card to select it, Shift-click for everything in between</span>' : ''}${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'story', 'stories')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes stories from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
+    <div class="head"><div class="t"><span class="eyebrow">${state.skind || state.ssong != null ? `${made.length} of ` : ''}${plural(every.length, 'video', 'videos')}</span><h1>Videos</h1></div>
+      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${state.smarked.size ? `<span class="bulk" style="margin:0"><b>${state.smarked.size} selected</b><button class="btn sm primary" id="selResolve">Export these to Resolve</button><button class="btn sm" id="selForget" title="Removes them from this list. The video files are kept.">Remove from the list</button><button class="btn sm ghost" id="selClear">Clear</button></span>` : made.length > 1 ? '<span class="dim" style="font-size:12px">Ctrl-click a card to select it, Shift-click for everything in between</span>' : ''}${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'video', 'videos')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes videos from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
@@ -1768,11 +1771,11 @@ render.stories = () => {
       <div class="dim stack" style="font-size:12px;gap:4px">${helpers}</div>
     </div>` : ''}
     ${stylePanel()}
-    <div class="ai-note">${ICON.spark}<span>A story is one video per shoot. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every story comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
+    <div class="ai-note">${ICON.spark}<span>Each shoot gets one video. Scenes follow the order you shot them, split by breaks in time and changes of place. Rejected clips and weaker duplicate takes are left out, and each clip gives its best moment. Every video comes with a thumbnail, title, caption and hashtags to review. Nothing is posted for you.</span></div>
     ${every.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><select class="input" id="sSong" aria-label="Show only the videos that use a song" style="width:auto;max-width:300px"><option value="\u0000">Any song</option>${Object.keys(songCount).sort((a, b) => (a === '') - (b === '') || a.localeCompare(b)).map((t) => `<option value="${esc(t)}" ${state.ssong === t ? 'selected' : ''}>${t ? esc(t) : 'No music'} (${songCount[t]})</option>`).join('')}</select><div class="seg" id="sKinds"><button data-k="" class="${state.skind ? '' : 'on'}">All <span class="mono dim">${every.length}</span></button>${Object.entries(KINDS).map(([k, l]) => `<button data-k="${k}" class="${state.skind === k ? 'on' : ''}" ${every.some((s) => s.made_of === k) ? '' : 'disabled'}>${l} <span class="mono dim">${every.filter((s) => s.made_of === k).length}</span></button>`).join('')}</div>
       <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-left:auto">Order<select class="input sm" id="sSort" style="width:auto">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${(state.ssort || 'newest') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>` : ''}
     ${nDrafts ? `<div class="grp-tabs in"><a class="${state.sdraft ? '' : 'on'}" href="#stories" data-sdraft="0">Finished (${every.length - nDrafts})</a><a class="${state.sdraft ? 'on' : ''}" href="#stories" data-sdraft="1">Drafts (${nDrafts})</a><span class="dim" style="font-size:12.5px">${state.sdraft ? 'Videos the app made on its own wait here until you keep or discard them.' : ''}</span></div>` : ''}
-    ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No stories yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
+    ${made.length ? `<div class="stories">${cards}</div>` : `<div class="empty"><b>No videos yet</b><span>Index a drive or import a card from the Studio screen, then describe an edit above or build one from a shoot below.</span></div>`}
     ${state.shoots.length ? `<div class="stack"><div class="head"><h2>Build the standard cut</h2></div>${rows}</div>` : ''}`;
 
   const text = $('#askText', v);
@@ -1790,7 +1793,7 @@ render.stories = () => {
     $('#askGo', v).onclick = () => startStory(+$('#askShoot', v).value, text.value);
     if ($('#visionOn', v)) $('#visionOn', v).onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); toast('Downloading the image model. This happens once.'); pollJobs(true); } catch (err) { toast(err.message); } };
   }
-  $$('#modeSeg button', v).forEach((b) => (b.onclick = async () => { await api('/config', { method: 'PUT', body: { story_mode: b.dataset.m } }); state.style.mode = b.dataset.m; render.stories(); toast(b.dataset.m === 'mine' ? 'New stories will follow your style' : 'New stories will use the recommended cut'); }));
+  $$('#modeSeg button', v).forEach((b) => (b.onclick = async () => { await api('/config', { method: 'PUT', body: { story_mode: b.dataset.m } }); state.style.mode = b.dataset.m; render.stories(); toast(b.dataset.m === 'mine' ? 'New videos will follow your style' : 'New videos will use the recommended cut'); }));
   if ($('#learnStyle', v)) $('#learnStyle', v).onclick = async () => { const p = await pickFolder('Learn from my finished videos', 'Choose the folder with videos you have already edited. They are only read.'); if (!p) return; try { await api('/style/learn', { method: 'POST', body: { path: p } }); toast('Studying your videos: cuts, pacing, music and colour'); pollJobs(true); } catch (e) { toast(e.message); } };
   $$('[data-unlearn]', v).forEach((b) => (b.onclick = async () => { await api(`/style/videos/${b.dataset.unlearn}`, { method: 'DELETE' }); state.style = await api('/style'); render.stories(); }));
   $$('[data-more-sort]', v).forEach((b) => (b.onclick = async () => {
@@ -1815,7 +1818,7 @@ render.stories = () => {
     state.slast = id; getSelection()?.removeAllRanges(); render.stories();
   }));
   if ($('#selResolve')) $('#selResolve').onclick = async () => { try { const r = await api('/stories/timelines', { method: 'POST', body: { ids: [...state.smarked] } }); toast(`${plural(r.timelines, 'timeline')} saved in one project file, and its folder is open. In DaVinci Resolve: File → Import → Timeline.`); } catch (e) { toast(e.message); } };
-  if ($('#selForget')) $('#selForget').onclick = async () => { for (const id of state.smarked) await api(`/stories/${id}`, { method: 'DELETE' }).catch(() => {}); const n = state.smarked.size; state.smarked.clear(); await refreshStories(); render.stories(); toast(`${n} removed from the list. The video files are still in your Stories folder.`); };
+  if ($('#selForget')) $('#selForget').onclick = async () => { for (const id of state.smarked) await api(`/stories/${id}`, { method: 'DELETE' }).catch(() => {}); const n = state.smarked.size; state.smarked.clear(); await refreshStories(); render.stories(); toast(`${n} removed from the list. The video files are still in the folder your videos are saved to.`); };
   if ($('#selClear')) $('#selClear').onclick = () => { state.smarked.clear(); render.stories(); };
   $$('[data-length]', v).forEach((b) => (b.onclick = () => lengthDialog(+b.dataset.length, +b.dataset.now, state.stories.find((x) => x.id === +b.dataset.length)?.title)));
   if ($('#allResolve')) $('#allResolve').onclick = async (ev) => {
@@ -1835,7 +1838,8 @@ render.stories = () => {
   api('/stories/photo-reels').then((r) => { const b = $('#photoReels'); if (b && r.waiting) { b.hidden = false; b.textContent = `Make photo compilations (${plural(r.waiting, 'photo shoot')})`; } }).catch(() => {});
   $$('[data-sdraft]', v).forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); state.sdraft = a.dataset.sdraft === '1'; render.stories(); }));
   $$('[data-keep]', v).forEach((b) => (b.onclick = async () => { try { await api(`/stories/${b.dataset.keep}/keep`, { method: 'POST' }); await refreshStories(); render.stories(); toast('Kept. It is with your finished videos now.'); } catch (e) { toast(e.message); } }));
-  $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in your Stories folder.'); }));
+  $$('[data-forget]', v).forEach((b) => (b.onclick = async () => { await api(`/stories/${b.dataset.forget}`, { method: 'DELETE' }); await refreshStories(); render.stories(); toast('Removed from the list. The video file is still in the folder your videos are saved to.'); }));
+  $$('[data-pub]', v).forEach((a) => (a.onclick = () => { state.postFocus = +a.dataset.pub; }));
   $$('[data-pack]', v).forEach((el) => {
     const id = el.dataset.pack;
     const val = (f) => $(`[data-f="${f}"]`, el).value;
@@ -2010,6 +2014,7 @@ async function drawPlaylists() {
     ${d.songs ? `<div class="stack" id="plFoot" style="gap:8px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-weight:500">Songs added while you were filming</b><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">footage within <select class="input sm" id="plDays" style="width:auto">${[[0, 'the same day'], [1, 'a day'], [3, '3 days'], [7, 'a week'], [14, '2 weeks'], [30, 'a month']].map(([v, l]) => `<option value="${v}" ${+(state.plDays ?? 3) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="plPhotos" ${state.plPhotos === false ? '' : 'checked'}> photos too</label></div><div id="plFootList" class="pl-songs"><span class="dim" style="font-size:12.5px">Looking…</span></div></div>` : ''}
     ${d.songs ? '<div class="stack" id="plWant" style="gap:6px" hidden></div>' : ''}
     <div class="stack" id="plDup" style="gap:6px" hidden></div>
+    <div id="plGone" hidden></div>
     ${d.playlists.map((p) => `<details class="pl"><summary><b style="font-weight:500">${esc(p.name)}</b> <span class="dim">${plural(p.songs.length, 'song')} · ${p.in_library} in your library${p.first ? ` · added ${esc(p.first)}${p.last !== p.first ? ' to ' + esc(p.last) : ''}` : ''}</span></summary>
       <div class="pl-songs">${p.songs.map((s) => `<div class="pl-song"><span class="mono dim">${esc(s.added_on || '')}</span><span><b style="font-weight:500">${esc(s.title)}</b> <span class="dim">${esc(s.artist)}</span></span>${s.track_id ? '<span class="chip good">in your library</span>' : s.link ? `<a class="lnk" href="${esc(s.link)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : '<span class="dim">not in your library</span>'}</div>`).join('')}</div></details>`).join('')}`;
   $('#plImport').onclick = async () => { const p = await pickFolder('Spotify data', 'Choose the folder Spotify\'s data export unpacked to (it holds Playlist1.json), or type the path of the .zip.'); if (!p) return; try { const r = await api('/playlists/import', { method: 'POST', body: { path: p } }); if (r.audio_files && confirm(`Soundify saved ${plural(r.audio_files, 'song file')} in that folder. Add them to the music library too? They are listened to for tempo and mood; nothing in that folder is changed.`)) startMusic(r.audio_folder); toast(`${plural(r.playlists, 'playlist')}, ${plural(r.songs, 'song')}: ${r.in_library} in your music library, ${r.dated} with the day they were added.`); drawPlaylists(); } catch (e) { toast(e.message); } };
@@ -2025,7 +2030,7 @@ async function drawPlaylists() {
       $$('[data-plmake]', box).forEach((b) => (b.onclick = async () => {
         b.disabled = true;
         const pick = $(`[data-plsong="${b.dataset.plmake}"]`, box);
-        try { await api('/playlists/video', { method: 'POST', body: { song: +b.dataset.plmake, days: +(state.plDays ?? 3), photos: state.plPhotos !== false, ...(pick && pick.value ? { track_id: +pick.value } : {}) } }); toast('Making the video. It appears on the Stories screen when it is done.'); pollJobs(true); }
+        try { await api('/playlists/video', { method: 'POST', body: { song: +b.dataset.plmake, days: +(state.plDays ?? 3), photos: state.plPhotos !== false, ...(pick && pick.value ? { track_id: +pick.value } : {}) } }); toast('Making the video. It appears on the Videos screen when it is done.'); pollJobs(true); }
         catch (e) { toast(e.message); }
         b.disabled = false;
       }));
@@ -2045,10 +2050,23 @@ async function drawPlaylists() {
     const box = $('#plDup');
     if (!box || !r.songs.length) return;
     box.hidden = false;
-    box.innerHTML = `<b style="font-weight:500">Songs you have twice</b><span class="dim" style="font-size:12.5px">${plural(r.copies, 'extra copy', 'extra copies')} of ${plural(r.songs.length, 'song')}. Each counts as one song: automatic videos use the first copy, and its date is the first time you added it to any playlist. No file is moved or deleted.</span>
-      ${r.songs.slice(0, 30).map((g) => `<div class="pl-song"><span><b style="font-weight:500">${esc(g.title)}</b><small class="dim" style="display:block">used: ${esc(g.kept)}</small>${g.copies.map((c) => `<small class="dim" style="display:block">copy: ${esc(c.path)}</small>`).join('')}</span><span class="dim" style="font-size:12px;text-align:right">${g.first_added ? `first added ${esc(String(g.first_added).slice(0, 10))}<br>${esc(g.first_playlist || '')}` : 'not on an imported playlist'}</span></div>`).join('')}
+    box.innerHTML = `<b style="font-weight:500">Songs you have twice</b><span class="dim" style="font-size:12.5px">${plural(r.copies, 'extra copy', 'extra copies')} of ${plural(r.songs.length, 'song')}. Each counts as one song: automatic videos use the first copy, and its date is the first time you added it to any playlist.</span>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" id="plDupAll">Remove ${plural(r.copies, 'extra copy', 'extra copies')} from the library</button><span class="dim" style="font-size:12px">Only the library entry goes. The song files stay on disk, untouched, and playlist dates, cut marks and finished videos move to the copy that is kept.</span></div>
+      ${r.songs.slice(0, 30).map((g) => `<div class="pl-song"><span><b style="font-weight:500">${esc(g.title)}</b><small class="dim" style="display:block">used: ${esc(g.kept)}</small>${g.copies.map((c) => `<small class="dim" style="display:block">copy: ${esc(c.path)} <button class="lnk" data-duprm="${c.id}">Remove from library</button></small>`).join('')}</span><span class="dim" style="font-size:12px;text-align:right">${g.first_added ? `first added ${esc(String(g.first_added).slice(0, 10))}<br>${esc(g.first_playlist || '')}` : 'not on an imported playlist'}</span></div>`).join('')}
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" id="plDupWrite" ${r.folder ? '' : 'disabled'}>Write this list into the Soundify folder</button><span class="dim" style="font-size:12px">${r.folder ? `Makes a “duplicates” folder in ${esc(r.folder)} holding duplicates.txt and duplicates.json. A list only.` : 'Read your Soundify folder above once, and the list can be written into it.'}</span></div>`;
+    $('#plDupAll').onclick = async () => {
+      if (!confirm(`Remove ${plural(r.copies, 'extra copy', 'extra copies')} from the music library?\n\nThe song files stay on disk. Only the second entries go, and reading the music folder again will not bring them back.`)) return;
+      try { const d = await api('/music/duplicates/remove', { method: 'POST' }); await refreshTracks(); toast(`${plural(d.removed, 'extra copy', 'extra copies')} removed from the library. The files are still on disk.`); route(); } catch (e) { toast(e.message); }
+    };
+    $$('[data-duprm]', box).forEach((b) => (b.onclick = () => removeSong(+b.dataset.duprm)));
     $('#plDupWrite').onclick = async () => { try { const w = await api('/music/duplicates/write', { method: 'POST', body: {} }); toast(`List written to ${w.folder}`); } catch (e) { toast(e.message); } };
+  }).catch(() => {});
+  api('/music/removed').then((gone) => {
+    const box = $('#plGone');
+    if (!box || !gone.length) return;
+    box.hidden = false;
+    box.innerHTML = `<span class="dim" style="font-size:12.5px">${plural(gone.length, 'song')} taken out of the library (the files are still on disk). <button class="lnk" id="plGoneBack">Let them come back</button></span>`;
+    $('#plGoneBack').onclick = async () => { try { await api('/music/removed/restore', { method: 'POST', body: {} }); toast('They are added again the next time their music folder is read.'); box.hidden = true; } catch (e) { toast(e.message); } };
   }).catch(() => {});
   if ($('#plClear')) $('#plClear').onclick = async () => { try { await api('/playlists', { method: 'DELETE' }); drawPlaylists(); } catch (e) { toast(e.message); } };
 }
@@ -2070,7 +2088,7 @@ async function drawTrackFoot(tid) {
   if ($('[data-footdays]', box)) $('[data-footdays]', box).onchange = (e) => { state.footDays = +e.target.value; drawTrackFoot(tid); };
   $$('[data-footmake]', box).forEach((b) => (b.onclick = async () => {
     b.disabled = true;
-    try { await api('/playlists/video', { method: 'POST', body: { song: +b.dataset.footmake, days, photos: !!$(`[data-footph="${b.dataset.footmake}"]`, box)?.checked, track_id: tid } }); toast('Making the video. It appears on the Stories screen when it is done.'); pollJobs(true); }
+    try { await api('/playlists/video', { method: 'POST', body: { song: +b.dataset.footmake, days, photos: !!$(`[data-footph="${b.dataset.footmake}"]`, box)?.checked, track_id: tid } }); toast('Making the video. It appears on the Videos screen when it is done.'); pollJobs(true); }
     catch (e) { toast(e.message); }
     b.disabled = false;
   }));
@@ -2108,7 +2126,8 @@ function drawTracks() {
       <span class="tempo"><span class="mono" style="font-size:12.5px">${t.bpm ? Math.round(t.bpm) + ' BPM' : '–'}</span>${t.status === 'analyzed' ? `<span class="oct"><button data-tempo="half" data-t="${t.id}" title="Tempo reads too fast? Halve it">½×</button><button data-tempo="double" data-t="${t.id}" title="Tempo reads too slow? Double it">2×</button>${t.bpm_auto != null ? `<button data-tempo="reset" data-t="${t.id}" title="Back to the measured tempo, ${Math.round(t.bpm_auto)} BPM">Reset</button>` : ''}</span>` : ''}</span>
       <span class="mono dim len" style="font-size:12.5px">${fmtDur(t.duration)}</span>
       ${t.status === 'analyzed' ? `<div class="rib">${ribbon(t)}<div class="rib-b"><button class="lnk cutbtn ${state.tapping === t.id ? 'on' : ''}" data-tap="${t.id}" title="Play the song and tap where you want the cuts">${state.tapping === t.id ? 'Close marking' : '✂ Mark cuts'}</button><span class="dim" data-nmarks="${t.id}">${(t.marks || []).length ? plural(t.marks.length, 'cut mark') : ''}</span>${(t.used || []).length ? `<span class="dim usedin" title="${esc(t.used.map((u) => `${u.title}: ${fmtDur(u.start)} to ${fmtDur(u.end)}`).join('\n'))}">[ ] used in ${plural(t.used.length, 'video')}</span>` : ''}</div></div>` : '<span></span>'}
-    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again.</span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use.</span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' && t.foot ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song · ${t.foot.videos || t.foot.photos ? [t.foot.videos ? plural(t.foot.videos, 'video') : '', t.foot.photos ? plural(t.foot.photos, 'photo') : ''].filter(Boolean).join(', ') : 'none within 3 days, some within a month'}</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+    </div>${state.tapping === t.id ? tapPanel(t) : ''}${t.missing ? '<div class="trk-used"><span class="dim" style="font-size:12.5px;color:var(--bad)">This song’s file is no longer where it was. It is left out of the song menus until its folder is added again. <button class="lnk" data-rmsong="' + t.id + '">Remove from the library</button></span></div>' : ''}${t.dup_of ? `<div class="trk-used"><span class="dim" style="font-size:12.5px">A second copy of “${esc(state.tracks.find((x) => x.id === t.dup_of)?.title || 'another song')}”. The first copy is the one automatic videos use. <button class="lnk" data-rmsong="${t.id}">Remove this copy from the library</button></span></div>` : ''}${usedPanel(t)}${t.status === 'analyzed' && t.foot ? `<div class="trk-used ${state.trackFoot === t.id ? 'open' : ''}"><button class="lnk" data-foot="${t.id}" aria-expanded="${state.trackFoot === t.id}">${state.trackFoot === t.id ? '▾' : '▸'} Footage to edit to this song · ${t.foot.videos || t.foot.photos ? [t.foot.videos ? plural(t.foot.videos, 'video') : '', t.foot.photos ? plural(t.foot.photos, 'photo') : ''].filter(Boolean).join(', ') : 'none within 3 days, some within a month'}</button>${state.trackFoot === t.id ? `<div data-footbox="${t.id}"><span class="dim" style="font-size:12.5px">Looking…</span></div>` : ''}</div>` : ''}`).join('');
+  $$('[data-rmsong]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); removeSong(+b.dataset.rmsong); }));
   $$('[data-foot]', el).forEach((b) => (b.onclick = () => { state.trackFoot = state.trackFoot === +b.dataset.foot ? null : +b.dataset.foot; drawTracks(); }));
   // a click anywhere on a song's row (not on one of its buttons) opens or closes everything under it
   $$('.trk.has-more', el).forEach((row) => (row.onclick = (ev) => {
@@ -2161,7 +2180,7 @@ async function drawSfx() {
   const part = (title, list) => list.length ? `<span class="eyebrow" style="flex-basis:100%">${title}</span>${list.map(row).join('')}` : '';
   $('#sfxList').innerHTML = part('Atmosphere · plays under a stretch of the video', lib.sounds.filter((x) => x.kind === 'ambience' && !x.own)) +
     part('Transitions and accents · one sound at one moment', lib.sounds.filter((x) => x.kind === 'oneshot' && !x.own)) + part('Your own files', own) +
-    `<span class="dim" style="font-size:12px;flex-basis:100%">The built-in sounds are made in the app from noise and simple tones, so they are plain and free to use anywhere. To use your own recordings, choose a folder of sound files in <a href="#settings">Settings</a>${lib.folder ? ` (now: <span class="mono">${esc(lib.folder)}</span>)` : ''}. Add effects to a video in the editor, or let the app place them: tick it when you make a video, or turn it on for every story in Settings.</span>`;
+    `<span class="dim" style="font-size:12px;flex-basis:100%">The built-in sounds are made in the app from noise and simple tones, so they are plain and free to use anywhere. To use your own recordings, choose a folder of sound files in <a href="#settings">Settings</a>${lib.folder ? ` (now: <span class="mono">${esc(lib.folder)}</span>)` : ''}. Add effects to a video in the editor, or let the app place them: tick it when you make a video, or turn it on for every video in Settings.</span>`;
   $$('#sfxList [data-sfx]').forEach((b) => (b.onclick = () => {
     const on = b.classList.contains('on');
     $$('#sfxList [data-sfx]').forEach((o) => { o.classList.remove('on'); o.textContent = '▶'; });
@@ -2204,7 +2223,7 @@ function tapPanel(t) {
       <button class="btn sm" id="tapDone">Done</button>
       ${state.tapReturn ? `<button class="btn sm primary" id="tapRecut">Recut “${esc(state.tapReturn.title)}” on these marks</button>` : ''}
     </div>
-    <span class="dim" style="font-size:12.5px">To cut a video on these marks, choose <b style="font-weight:500">On my marks</b> under “How cuts follow the music” when you make it (Find &amp; build, the editor, or Settings for every story).</span>
+    <span class="dim" style="font-size:12.5px">To cut a video on these marks, choose <b style="font-weight:500">On my marks</b> under “How cuts follow the music” when you make it (Find &amp; build, the editor, or Settings for every video).</span>
   </div>`;
 }
 function drawMarks() {
@@ -2320,39 +2339,39 @@ render.settings = () => {
       ${sw('swVerify', c.verify_copies, 'Verify every copy', 'Re-reads each copied file and compares it with the card. Slower, but you can trust the backup.')}
       ${sw('swProxy', c.make_proxies, 'Make preview files', 'Small 540p copies for smooth playback while reviewing. Uses your NVIDIA GPU when available. Turning this off makes analysis much faster; clips then play from the original files while reviewing.')}
       <div class="field"><label for="anWorkers">Files analyzed at the same time</label><select class="input" id="anWorkers" style="max-width:260px">${[[0, 'Automatic (from this computer’s processor)'], [1, '1 (slowest, lightest on the PC)'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8']].map(([k, n]) => `<option value="${k}" ${(c.analyze_workers || 0) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-      <div class="field"><label for="stMix">Which devices a story takes its film from</label>${mixHtml('stMix', c.story_mix || { mode: 'auto' })}<span class="dim" style="font-size:12px">Used when the app chooses the clips: stories made while indexing, <i>Build story</i> and <i>Describe the edit</i>. A video you make from clips you picked yourself uses what you picked, unless you choose a mix there.</span></div>
-      <div class="field"><label for="idxUse">Stories made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['photos', 'Photos only'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Stories screen.</span></div>
+      <div class="field"><label for="stMix">Which devices a video takes its film from</label>${mixHtml('stMix', c.story_mix || { mode: 'auto' })}<span class="dim" style="font-size:12px">Used when the app chooses the clips: videos made while indexing, <i>Build video</i> and <i>Describe the edit</i>. A video you make from clips you picked yourself uses what you picked, unless you choose a mix there.</span></div>
+      <div class="field"><label for="idxUse">Videos made while indexing are cut from</label><select class="input" id="idxUse" style="max-width:420px">${[['video', 'Video only'], ['both', 'Video with photos set between the clips'], ['photos', 'Photos only'], ['asis', 'Film and photos as they come']].map(([k, l]) => `<option value="${k}" ${(c.index_story_use || 'video') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="dim" style="font-size:12px">You can still build any shoot the other ways from the Videos screen.</span></div>
       ${sw('swSpeed', c.story_speed, 'Slow motion and speed-ups where a shot suits them', 'In automatic cuts: at most one shot in four is slowed, and only footage filmed at 50 frames a second or more, so it stays smooth. Long steady moves (a drone pass, a walk) play at double speed. A shot whose speed changes plays without its own sound.')}
-      ${sw('swShapes', c.story_split_shapes !== false, 'A vertical video from vertical footage', 'When stories are made automatically and a shoot holds both, the horizontal clips make the wide video and the clips filmed upright make their own vertical one for phones and reels. Off: everything goes into one wide video, with bars beside the upright clips.')}
+      ${sw('swShapes', c.story_split_shapes !== false, 'A vertical video from vertical footage', 'When videos are made automatically and a shoot holds both, the horizontal clips make the wide video and the clips filmed upright make their own vertical one for phones and reels. Off: everything goes into one wide video, with bars beside the upright clips.')}
       ${sw('swArc', c.story_arc !== false, 'Shape each video as a story', 'Each scene opens on a wide or aerial shot when it has one, wide, people and close shots alternate instead of standing three in a row, and the video ends on people walking away when the last scene has such a shot. Scenes stay in the order they were filmed and no shot moves more than a quarter of an hour, so the light and the time of day stay together.')}
       ${sw('swMoves', c.story_moves !== false, 'Cut on matching camera moves', 'When one shot ends on a quick pan or tilt and another starts on one the same way, they are set together and cut in the middle of the move, so the two read as one sweep. Inside a scene a shot may move a few places to sit after its partner.')}
       <div id="movesWait" class="dim" style="font-size:12.5px" hidden></div>
       ${sw('swVariety', c.story_variety !== false, 'Vary the shots in an automatic cut', 'No two shots that look alike side by side, and no two drone shots in a row: one swaps places with a later shot of the same scene, and the same shot taken twice is used once. Videos made from clips you picked are left as picked.')}
-      ${sw('swPhotoStories', c.index_photo_stories, 'Make photo compilations while indexing', 'Off: indexing makes stories from film only, and shoots that hold only photos wait for the “Make photo compilations” button on the Stories screen.')}
-      <div class="field"><label for="shakeRule">Judge shake in video clips by</label><select class="input" id="shakeRule" style="max-width:420px"><option value="best" ${(c.shake_rule || 'best') === 'best' ? 'selected' : ''}>The best moment only (run-and-gun: move, settle, stop)</option><option value="whole" ${c.shake_rule === 'whole' ? 'selected' : ''}>The whole clip</option></select><span class="dim" style="font-size:12px">With “best moment”, a clip that shakes on the way in is kept if it settles for a couple of seconds, and that settled part is what stories use. Changing this re-scores every clip in a few seconds; your own Keep and Reject calls stay.</span></div>
+      ${sw('swPhotoStories', c.index_photo_stories, 'Make photo compilations while indexing', 'Off: indexing makes videos from film only, and shoots that hold only photos wait for the “Make photo compilations” button on the Videos screen.')}
+      <div class="field"><label for="shakeRule">Judge shake in video clips by</label><select class="input" id="shakeRule" style="max-width:420px"><option value="best" ${(c.shake_rule || 'best') === 'best' ? 'selected' : ''}>The best moment only (run-and-gun: move, settle, stop)</option><option value="whole" ${c.shake_rule === 'whole' ? 'selected' : ''}>The whole clip</option></select><span class="dim" style="font-size:12px">With “best moment”, a clip that shakes on the way in is kept if it settles for a couple of seconds, and that settled part is what videos use. Changing this re-scores every clip in a few seconds; your own Keep and Reject calls stay.</span></div>
       <div class="row-sw"><span><b style="font-weight:500">Camera names</b><br><span class="dim" style="font-size:12px">Looks again at which DJI device made each file (drone, action camera…), for drives that are connected. Names you corrected yourself are kept.</span></span><button class="btn sm" id="camRecheck">Check cameras again</button></div>
       <div data-jobs="cameras" hidden></div>
       <div class="field"><label for="gap">Start a new shoot after a break of (hours)</label><input class="input" id="gap" type="number" min="1" max="72" step="1" value="${c.shoot_gap_hours ?? 6}" style="max-width:120px"></div>
       <div class="sep"></div>
-      <h2>Drives and stories</h2>
-      ${sw('swAuto', c.auto_drive_stories, 'Build stories when a drive is plugged in', 'While this app is running, a newly connected drive is indexed where it sits, every clip is scored and a story is cut for each shoot. The drive is only read: nothing on it is copied, moved, renamed or deleted.')}
-      <div class="field"><label for="storyRoot">Stories folder: where finished videos are saved (on this PC, never on the footage drive)</label><div class="row-in"><input class="input mono" id="storyRoot" value="${esc(c.stories_root)}"><button class="btn" data-browse="storyRoot">Browse…</button></div></div>
+      <h2>Drives and videos</h2>
+      ${sw('swAuto', c.auto_drive_stories, 'Build videos when a drive is plugged in', 'While this app is running, a newly connected drive is indexed where it sits, every clip is scored and a video is cut for each shoot. The drive is only read: nothing on it is copied, moved, renamed or deleted.')}
+      <div class="field"><label for="storyRoot">Videos folder: where finished videos are saved (on this PC, never on the footage drive)</label><div class="row-in"><input class="input mono" id="storyRoot" value="${esc(c.stories_root)}"><button class="btn" data-browse="storyRoot">Browse…</button></div></div>
       <div class="field"><label for="photoRoot">Photos folder: where edited photos are exported (on this PC)</label><div class="row-in"><input class="input mono" id="photoRoot" value="${esc(c.photos_root)}"><button class="btn" data-browse="photoRoot">Browse…</button></div></div>
-      ${sw('swMusic', c.story_music, 'Add music to stories', 'Uses a song from your music library, cuts on its beats and keeps the camera sound quietly underneath.')}
+      ${sw('swMusic', c.story_music, 'Add music to videos', 'Uses a song from your music library, cuts on its beats and keeps the camera sound quietly underneath.')}
       <div class="field"><label for="musicSync">How cuts follow the music</label><select class="input" id="musicSync" style="max-width:520px">
         ${SYNCS.map(([k, n, about]) => `<option value="${k}" ${c.music_sync === k ? 'selected' : ''}>${n}: ${about}</option>`).join('')}</select></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
         <div class="field"><label for="musicIn">The music comes in</label><select class="input" id="musicIn">${MUSIC_IN.map(([k, n]) => `<option value="${k}" ${(c.music_in || 'quick') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="musicOut">The music goes out</label><select class="input" id="musicOut">${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${(c.music_out || 'soft') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-        <div class="field"><label for="storyWords">Words on the picture</label><select class="input" id="storyWords" title="For stories made automatically. They come in on a cut or a beat and go out a few beats later.">${[['none', 'None'], ['title', 'The title over the opening shot'], ['stamps', 'Place and date in the corner as each scene opens'], ['both', 'Title, and place and date stamps']].map(([k, n]) => `<option value="${k}" ${(c.story_words || 'none') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-        <div class="field"><label for="musicAmount">How much music</label><select class="input" id="musicAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns.">${[...[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close']], ['vary', 'Vary it: a different amount from one story to the next, some with none']].map(([k, n]) => `<option value="${k}" ${(c.music_amount || 'breaks') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="storyWords">Words on the picture</label><select class="input" id="storyWords" title="For videos made automatically. They come in on a cut or a beat and go out a few beats later.">${[['none', 'None'], ['title', 'The title over the opening shot'], ['stamps', 'Place and date in the corner as each scene opens'], ['both', 'Title, and place and date stamps']].map(([k, n]) => `<option value="${k}" ${(c.story_words || 'none') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="field"><label for="musicAmount">How much music</label><select class="input" id="musicAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns.">${[...[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close']], ['vary', 'Vary it: a different amount from one video to the next, some with none']].map(([k, n]) => `<option value="${k}" ${(c.music_amount || 'breaks') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         <div class="field"><label for="musicPl">Songs from your playlists</label><select class="input" id="musicPl" title="Needs playlists imported in the Music library"><option value="1" ${c.music_playlists !== false ? 'selected' : ''}>Prefer a song added around when the footage was shot</option><option value="0" ${c.music_playlists === false ? 'selected' : ''}>Do not use playlist dates</option></select></div>
         <div class="field"><label for="musicSongs">Songs in one video</label><select class="input" id="musicSongs">${SONGS.map(([k, n]) => `<option value="${k}" ${(c.music_songs || 'one') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       </div>
-      ${sw('swSfx', c.story_sfx, 'Add sound effects to stories', 'Atmosphere under shots that have no sound of their own (sea, rain, forest, city, wind) when the picture shows it, a whoosh on each change of scene, and a riser into the song’s biggest lift. All sounds are made in the app.')}
+      ${sw('swSfx', c.story_sfx, 'Add sound effects to videos', 'Atmosphere under shots that have no sound of their own (sea, rain, forest, city, wind) when the picture shows it, a whoosh on each change of scene, and a riser into the song’s biggest lift. All sounds are made in the app.')}
       <div class="field"><label for="sfxRoot">Your own sound effects: a folder of sound files (optional)</label><div class="row-in"><input class="input mono" id="sfxRoot" value="${esc(c.sfx_root || '')}" placeholder="None"><button class="btn" data-browse="sfxRoot">Browse…</button></div></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap">
-        <div class="field"><label for="storySec">Story length (seconds)</label><input class="input" id="storySec" type="number" min="10" max="900" step="5" value="${c.story_seconds ?? 90}" style="max-width:120px"></div>
+        <div class="field"><label for="storySec">Video length (seconds)</label><input class="input" id="storySec" type="number" min="10" max="900" step="5" value="${c.story_seconds ?? 90}" style="max-width:120px"></div>
         <div class="field"><label for="sceneGap">New scene after a break of (minutes)</label><input class="input" id="sceneGap" type="number" min="1" max="240" step="1" value="${c.scene_gap_minutes ?? 20}" style="max-width:120px"></div>
       </div>
       <div><button class="btn primary" id="saveSettings">Save settings</button></div>
@@ -2476,11 +2495,17 @@ async function refreshShoots() {
   navCount('photos', state.shoots.reduce((a, s) => a + (s.photos || 0), 0), 'photo');
 }
 async function refreshTracks() { state.tracks = await api('/music'); }
+// Take one song out of the library. Its file is never touched.
+async function removeSong(id) {
+  const t = state.tracks.find((x) => x.id === id);
+  if (!confirm(`Remove “${t?.title || 'this song'}” from the music library?\n\nThe file stays on disk. Only its entry here goes.`)) return;
+  try { await api(`/music/${id}`, { method: 'DELETE' }); await refreshTracks(); toast('Removed from the library. The file is still on disk.'); route(); } catch (e) { toast(e.message); }
+}
 async function refreshStories() {
   state.stories = await api('/stories');
   state.promptStatus = await api('/prompt/status').catch(() => state.promptStatus);
   state.style = await api('/style').catch(() => state.style);
-  navCount('stories', state.stories.length, 'story');
+  navCount('stories', state.stories.length, 'video');
 }
 
 let lastRunning = new Set();
@@ -2550,7 +2575,7 @@ installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plura
 installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES, dictation });
 installTribute({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, songFinder });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
-const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked });
+const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked, thumbMaker });
 
 // ------------------------------------------------------------ boot
 (async function boot() {

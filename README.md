@@ -34,15 +34,15 @@ any camera that records MP4/MOV.
 - Files are recognised by size plus their first and last 256 KB, so a large drive is indexed without reading every byte. If the drive comes back under a new letter, or you move files around on it, the catalog follows them.
 - Turn on *Build stories when a drive is plugged in* in Settings and the whole thing runs with no clicks while the app is open. It is off by default so a backup drive isn't crawled by surprise.
 
-**Stories.** One finished video per shoot, cut automatically:
+**Videos.** One finished video per shoot, cut automatically:
 - A shoot is one stretch of time. Inside it, a break of 20 minutes or a move of about 500 m (from GPS) starts a new scene.
 - Rejected clips and weaker duplicate takes are left out. Each remaining clip gives its best moment; JPG/TIFF/HEIC photos are held for a few seconds with a slow push-in.
 - Scenes run in the order you shot them. A scene opens on its aerial shot when there is one, and the story ends on the strongest clip of the last scene.
 - Everything is conformed to 1080p30, log footage gets the same quick contrast boost as the previews, scenes dip through black, and a song from your music library sits underneath with cuts nudged onto its beats.
-- Stories are saved to the Stories folder on your PC. The app refuses to write them onto the drive the footage came from.
+- Videos are saved to the Stories folder on your PC. The app refuses to write them onto the drive the footage came from.
 - Change a keep or reject in Review clips and press *Build again* to recut.
 
-**Describe the edit.** Type what you want on the Stories screen, for example
+**Describe the edit.** Type what you want on the Videos screen, for example
 *"45 second vertical reel, fast cuts, drone only, energetic music"*. Nothing here uses a paid service or sends footage anywhere.
 - **Built-in rules** (always on) understand length, pace, vertical / square / widescreen, music mood or no music, drone only or no drone, photos, time of day, best-first or reverse order, black and white / vivid / warm / cool, and muting camera sound. The chips under the box show how your request was read before you build.
 - **A local language model** takes over for free-form wording when [Ollama](https://ollama.com) is running with any chat model. Its answer is checked field by field, and the rules fill in whatever it leaves out. Set `prompt_model` in `config.json` to choose a model.
@@ -65,12 +65,12 @@ any camera that records MP4/MOV.
 - **Export a set**: *Export…* copies the photos in view (after genre, place, people and time filters) into one new folder in `Sets` inside your Photos folder: all of them, the keepers, the best of each set, or the top standouts, at small (1280 px), 2048 px or full size. `manifest.csv` and `manifest.json` in that folder list date, camera, genre, place, people, every score, the set each photo belongs to and the path of the original, so the folder can be handed to another tool or a stronger AI model to sort further.
 - JPEG, PNG and TIFF work out of the box. Raw files (ARW, DNG and others) need the optional `rawpy` package (`pip install rawpy` in the app's `.venv`); HEIC is not readable yet.
 
-**Your editing style.** Point the Stories screen at a folder of videos you have already finished and it studies how you cut:
+**Your editing style.** Point the Videos screen at a folder of videos you have already finished and it studies how you cut:
 - how long you hold a shot, how you open and close, and how many cuts a minute;
 - whether your cuts keep time with the music, and the mood of the music you use;
 - your usual length and format, and how saturated and contrasty your finished picture is.
 
-A switch on the Stories screen chooses between **Recommended** (the tool's own cut) and **My style** (shot lengths, opener and closer, length, format, music mood, beat-cutting and colour taken from your videos). Each story is labelled with the mode it was built in, and a typed request still wins wherever it is specific. The videos are only read, and you can remove any of them from the profile. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos; the app does not fetch from YouTube itself.
+A switch on the Videos screen chooses between **Recommended** (the tool's own cut) and **My style** (shot lengths, opener and closer, length, format, music mood, beat-cutting and colour taken from your videos). Each story is labelled with the mode it was built in, and a typed request still wins wherever it is specific. The videos are only read, and you can remove any of them from the profile. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos; the app does not fetch from YouTube itself.
 
 **Cutting to the music.** *How cuts follow the music* in Settings (or a phrase in your request) picks one of:
 - **Off**: cut where the clips say and ignore the beat.
@@ -118,7 +118,7 @@ The song starts on its first beat so the opening frame lines up with it, and eac
 
 **Music for a video.** When you make a video from the Find screen, pick a song from your library, let the app pick one, use no music, or have it compose a new atmospheric track for a vibe (cinematic, energetic, chill, dreamy, nostalgic, adventure) cut to the length of the video. The Music library has the same *Compose a track* button. Composed tracks are synthesized in the app from simple tones (a pad, bass, plucked notes and a light beat over four chords), use no samples or recordings, and are saved in your music library like any other song. They are a simple bed under pictures rather than a finished song.
 
-**Cuts and the music.** How cuts follow the song is a choice: *Off*, *Loose* (nudged onto nearby beats), *On the beat*, *Follow the energy* (quicker where the song is louder), *Every beat*, *Every 2 beats*, *Every bar*, *Every 2 bars*, or *On my marks*. Set it for every story in Settings, per video on the Find screen and in the editor, or type it ("cut every bar", "cut on my marks").
+**Cuts and the music.** How cuts follow the song is a choice: *Off*, *Loose* (nudged onto nearby beats), *On the beat*, *Follow the energy* (quicker where the song is louder), *Every beat*, *Every 2 beats*, *Every bar*, *Every 2 bars*, or *On my marks*. *Follow the energy* is what a new video uses unless you choose otherwise: every cut on a beat, short shots where the song is loud, longer holds where it is quiet. Settings that still held the older *On the beat* default move to it once; choose *On the beat* again in Settings and it stays. Set it for every video in Settings, per video on the Find screen and in the editor, or type it ("cut every bar", "cut on my marks").
 
 **Sound effects.** The app has a small library of sounds for atmosphere and transitions: wind, ocean waves, rain, a stream, birdsong, city hum, night crickets and a campfire, plus a whoosh, a riser, an impact, a chime and a camera shutter. Listen to them under *Sound effects library* at the bottom of the Music screen. They are synthesized in the app from noise and simple tones (no recordings), so they are plain but free to use anywhere; to use your own recordings instead, choose a folder of sound files in Settings and they appear in the same list.
 - *Automatically:* tick *Add sound effects where they fit* when you make a video (or turn it on for every story in Settings). An atmosphere goes under shots that have no sound of their own (photos, drone shots, or every shot when the camera sound is off) when the picture shows what it is; this needs content search turned on, otherwise only drone shots get wind. A whoosh crosses each change of scene, and a riser leads into an impact where the song lifts the most, if a cut is near it.
@@ -146,7 +146,7 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Damaged photos.** A JPEG that stops before its picture is complete (it did not finish writing on the card, or a copy was interrupted) is marked *Damaged file* in the Photos screen and rejected, with the reason shown. What could be read is still displayed. If the card still has the photo, copy it again.
 
-**Film first.** Indexing a drive makes stories from shoots that have video. Shoots that hold only photos wait: when there are any, the Stories screen shows *Make photo compilations*, which makes one for each of them (it asks whether to add a camera shutter sound as each photo comes in). To have indexing make them straight away again, turn on *Make photo compilations while indexing* in Settings.
+**Film first.** Indexing a drive makes stories from shoots that have video. Shoots that hold only photos wait: when there are any, the Videos screen shows *Make photo compilations*, which makes one for each of them (it asks whether to add a camera shutter sound as each photo comes in). To have indexing make them straight away again, turn on *Make photo compilations while indexing* in Settings.
 
 **Which song, and which part of it.** When the app picks the song itself, it looks for a tempo that suits how fast the video is cut (about four beats to a shot, a little quicker for footage with a lot of movement) and steers away from songs your other stories already use, so a batch of stories does not all get the same one. A song normally plays from its beginning. If the song is much longer than the video and a later section is clearly livelier, or the beginning is already under another video, it starts at that section instead, comes in softly over three seconds, and the story notes where it starts. Music fades out at the end by default (Settings → how the music goes out). A song you choose yourself always plays from its start.
 
@@ -172,17 +172,17 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **More footage for a story.** Each story has *Add more from around that time*: + Camera, + Drone, + Phone, + Action camera. It makes a new version with up to three more of the best unused clips of that kind shot within 6 hours of the story, each set where it belongs in time. The version you had stays.
 
-**Variety in an automatic cut.** Stories made by the app keep look-alike shots apart and never set two drone shots side by side: the repeat changes places with a later shot of the same scene, and the same shot taken twice is used once. The note under the story says what was moved. It goes by the pictures content search has already looked at, so it is sharper once that has run. Settings has a switch for it; videos made from clips you picked are left as picked.
+**Variety in an automatic cut.** Videos made by the app keep look-alike shots apart and never set two drone shots side by side: the repeat changes places with a later shot of the same scene, and the same shot taken twice is used once. The note under the story says what was moved. It goes by the pictures content search has already looked at, so it is sharper once that has run. Settings has a switch for it. Clips you picked yourself are set apart in the same way, but none of them is left out, and Extend / shorten and Regenerate keep the rule when they bring in new shots (pinned shots stay where they are). After a scene opens wide it steps in: people next, then a detail, when the scene has those shots filmed within a quarter of an hour.
 
 **More than one cut from a long clip.** When a story would run short of its length, long clips give further cuts from their other good moments: as steady and sharp as the clip's best one (at least three quarters as good), well apart from it, in the order they were filmed, with another shot set between them where the scene has one. Up to three extra cuts a clip. A clip that is good only once is still used once.
 
 **By place, on a map.** Find & build has a map of where your footage was shot: a dot per place, larger where there is more. Drag a box over a place (or type a city and press Go) and everything shot inside comes up, from every camera, drone and phone. Pick months under *Time of year, any year* to keep it to, say, every June; combine with the month and device filters as you like. Then choose a song (one is picked for you) and make one video of it; *Change song / recut* on the story makes it again with another. Positions come from the files: a drone's flight log, a phone's GPS, a camera paired with a phone. A file with no position borrows the one from a GPS-tagged file shot within the hour, or from its shoot; those are drawn as rings and the result says how many there are. The map is an outline that ships with the app (Natural Earth, public domain; rebuilt with `engine/tools/build_map.py`), so it works offline and no map service learns where you looked.
 
-**What indexing makes.** Stories made while indexing are cut from video only. Settings has *Stories made while indexing are cut from* (video only, video with photos set between the clips, or film and photos as they come) and the *Make photo compilations while indexing* switch.
+**What indexing makes.** Videos made while indexing are cut from video only. Settings has *Videos made while indexing are cut from* (video only, video with photos set between the clips, or film and photos as they come) and the *Make photo compilations while indexing* switch.
 
 **Small things.** Quit is red and Restart is amber, and both ask before they act, as does cancelling a task. *Mark cuts* in the music library is a filled button. The story list in the Video editor shows each story's thumbnail and the whole row opens it. Video posts in Approve posts play in place with the play button.
 
-**Stories by what they are made of.** The Stories screen filters the list to *Video only*, *Photos only* or *Video and photos*, each story carries that label, and *Order* sorts by newest, oldest, date shot, length or title. For a shoot that has both film and photos, the menu beside *Build story* chooses what the story is made of. *Video and photos, woven* sets the photos between the clips (film, a photo of the place, back to film), opening and closing on film.
+**Videos by what they are made of.** The Videos screen filters the list to *Video only*, *Photos only* or *Video and photos*, each story carries that label, and *Order* sorts by newest, oldest, date shot, length or title. For a shoot that has both film and photos, the menu beside *Build story* chooses what the story is made of. *Video and photos, woven* sets the photos between the clips (film, a photo of the place, back to film), opening and closing on film.
 
 **Instant feedback.** A chip, tab or menu entry lights up the moment it is clicked, and a thin bar runs along the top of the window while the app is fetching what you asked for. Find & build shows the chosen month, year or device at once with a *Searching your library* bar while the results load.
 
@@ -294,7 +294,7 @@ selection (unknown clips and songs are left out and named, times are pulled insi
 The app sends nothing and holds no key. The prompt contains file names, times, places and spoken words: read
 it before you paste it if that matters.
 
-### Stories: length, upload and Resolve
+### Videos: length, upload and Resolve
 
 - **Recut to the song** opens the Video editor with the story's song ready: play it, press **Enter** (or *Cut
   here*) where each cut goes, or place cuts every 4, 8 or 16 beats, and say if the next shot should come from
@@ -316,7 +316,7 @@ it before you paste it if that matters.
 ### Selecting many, counts, and the map
 
 - In Review clips and Photos: click one card, **Shift-click** another to take everything between, **Ctrl-click**
-  to add or remove one, or drag across cards. Keep, reject or make a video from the whole selection. In Stories,
+  to add or remove one, or drag across cards. Keep, reject or make a video from the whole selection. In Videos,
   Ctrl- and Shift-click select cards for a joint Resolve export or removal from the list.
 - The menu shows the total on the left and, highlighted, what is new since you last opened that screen.
 - Import and index ask what to take (a stretch of time, which devices) and whether to also make a video of each
@@ -466,7 +466,8 @@ it before you paste it if that matters.
   title and artist both agree (a file with no artist is tied by title only when that title is unique, and the
   screen says so). A song has one date: the first time it was added to any playlist; later adds are listed but
   not counted. A song in the library twice counts once (*Songs you have twice* in the Music library), and that
-  list can be written into a `duplicates` folder inside the Soundify folder. No file is moved or deleted.
+  list can be written into a `duplicates` folder inside the Soundify folder. The extra copies can be taken out of
+  the library there too. No file is moved or deleted.
 - **Song search.** Wherever a video's song is chosen (Quick recut, the editor, Tribute), type part of a name
   and pick from the matches.
 - **Shape, style and sound effects** for automatic videos sit in the same bar: horizontal and vertical reels
@@ -485,7 +486,7 @@ it before you paste it if that matters.
   filmed first, to change its song. In the Music library, **Footage to edit to this song** under a song shows
   the shoots filmed around each time you added it to a playlist, with **Generate a video** and how close in time
   counts (the same day up to a month).
-- Stories can be filtered by the song they use. **Regenerate** (on a story and in the editor) makes a fresh
+- Videos can be filtered by the song they use. **Regenerate** (on a story and in the editor) makes a fresh
   version with the same song: the cuts retimed, more footage from around that time, or both, always in the
   order it was filmed.
 - Indexing a drive asks what to do: **Index** (list the files), **Analyze** (score what is indexed from there
@@ -512,18 +513,27 @@ it before you paste it if that matters.
 - **Vlog style takes turns**: a stretch of music, then the camera's own sound alone, and so on; the camera is
   silent under the music.
 - **Extend / shorten and Regenerate in the Video editor work on the timeline you are looking at**: the new cut
-  arrives shot by shot, and nothing is written until you press **Render new version**. From the Stories screen
+  arrives shot by shot, and nothing is written until you press **Render new version**. From the Videos screen
   the same buttons still make a new file. The editor also has ticks for *Add the title where the song opens
   up* and *Outro*, beside cinema bars.
 - **When you filmed** (Studio): a square for each day of the year, brighter the more was shot. Hover a day for
   its videos, photos, minutes of film and which camera each came from; click it to open that day in Find & build.
 - **The new menu, and the way back.** The menu has five sections, each holding the screens it replaced as tabs:
   *Library* (Studio, Review clips, Photos), *Music*, *Make* (Find & build, Plan with Claude, A person, A-roll &
-  B-roll), *Videos* (Stories, Video editor) and *Publish* (Approve posts, Blog, Schedule). **Classic menu** at
+  B-roll), *Videos* (All videos, Editor) and *Publish* (Approve posts, Blog, Schedule). **Classic menu** at
   the bottom of the menu puts every screen back in the list as it was, and **New menu** switches back. Only the
   menu changes; every screen and link works in both.
+- **Videos is for making, Publish is for posting.** In the new menu a video card no longer carries the post
+  form. It says the words are written and has one **Publish…** button, which opens that video's post on
+  *Publish → Approve posts*. The title, caption, hashtags, **Title thumbnail…**, **Export for upload**, approval
+  and the schedule are all there, with one link back to the editor. The classic menu keeps the form on the card.
+- **Songs you have twice can be removed.** *Songs you have twice* in the Music library has **Remove … extra
+  copies from the library**, and each copy has its own *Remove from library*. Only the library entry goes: the
+  song file stays on disk, untouched. Playlist dates, cut marks and finished videos move to the copy that is
+  kept, and reading the music folder again does not bring the copy back (*Let them come back* undoes that). A
+  song whose file has gone missing can be removed from the library the same way.
 - **Drafts.** A video the app makes on its own (after indexing, importing or *Check for new files*) is a draft:
-  Stories shows *Finished* and *Drafts*, and each draft has **Keep** and **Discard** (which takes it off the
+  Videos shows *Finished* and *Drafts*, and each draft has **Keep** and **Discard** (which takes it off the
   list; the file stays in the Stories folder).
 - **In the Video editor**: **Undo** takes back the last change to the cut, including a whole Extend or
   Regenerate. **Pin this shot** keeps a shot as it is when Extend / shorten or Regenerate rework the cut in the
@@ -598,7 +608,7 @@ The first run creates `.venv` and installs `requirements.txt`. The app then serv
 | Imported footage (+ sidecars) | Library folder → `YYYY/YYYY-MM-DD/<camera>/` |
 | Backup copy | Backup folder, same layout |
 | Footage indexed in place | Stays on its drive, exactly as it was |
-| Story videos | Stories folder (default `Videos/intelscraperstudio/Stories`) |
+| Finished videos | Stories folder (default `Videos/intelscraperstudio/Stories`) |
 | Edited photos | Photos folder (default `Pictures/intelscraperstudio`), in a folder per day |
 | Blog & portfolio site | Site folder (default `Documents/intelscraperstudio site`) |
 | Catalog, thumbnails, preview files | `%USERPROFILE%\.intelscraperstudio\` (`~/.intelscraperstudio/` on macOS/Linux; override with `ISS_HOME`) |

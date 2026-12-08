@@ -173,7 +173,7 @@ def title_frames(story_id: int, title: str | None = None) -> dict:
     with db.session() as con:
         story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not story:
-        raise ValueError("No such story")
+        raise ValueError("No such video")
     f = _facts(story)
     title = " ".join((title or (story.get("pack") or {}).get("title") or story["title"] or "").split())[:TITLE_MAX]
     frames, t = [], 0.0
@@ -237,7 +237,7 @@ def title_thumbnail(story_id: int, title: str | None = None, style: str = "bold"
     with db.session() as con:
         story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not story or not Path(story["path"]).exists():
-        raise ValueError("Story file not found")
+        raise ValueError("Video file not found")
     if not story.get("pack"):
         build_pack(story_id)
         with db.session() as con:
@@ -292,7 +292,7 @@ def build_pack(story_id: int) -> dict:
     with db.session() as con:
         story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not story or not Path(story["path"]).exists():
-        raise ValueError("Story file not found")
+        raise ValueError("Video file not found")
     video = Path(story["path"])
     f = _facts(story)
     thumb = make_thumbnail(video, f)
@@ -321,7 +321,7 @@ def upload_kit(story_id: int) -> dict:
     with db.session() as con:
         story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not story:
-        raise ValueError("No such story")
+        raise ValueError("No such video")
     video = Path(story["path"])
     if not video.exists():
         raise ValueError("The video file was moved or deleted")
@@ -368,7 +368,7 @@ def edit_pack(story_id: int, title: str | None, caption: str | None, tags: list[
     with db.session() as con:
         story = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not story or not story.get("pack"):
-        raise ValueError("No post pack for this story yet")
+        raise ValueError("No post pack for this video yet")
     pack = story["pack"]
     if title is not None:
         pack["title"] = " ".join(title.split())[:100]

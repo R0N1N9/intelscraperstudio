@@ -146,6 +146,8 @@ textarea.input{resize:vertical;font:inherit;line-height:1.45}
 .asked{font-size:12.5px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 10px}
 .frame.r9x16{aspect-ratio:9/16;max-height:520px;margin:0 auto} .frame.r1x1{aspect-ratio:1}
 .pack{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+.pack-line{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px;font-size:12.5px}
+.post.focus{outline:2px solid var(--accent);outline-offset:2px}
 .pack-grid{display:flex;gap:12px;align-items:flex-start}
 .pack-thumb{width:150px;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-sm);flex:none;background:var(--raise)}
 .pack-thumb.r9x16{width:84px;aspect-ratio:9/16} .pack-thumb.r1x1{width:110px;aspect-ratio:1}

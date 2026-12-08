@@ -84,7 +84,7 @@ def sequence(story: dict, seen: set[str]) -> str:
     k = f"s{story['id']}-"   # ids are unique across a document that holds many stories
     segs = [s for sc in plan.get("scenes", []) for s in sc["segments"] if "skipped" not in s]
     if not segs:
-        raise ValueError("This story has no clips")
+        raise ValueError("This video has no clips")
     ids = sorted({s["clip_id"] for s in segs})
     with db.session() as con:
         clips = {c["id"]: c for c in db.rows(con.execute(
@@ -149,7 +149,7 @@ def export_all(story_ids: list[int] | None = None) -> dict:
         want = {int(i) for i in story_ids}
         stories = [s for s in stories if s["id"] in want]
     if not stories:
-        raise ValueError("There are no stories to export yet")
+        raise ValueError("There are no videos to export yet")
     seen: set[str] = set()
     parts, skipped, clip_ids = [], [], set()
     for st in stories:
@@ -160,7 +160,7 @@ def export_all(story_ids: list[int] | None = None) -> dict:
             continue
         clip_ids |= {s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"] if "skipped" not in s}
     if not parts:
-        raise ValueError("None of the stories could be turned into a timeline")
+        raise ValueError("None of the videos could be turned into a timeline")
     name = "intelscraperstudio stories"
     out = Path(config.load()["stories_root"]) / "For editing" / "All stories.xml"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -180,7 +180,7 @@ def export(story_id: int) -> dict:
     with db.session() as con:
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
     if not st:
-        raise ValueError("No such story")
+        raise ValueError("No such video")
     text = xmeml(st)
     out = Path(st["path"]).with_suffix(".xml")
     out.parent.mkdir(parents=True, exist_ok=True)
