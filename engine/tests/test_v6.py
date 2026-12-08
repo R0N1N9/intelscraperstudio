@@ -173,3 +173,60 @@ def test_the_api_generates_cuts_and_keeps_the_new_settings(journey):  # noqa: F8
     assert c.put("/api/config", json={"story_fps": 24, "story_musicality": "lively"}).status_code == 200
     assert config.load()["story_fps"] == 24 and config.load()["story_musicality"] == "lively"
     assert c.put("/api/config", json={"story_fps": 25}).status_code == 400 and c.put("/api/config", json={"story_musicality": "wild"}).status_code == 400
+
+
+def test_a_title_can_be_left_off_and_top_down_shots_asked_for(journey):  # noqa: F811
+    plan = trip.plan_trip(shoot_id=1, title="Hawaiʻi", look=False)
+    titles = [w for s in _shots(plan) for w in s.get("words") or [] if w.get("role") == "title"]
+    assert len(titles) == 1 and titles[0]["place"] == "center"                  # by default: in the centre, on the first drop
+    bare = trip.plan_trip(shoot_id=1, title="Hawaiʻi", look=False, titled=False, captions=False)
+    assert not [w for s in _shots(bare) for w in s.get("words") or [] if w.get("role") in ("title", "stamp")]
+    clips = [{"id": 1, "kind": "video", "recorded_at": "2026-01-01T10:00:00", "metrics": {"top_down": True}},
+             {"id": 2, "kind": "video", "recorded_at": "2026-01-01T11:00:00", "metrics": {}}]
+    notes: list[str] = []
+    assert [c["id"] for c in story._apply_request(clips, {"about": ["top-down beach shot"]}, notes)] == [1]
+    assert notes == ["1 top-down drone shot kept, as asked"]
+    notes = []
+    assert len(story._apply_request(clips[1:], {"about": ["shots from above"]}, notes)) == 1 and "No drone clip here" in notes[0]
+
+
+def test_film_until_it_runs_out_then_photos_and_only_the_best_of_look_alikes(journey):  # noqa: F811
+    from iss import find
+    with db.session() as con:
+        vids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND verdict='keep' ORDER BY recorded_at LIMIT 4")]
+        pics = [r[0] for r in con.execute("SELECT id FROM clips WHERE src_name LIKE 'PD%' OR src_name LIKE 'BURST%' ORDER BY id")]
+        con.execute("UPDATE clips SET dhash='00000000000000ff', score=60 WHERE src_name LIKE 'BURST%'")       # six stills of one subject
+        con.execute("UPDATE clips SET score=95 WHERE src_name='BURST2.JPG'")
+        best = con.execute("SELECT id FROM clips WHERE src_name='BURST2.JPG'").fetchone()[0]
+        burst = {r[0] for r in con.execute("SELECT id FROM clips WHERE src_name LIKE 'BURST%'")}
+    plan = story.plan_on_cuts(vids + pics, [{"t": float(t)} for t in range(3, 30, 3)], [{"start": 0, "end": 30, "track_id": 1, "offset": 0}],
+                              total=30, title="Then photos", photos="after")
+    shots = _shots(plan)
+    kinds = [s["kind"] for s in shots]
+    first_photo = kinds.index("photo")
+    assert first_photo == 4 and set(kinds[:4]) == {"video"} and set(kinds[4:]) == {"photo"}      # every clip once, then photos to the end
+    assert {s["clip_id"] for s in shots[:4]} == set(vids)
+    assert {s["clip_id"] for s in shots if s["clip_id"] in burst} == {best}                        # of the look-alikes, only the best
+    assert any("look like another are kept for runs of quick cuts only" in n for n in plan["notes"]) and any("then photos to the end" in n for n in plan["notes"])
+    items = {i["id"]: i for i in find.search(limit=500)["items"]}
+    assert len({items[i]["alike"] for i in burst}) == 1 and items[best]["alike"] is not None and items[vids[0]]["alike"] is None
+
+
+def test_a_series_of_one_subject_plays_only_in_a_run_of_quick_cuts(journey):  # noqa: F811
+    with db.session() as con:
+        vids = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='video' AND verdict='keep' ORDER BY recorded_at LIMIT 6")]
+        pics = [r[0] for r in con.execute("SELECT id FROM clips WHERE kind='photo' ORDER BY id")]
+        con.execute("UPDATE clips SET dhash='00000000000000ff' WHERE src_name LIKE 'BURST%'")       # six stills of one subject
+        burst = [r[0] for r in con.execute("SELECT id FROM clips WHERE src_name LIKE 'BURST%' ORDER BY recorded_at, id")]
+    lanes = [{"start": 0, "end": 30, "track_id": 1, "offset": 0}]
+    quick = [{"t": 4.0}, {"t": 8.0, "kind": "jump"}, {"t": 8.25, "kind": "jump"}, {"t": 8.5, "kind": "jump"}, {"t": 8.75, "kind": "jump"},
+             {"t": 9.0, "kind": "hold"}, {"t": 13.0}, {"t": 17.0}, {"t": 21.0}, {"t": 25.0}]
+    plan = story.plan_on_cuts(vids + pics, quick, lanes, total=30, title="Series", photos="fast")
+    shots = _shots(plan)
+    run = [s["clip_id"] for s in shots if s["length"] <= 0.3]
+    assert len(run) == 4 and set(run) <= set(burst) and run == sorted(run, key=burst.index)       # the series, in the order it was taken
+    assert not [s for s in shots if s["length"] > 0.3 and s["clip_id"] in burst]
+    # paced cuts only: one of the series at most, and the photos move on through the day they were taken
+    paced = story.plan_on_cuts(pics, [{"t": float(t)} for t in range(3, 30, 3)], lanes, total=30, title="Paced")
+    shown = [s["clip_id"] for s in _shots(paced)]
+    assert len([i for i in shown if i in burst]) <= 1 and len(set(shown)) == len(shown)

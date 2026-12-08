@@ -521,7 +521,7 @@ def share_out(weights: list[float], caps: list[int], total: int) -> list[int]:
 
 def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, target: float | None = None,
               track_id: int | None = None, title: str | None = None, captions: bool = True, aspect: str | None = None,
-              look: bool = True, shape: str | None = None, fps: int | None = None, musicality: str | None = None) -> dict:
+              look: bool = True, shape: str | None = None, fps: int | None = None, musicality: str | None = None, titled: bool = True) -> dict:
     """The plan for a trip vlog, in the shape every other plan has, so it renders, opens in the editor and exports
     like one. `look` off skips opening files (calm windows, burst frames, the song's sound); everything else comes
     from the catalog."""
@@ -988,7 +988,7 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
                 seg["why"] += f": {seg['drone']}" + (", looking straight down" if (c.get("metrics") or {}).get("top_down") else "")
             if k.get("dronie"):
                 seg["why"] += f"; a dronie, started {seg['start']:g} s in, once the drone is pulling away"
-        if i == title_at:
+        if i == title_at and titled:
             seg["words"] = [{"text": name[:story.WORD_MAX], "role": "title", "place": "center", "at": title_in,
                              "hold": round(min(TITLE_HOLD, seg["length"] - title_in), 3)}]
         if not out_scenes or out_scenes[-1]["key"] != key:

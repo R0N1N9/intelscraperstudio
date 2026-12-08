@@ -1043,7 +1043,8 @@ def find_story(body: FindStoryIn):
             progress(0, 0, "Choosing the shots")
             plan_ = trip.plan_or(lambda: story.plan_story(None, body.seconds, body.music, body.track_id, clip_ids=body.ids, title=title,
                                                           words=body.words),
-                                 clip_ids=body.ids, target=body.seconds, track_id=body.track_id, title=title, captions=body.words != "none",
+                                 clip_ids=body.ids, target=body.seconds, track_id=body.track_id, title=title,
+                                 captions=body.words in (None, "stamps", "both"), titled=body.words not in ("none", "stamps"),
                                  shape=body.shape if body.shape in ("wide", "tall") else None)
             return story.render_story(plan_, progress)
         return jobs.submit("story", f"Video · {title}", trip_work)

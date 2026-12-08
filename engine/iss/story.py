@@ -684,14 +684,26 @@ def _apply_request(usable: list[dict], d: dict, notes: list[str]) -> list[dict]:
         usable = [c for c in usable if not _aerial(c)]
     if d.get("time_of_day"):
         usable = [c for c in usable if _in_hours(c, d["time_of_day"])]
-    if usable and (d.get("about") or d.get("avoid")):
+    # "top-down", "from above", "straight down": drone clips read as looking straight down, known without content search
+    about = [t for t in d.get("about", []) if not _TOP_DOWN.search(t)]
+    down = [c for c in usable if isinstance(c.get("metrics"), dict) and c["metrics"].get("top_down")] if len(about) < len(d.get("about", [])) else []
+    if len(about) < len(d.get("about", [])):
+        notes.append(f"{len(down)} top-down drone {'shot' if len(down) == 1 else 'shots'} kept, as asked" if down else
+                     "No drone clip here was read as looking straight down, so “top-down” was not used to choose clips")
+    if usable and (about or d.get("avoid")):
         if vision.ready():
-            usable, said = vision.select(usable, d.get("about", []), d.get("avoid", []))
+            usable, said = vision.select(usable, about, d.get("avoid", []))
             notes += said
+            usable = sorted({c["id"]: c for c in [*usable, *down]}.values(), key=lambda c: (c.get("recorded_at") or "", c["id"]))
         else:
-            words = ", ".join(d.get("about", []) + d.get("avoid", []))
+            words = ", ".join(about + d.get("avoid", []))
             notes.append(f"Content search is not turned on, so “{words}” was not used to choose clips")
+    elif down:
+        usable = down
     return usable
+
+
+_TOP_DOWN = re.compile(r"\b(top[\s-]?down|straight down|from above|overhead|bird'?s[\s-]eye)\b", re.I)
 
 
 def _thin_photos(clips: list[dict]) -> list[dict]:
@@ -3450,8 +3462,9 @@ def refresh(story_id: int, how: str = "cuts", hours: float = FRESH_HOURS) -> dic
 
 
 CUT_STYLES = ("jump", "hold")       # a quick cut, and the held shot that answers a run of them
-PHOTO_PLACES = ("mixed", "fast", "first", "second", "none")     # where photos go in a video cut on your marks
+PHOTO_PLACES = ("mixed", "fast", "first", "second", "after", "none")     # where photos go in a video cut on your marks
 AIR_SIDES = ("mixed", "ground", "air")
+ALIKE_BITS = 10         # look-alike hashes this close are the same picture taken again
 FAST_CUT = 1.2          # seconds: a shot this short is a quick cut
 SLOW_SHOT = 3.0         # seconds: a shot this long, or a held one, may play in slow motion on the timeline
 RUN_SECONDS = 6.0       # a run of photos in quick cuts lasts no longer than this when film could take them
@@ -3486,7 +3499,9 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
            quick cut: the shot before it jumped forward, or the next photo of a run. "hold" is the shot that answers a
            run of quick cuts: film, from the air or steady.
     photos where photos go: mixed (anywhere, the default) | fast (in the quick cuts, film in the paced ones) |
-           first | second (that half of the video is photos, the other film) | none.
+           first | second (that half of the video is photos, the other film) | after (film until every clip has
+           been shown, then photos for the rest) | none. Of photos that look alike only the best is used, except in a run
+           of three or more quick cuts, where a series of one subject plays as a series.
     air    mixed | ground (film with the camera's own sound first) | air (views from the air first: the music carries it).
     lanes  [{"start", "end", "track_id", "offset"}]: where each song plays. Anywhere else the camera's sound carries it.
     A stretch you left without cuts is cut up by the app (shorter shots under music, longer where people talk).
@@ -3537,11 +3552,50 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
     talks = lambda c: bool((c.get("speech") or {}).get("text") or (c.get("speech") or {}).get("lines"))  # noqa: E731
     stills = [c for c in pool if c["kind"] == "photo"]
     films = [c for c in pool if c["kind"] == "video"]
+    series: dict[int, list[dict]] = {}      # a photo that stays -> it and its look-alikes, in the order they were taken
+    if stills:      # of photos that look alike (the same subject, the same background) only the best-scored is used
+        kept: list[dict] = []
+        for c in sorted(stills, key=lambda c: (-(c.get("score") or 0), c["id"])):
+            twin = next((k for k in kept if c.get("dhash") and k.get("dhash") and analyze.hamming(c["dhash"], k["dhash"]) < ALIKE_BITS), None)
+            if twin is None:
+                kept.append(c)
+                series[c["id"]] = [c]
+            else:
+                series[twin["id"]].append(c)
+        for fam in series.values():
+            fam.sort(key=lambda c: (c.get("recorded_at") or "", c["id"]))
+        if len(kept) < len(stills):
+            kept_notes.append(f"{len(stills) - len(kept)} photos that look like another are kept for runs of quick cuts only: elsewhere the best of each is used")
+            drop = {c["id"] for c in stills} - {c["id"] for c in kept}
+            pool = [c for c in pool if c["id"] not in drop]
+            stills = [c for c in pool if c["kind"] == "photo"]
     if photos == "none" and films:
         pool, stills = films, []
     used: dict[int, int] = {}
     segs, prev, missing, shared, jumps, photo_cuts = [], None, set(), 0, 0, 0
     run: list[dict] = []        # the photos waiting to fill the quick cuts now running
+
+    last_photo = [-1]       # where in the footage the last photo shown was taken, so photos move on through time
+
+    def photo_run(n: int, aim: float) -> list[dict]:
+        """Photos for a run of `n` quick cuts. A series of one subject (the same picture taken again and again) when
+        there is one long enough: that is what a series is for. Otherwise photos that each show something else,
+        spread over the time they were taken."""
+        free = [c for c in stills if not used.get(c["id"])]
+        if n >= 3:
+            for c in sorted(free, key=lambda c: abs(pool.index(c) - aim)):
+                fam = series.get(c["id"], [])
+                if len(fam) >= n:
+                    used[c["id"]] = used.get(c["id"], 0) + 1       # the series is spent
+                    return [fam[int(k * len(fam) / n)] for k in range(n)]
+        if len(free) < n:
+            return []
+        later = [c for c in free if pool.index(c) > last_photo[0]]
+        later = later if len(later) >= n else free
+        span = later[:max(n, min(len(later), 3 * n))]
+        got = [span[int(k * len(span) / n)] for k in range(n)]
+        last_photo[0] = pool.index(got[-1])
+        return got
 
     def photo_here(a: float, b: float) -> bool | None:
         """Whether the shot from a to b is a photo (True), film (False), or either (None), by where you put photos."""
@@ -3549,6 +3603,8 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
             return None
         if photos == "fast":
             return b - a <= FAST_CUT
+        if photos == "after":       # film until every clip has had its turn, then the photos
+            return all(used.get(c["id"]) for c in films)
         return ((a + b) / 2 < total / 2) == (photos == "first")
 
     for i, (a, b, want) in enumerate(slots):
@@ -3563,16 +3619,11 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
         if style != "jump":
             run = []
             # quick cuts ahead: a run of photos when the selection has enough unused ones and photos may go there
-            free = [c for c in stills if not used.get(c["id"])]
-            if ahead and photo_here(a, b) is not False and photos != "none" and len(free) > ahead and length <= PHOTO_HOLD_MAX \
+            if ahead and photo_here(a, b) is not False and photos != "none" and length <= PHOTO_HOLD_MAX \
                     and (photos == "fast" or not films or ahead_s + length <= RUN_SECONDS):
-                near = sorted(sorted(free, key=lambda c: abs(pool.index(c) - aim))[:ahead + 1], key=pool.index)
-                run = near
+                run = photo_run(ahead + 1, aim)
         elif photos == "fast" and films and not run and (not segs or prev is None or prev["kind"] == "video"):
-            free = [c for c in stills if not used.get(c["id"])]
-            n_run = 1 + ahead
-            if len(free) >= n_run:
-                run = sorted(sorted(free, key=lambda c: abs(pool.index(c) - aim))[:n_run], key=pool.index)
+            run = photo_run(1 + ahead, aim)
         if run:             # the next photo of the run
             c = run.pop(0)
             segs.append({"clip_id": c["id"], "length": round(length, 3), "start": 0.0})
@@ -3664,8 +3715,9 @@ def plan_on_cuts(clip_ids: list[int], cuts: list[dict] | None = None, lanes: lis
         notes.append("Quick cuts: " + " and ".join(x for x in (f"{jumps} jump forward inside the same shot" if jumps else "",
                                                               f"{photo_cuts} are photos in a run" if photo_cuts else "") if x)
                      + "; each run is answered by a held shot")
-    if photos in ("fast", "first", "second") and stills and films:
-        notes.append({"fast": "Photos take the quick cuts; film takes the paced ones",
+    if photos in ("fast", "first", "second", "after") and stills and films:
+        notes.append({"after": "Film until every clip has been shown, then photos to the end",
+                      "fast": "Photos take the quick cuts; film takes the paced ones",
                       "first": "The first half is photos, the second half film",
                       "second": "The first half is film, the second half photos"}[photos])
     if air in ("ground", "air"):

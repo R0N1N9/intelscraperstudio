@@ -325,6 +325,20 @@ it before you paste it if that matters.
 
 ### Selecting many, counts, and the map
 
+- **Choosing in bulk, and looking through it.** Above the options in Find & build: *All*, *Best of both*, *Best
+  videos*, *Best photos* (the best-scored third, one of each set of look-alikes), *None*; and *Take out* all
+  photos, all videos, or look-alikes (where several chosen pictures show the same subject against the same
+  background, only the best-scored stays). *Look through them one at a time* opens a viewer: each chosen clip
+  or photo in the order it was shot, playing from its best moment, with a strip of all of them underneath.
+  Left and right arrows step, X takes one out or puts it back.
+- **Say what the video is about.** The box under the title is read by the app itself (subjects to show or
+  leave out, length, pace, shape, music); "top-down", "from above" or "straight down" keeps the drone clips
+  read as looking straight down. Both it and *Plan it with Claude* have a *Dictate* button; speech is
+  written down on this computer.
+- **Only what applies is shown.** The options are on one page under four headings. A trip vlog shows how the
+  cuts play with the song; the other styles show how cuts follow the music, how much music and its fades.
+  *Title on the picture* is huge in the centre on the first drop (count 16, or 32 where the song opens up
+  there) unless you choose a smaller one or none.
 - **By frames a second.** Find & build has a row of chips for the frame rates in your library, with *Can play
   in slow motion* for everything filmed at 60 frames a second or more. Typing "slow motion" or "60fps" in
   the box does the same, and `/api/find` takes `fps=` (that many or more) and `slow=true`.
@@ -535,7 +549,10 @@ can be started again.
   forward 0.6 seconds, or the next photo of a run when the selection has enough unused photos; every run is
   answered by a held shot, film, from the air or steady.
 - **Where photos go, and ground or air.** On the timeline: photos mixed in, in the quick cuts (film takes
-  every paced shot), the first half, the second half, or none. *Ground first* prefers film with the
+  every paced shot), the first half, the second half, or none; or film until every clip has been shown and then photos to the end. Of photos
+  that look alike only the best is used, except in a run of three or more quick cuts, where a series of one
+  subject plays as a series; otherwise the photos in a run each show something else and are spread over the
+  time they were taken. Enter drops a cut and Backspace takes the last one back. *Ground first* prefers film with the
   camera's own sound; *Air first* prefers views from the air, which are silent, so the music carries them.
 - **As much of the song as you want.** On the timeline in Find & build, the bracket on a song shows the part
   that plays. Drag it along the song, or drag either end to take more or less, up to the whole song (or

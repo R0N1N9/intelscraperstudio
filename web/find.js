@@ -48,8 +48,8 @@ export function install(ctx) {
         ${st.lanes.length ? `<button class="btn sm" id="stWholeBtn" title="The first song from its first second to its last, and the video as long as the song">Whole song</button>` : ''}
         ${st.lanes.some((l) => (trackOf(l.track_id)?.marks || []).length) ? `<button class="btn sm" id="stMarks" title="Puts a cut on every mark you tapped on these songs in the Music library">Use my marks</button>` : ''}
         <label class="fd-check">Video length <input class="input sm" id="stTotal" type="number" min="5" max="1800" step="1" value="${Math.round(st.total)}" style="width:76px"> s</label>
-        <button class="btn ghost sm" id="stUndo" ${st.cuts.length ? '' : 'disabled'}>Undo cut</button><button class="btn ghost sm" id="stClear" ${st.cuts.length ? '' : 'disabled'}>Clear cuts</button>
-        <select class="input" id="stPhotos" aria-label="Where photos go" style="width:auto" title="Where the photos in your selection go. In the quick cuts: runs of photos take the fast cuts and film takes the paced ones."><option value="">Photos: mixed in</option>${[['fast', 'Photos: in the quick cuts'], ['first', 'Photos: first half, film after'], ['second', 'Film first, photos: second half'], ['none', 'No photos']].map(([k, n]) => `<option value="${k}" ${st.photos === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <button class="btn ghost sm" id="stUndo" ${st.cuts.length ? '' : 'disabled'} title="Takes back the last cut you dropped, then the one before it">Undo cut <kbd>⌫</kbd></button><button class="btn ghost sm" id="stClear" ${st.cuts.length ? '' : 'disabled'}>Clear cuts</button>
+        <select class="input" id="stPhotos" aria-label="Where photos go" style="width:auto" title="Where the photos in your selection go. In the quick cuts: runs of photos take the fast cuts and film takes the paced ones."><option value="">Photos: mixed in</option>${[['fast', 'Photos: in the quick cuts'], ['first', 'Photos: first half, film after'], ['after', 'Film until it runs out, then photos'], ['second', 'Film first, photos: second half'], ['none', 'No photos']].map(([k, n]) => `<option value="${k}" ${st.photos === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <select class="input" id="stAir" aria-label="Ground or air" style="width:auto" title="Film from the ground carries the camera’s own sound; views from the air are silent, so the music carries them."><option value="">Ground and air</option>${[['ground', 'Ground first (camera sound)'], ['air', 'Air first (music carries it)']].map(([k, n]) => `<option value="${k}" ${st.air === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <span class="mono" id="stAt" style="font-size:12.5px;margin-left:auto">${fmtDur(st.at)} / ${fmtDur(st.total)} · ${plural(st.cuts.length, 'cut')}</span>
       </div>
@@ -86,7 +86,7 @@ export function install(ctx) {
     const t = +st.at.toFixed(2);
     if (t < 0.5 || t > st.total - 0.5) { toast('A cut needs half a second of video on each side'); return; }
     if (st.cuts.some((c) => Math.abs(c.t - t) < 0.3)) return;
-    st.cuts.push({ t, kind: st.next || null }); st.cuts.sort((a, b) => a.t - b.t); st.lastCut = t; st.next = '';
+    st.cuts.push({ t, kind: st.next || null }); st.cuts.sort((a, b) => a.t - b.t); st.lastCut = t; (st.hist = st.hist || []).push(t); st.next = '';
     stPaint();
   }
   // The cut generator: cuts made from each song's own shape (its quiet parts, drops and breakdowns) for the part of it
@@ -173,7 +173,11 @@ export function install(ctx) {
     $('#stPlay').onclick = stPlay;
     $('#stCut').onclick = stAddCut;
     $('#stNext').onchange = (e) => { st.next = e.target.value; };
-    $('#stUndo').onclick = () => { const i = st.cuts.findIndex((c) => c.t === st.lastCut); st.cuts.splice(i >= 0 ? i : st.cuts.length - 1, 1); st.lastCut = null; stPaint(); };
+    $('#stUndo').onclick = () => {      // the cuts you dropped, newest first; then whatever cut is last on the timeline
+      st.hist = (st.hist || []).filter((t) => st.cuts.some((c) => c.t === t));
+      const t = st.hist.pop(), i = st.cuts.findIndex((c) => c.t === t);
+      st.cuts.splice(i >= 0 ? i : st.cuts.length - 1, 1); st.lastCut = null; stPaint();
+    };
     $('#stClear').onclick = () => { if (confirm(`Remove all ${st.cuts.length} cuts?`)) { st.cuts = []; stPaint(); } };
     $('#stTotal').onchange = (e) => {
       st.total = Math.max(5, Math.min(1800, +e.target.value || 60));
@@ -277,6 +281,11 @@ export function install(ctx) {
     });
   }
   addEventListener('keydown', (e) => {   // Enter drops a cut while the timeline plays, wherever the pointer is
+    if (e.key === 'Backspace') {     // Backspace takes back the last cut, unless you are typing
+      if (!st.on || !st.cuts.length || !location.hash.startsWith('#find') || !$('#stUndo') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+      if (!(st.playing || e.target === document.body || e.target.closest?.('#fdSt'))) return;
+      e.preventDefault(); $('#stUndo').click(); return;
+    }
     if (e.key !== 'Enter' || !st.on || !location.hash.startsWith('#find') || !$('#fdSt')) return;
     const typing = /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(e.target.tagName) && e.target.id !== 'stCut';
     if (!(st.playing || e.target.closest?.('#fdSt')) || (typing && !st.playing)) return;
@@ -291,7 +300,7 @@ export function install(ctx) {
     el.innerHTML = `<details class="br" ${b.open ? 'open' : ''}><summary><b>Plan it with Claude</b> <span class="dim">by copy and paste: describe what you want, paste the prompt into Claude, paste the reply back</span></summary>
       <div class="stack" style="gap:10px;margin-top:10px">
         <div class="field"><label for="brWish">1 · What you want (the vibe, the story, the kinds of shots)</label><textarea class="input" id="brWish" rows="3" placeholder="For example: a calm morning in the city. Open wide from the drone, then people and small details, slow motion on the water, the talking part in the middle without music, end on the skyline.">${esc(b.wish)}</textarea></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" id="brMake" type="button">Write the prompt</button><span class="dim" style="font-size:12px">Uses the footage ticked above, the length you set, and your songs. The app sends nothing: you paste it yourself.</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" id="brMake" type="button">Write the prompt</button><button class="btn sm" type="button" id="brMic" title="Say what you want instead of typing it. The app writes it down on this computer; the recording is not sent anywhere."></button><span class="dim" style="font-size:12px">Uses the footage ticked above, the length you set, and your songs. The app sends nothing: you paste it yourself.</span></div>
         ${b.prompt ? `<div class="field"><label for="brPrompt">2 · Paste this into Claude <span class="dim">(${b.info || ''})</span></label><textarea class="input mono" id="brPrompt" rows="7" readonly style="font-size:11.5px">${esc(b.prompt)}</textarea></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" id="brCopy" type="button">Copy the prompt</button><a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude ↗</a><span class="dim" style="font-size:12px">It holds the file names, the times and places the footage was shot, and any words spoken in it. Read it first if that matters.</span></div>
         <div class="field"><label for="brReply">3 · Paste Claude’s reply here</label><textarea class="input mono" id="brReply" rows="5" style="font-size:11.5px" placeholder="The whole reply is fine: the app finds the plan in it.">${esc(b.reply)}</textarea></div>
@@ -304,6 +313,7 @@ export function install(ctx) {
     const d = $('details', el);
     d.ontoggle = () => { b.open = d.open; };
     $('#brWish').oninput = (e) => { b.wish = e.target.value; };
+    window.dictation($('#brMic'), $('#brWish'));
     $('#brMake').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
@@ -407,7 +417,20 @@ export function install(ctx) {
         <div class="t"><span class="eyebrow">Stitch a video</span><h2>Make one video from ${plural(chosen.length, 'item')}</h2>
           ${(() => { const vids = chosen.filter((i) => i.kind === 'video'); if (!vids.length) return ''; const all = vids.reduce((a, i) => a + (i.duration || 0), 0), best = vids.reduce((a, i) => a + (i.usable ? (i.moment || 0) : 0), 0); const hm = (t) => t >= 3600 ? `${Math.floor(t / 3600)} h ${Math.round((t % 3600) / 60)} min` : fmtDur(t);
             return `<span class="fd-total"><b>${hm(all)}</b> of video in ${plural(vids.length, 'clip')} · <b>${hm(best)}</b> in their best moments, which is about how long a video of these can be before shots repeat or run long</span>`; })()}
-          <span class="muted" style="font-size:13px">Click a picture below to take it out or put it in. Hold <kbd>Shift</kbd> or <kbd>Ctrl</kbd> and click another to select everything in between, or press and drag across pictures. The best moment of each clip is used, in the order it was shot, cut to the music. For a photo reel, press <b style="font-weight:500">Photos only</b>; photos you edited or touched up are shown with their edit.</span></div>
+          <span class="muted" style="font-size:13px">Click a picture below (or <kbd>Ctrl</kbd>-click) to take it out or put it in. <kbd>Shift</kbd>-click another and everything in between follows the one you clicked first. Press and drag across pictures to do the same to all of them. The best moment of each clip is used, in the order it was shot, cut to the music. For a photo reel, choose <b style="font-weight:500">Best photos</b> or take out all videos; photos you edited or touched up are shown with their edit.</span></div>
+        <div class="fd-pickbar"><span class="eyebrow">Choose</span>
+          <button class="btn ghost sm" id="fdAll" title="Everything found that can be used">All (${r.items.filter((i) => i.usable).length})</button>
+          <button class="btn ghost sm" data-best="both" title="The best-scored third of the videos and of the photos">Best of both</button>
+          <button class="btn ghost sm" data-best="video" title="The best-scored third of the videos, no photos">Best videos</button>
+          <button class="btn ghost sm" data-best="photo" title="The best-scored third of the photos, no videos">Best photos</button>
+          <button class="btn ghost sm" id="fdNone">None</button>
+          <span class="eyebrow" style="margin-left:10px">Take out</span>
+          <button class="btn ghost sm" data-drop="photo" ${chosen.some((i) => i.kind === 'photo') ? '' : 'disabled'}>All photos (${chosen.filter((i) => i.kind === 'photo').length})</button>
+          ${(() => { const n = chosen.length - new Set(chosen.map((i) => i.alike ?? 'x' + i.id)).size; return `<button class="btn ghost sm" id="fdAlike" ${n ? '' : 'disabled'} title="Where several of the chosen pictures look alike (the same subject against the same background), only the best-scored one stays">Look-alikes (${n})</button>`; })()}
+          <button class="btn ghost sm" data-drop="video" ${chosen.some((i) => i.kind === 'video') ? '' : 'disabled'}>All videos (${chosen.filter((i) => i.kind === 'video').length})</button>
+          <button class="btn sm" id="fdViewBtn" ${chosen.length ? '' : 'disabled'} style="margin-left:auto">${f.view?.open ? 'Close the viewer' : '▶ Look through them one at a time'}</button>
+        </div>
+        <div id="fdView"></div>
         <div class="fd-form">
           <div class="field"><label for="fdTitle">Title</label><input class="input" id="fdTitle" maxlength="120" value="${esc(f.title ?? r.title)}"></div>
           <div class="field"><label for="fdLen">Length</label><select class="input" id="fdLen">${[['', 'Automatic'], [30, '30 seconds'], [60, '1 minute'], [90, '1½ minutes'], [180, '3 minutes'], [300, '5 minutes']].map(([v, l]) => `<option value="${v}" ${String(f.seconds || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -418,30 +441,25 @@ export function install(ctx) {
           <div class="field" id="fdPl" hidden style="grid-column:1/-1"><label>Added to your playlists around then</label><div id="fdPlList" style="display:flex;gap:6px;flex-wrap:wrap"></div></div>
           <div class="field"><label for="fdStyle">Style</label><select class="input" id="fdStyle" title="Trip vlog: the app picks the best shot of every place and cuts it to the sections and beats of one song, with a title, captions and credits; the choices below about cuts and music are left to it. Cinematic: the song carries the video. Vlog: the camera’s own sound carries it, with music only at the opening and the close. Raw: only what the camera heard, nothing added."><option value="" ${f.style === '' ? 'selected' : ''}>As chosen below</option>${[['trip', 'Trip vlog: the best of every place, cut to one song'], ['cinematic', 'Cinematic music video'], ['vlog', 'Vlog: music and camera sound take turns'], ['raw', 'Raw: no music']].map(([k, n]) => `<option value="${k}" ${(f.style ?? (state.status?.config?.story_style === 'trip' ? 'trip' : '')) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="fdFps">Frames a second</label><select class="input" id="fdFps" title="24 looks like cinema, and lets film shot at 30 frames a second play in gentle slow motion (80%) and film shot at 60 at 40%. 30 is the usual for the web. 60 is smoothest, with no slow motion unless the film was shot at 120. Kept as your default.">${[[24, '24 · cinematic'], [30, '30 · standard'], [60, '60 · smooth']].map(([k, n]) => `<option value="${k}" ${(state.status?.config?.story_fps || 30) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-          <div class="field"><label for="fdMusicality">How the cuts play with the song</label><select class="input" id="fdMusicality" title="Calm: long holds, no quick cuts. Balanced: the two beats before each drop become four quick cuts inside one shot, and the shot the drop lands on is held. Lively: the same wherever the song picks up again. Used by the Trip vlog style. Kept as your default.">${[['calm', 'Calm: long holds'], ['balanced', 'Balanced: quick cuts into each drop'], ['lively', 'Lively: quick cuts into every change']].map(([k, n]) => `<option value="${k}" ${(state.status?.config?.story_musicality || 'balanced') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-          <details class="fd-grp" data-grp="music" ${f.grp?.music ? 'open' : ''}><summary><b>Music and sound</b> <span class="dim">how cuts follow the song, how much music, fades, sound effects</span></summary><div class="fd-form">
-          <div class="field"><label for="fdSync">How cuts follow the music</label><select class="input" id="fdSync"><option value="">As set in Settings</option>${ctx.SYNCS.map(([k, n, about]) => `<option value="${k}" ${f.sync === k ? 'selected' : ''} title="${esc(about)}">${n}${k === 'marks' ? ` (${state.tracks.filter((t) => (t.marks || []).length).length} marked ${state.tracks.filter((t) => (t.marks || []).length).length === 1 ? 'song' : 'songs'})` : ''}</option>`).join('')}</select></div>
-          <div class="field"><label for="fdSongs">Songs</label><select class="input" id="fdSongs"><option value="">As set in Settings</option>${ctx.SONGS.map(([k, n]) => `<option value="${k}" ${f.songs === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-          <div class="field"><label for="fdAmount">How much music</label><select class="input" id="fdAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns. For none at all, choose No music above."><option value="">As set in Settings</option>${[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close'], ['turns', 'Takes turns with the camera’s own sound']].map(([k, n]) => `<option value="${k}" ${f.amount === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-          <div class="field"><label for="fdIn">The music comes in</label><select class="input" id="fdIn"><option value="">As set in Settings</option>${ctx.MUSIC_IN.map(([k, n]) => `<option value="${k}" ${f.min === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-          <div class="field"><label for="fdOut">The music goes out</label><select class="input" id="fdOut"><option value="">As set in Settings</option>${ctx.MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${f.mout === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field" style="grid-column:1/-1"><label for="fdAsk">What should the video be about? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: the beach day, open on the top-down drone shot, then people, fast cuts, no photos, vertical">${esc(f.ask || '')}</textarea><span class="dim" style="font-size:12px"><button class="btn sm" type="button" id="fdMic" title="Say what you want instead of typing it. The app writes it down on this computer; the recording is not sent anywhere."></button> Read by the app itself: subjects to show or leave out, length, pace, shape, music. Subjects are matched against what is in each shot once the footage has been looked at. For a plan written shot by shot, use <b style="font-weight:500">Plan it with Claude</b> below.</span></div>
+          <div class="fd-sec">Cuts and music</div>
+          <div class="field only-trip"><label for="fdMusicality">How the cuts play with the song</label><select class="input" id="fdMusicality" title="Calm: long holds, no quick cuts. Balanced: the two beats before each drop become four quick cuts inside one shot, and the shot the drop lands on is held. Lively: the same wherever the song picks up again. Used by the Trip vlog style. Kept as your default.">${[['calm', 'Calm: long holds'], ['balanced', 'Balanced: quick cuts into each drop'], ['lively', 'Lively: quick cuts into every change']].map(([k, n]) => `<option value="${k}" ${(state.status?.config?.story_musicality || 'balanced') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field only-classic"><label for="fdSync">How cuts follow the music</label><select class="input" id="fdSync"><option value="">As set in Settings</option>${ctx.SYNCS.map(([k, n, about]) => `<option value="${k}" ${f.sync === k ? 'selected' : ''} title="${esc(about)}">${n}${k === 'marks' ? ` (${state.tracks.filter((t) => (t.marks || []).length).length} marked ${state.tracks.filter((t) => (t.marks || []).length).length === 1 ? 'song' : 'songs'})` : ''}</option>`).join('')}</select></div>
+          <div class="field only-classic"><label for="fdSongs">Songs</label><select class="input" id="fdSongs"><option value="">As set in Settings</option>${ctx.SONGS.map(([k, n]) => `<option value="${k}" ${f.songs === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field only-classic"><label for="fdAmount">How much music</label><select class="input" id="fdAmount" title="Steps back: where someone talks or a clip's own sound stands out, that shot is held longer and the music fades away for it, then returns. For none at all, choose No music above."><option value="">As set in Settings</option>${[['breaks', 'Steps back for moments worth hearing'], ['full', 'All the way through'], ['little', 'Only at the opening and the close'], ['turns', 'Takes turns with the camera’s own sound']].map(([k, n]) => `<option value="${k}" ${f.amount === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field only-classic"><label for="fdIn">The music comes in</label><select class="input" id="fdIn"><option value="">As set in Settings</option>${ctx.MUSIC_IN.map(([k, n]) => `<option value="${k}" ${f.min === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="field only-classic"><label for="fdOut">The music goes out</label><select class="input" id="fdOut"><option value="">As set in Settings</option>${ctx.MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${f.mout === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdSfx" ${f.sfx ?? state.status?.config?.story_sfx ? 'checked' : ''}> Add sound effects where they fit <span class="dim">(atmosphere under silent shots, a whoosh between scenes)</span></label>
-          </div></details>
-          <details class="fd-grp" data-grp="photos" ${f.grp?.photos ? 'open' : ''}><summary><b>Photos</b> <span class="dim">how long each stays, the shutter sound</span></summary><div class="fd-form">
-          <div class="field"><label for="fdHold">Each photo stays for</label><select class="input" id="fdHold">${[['', 'Automatic'], [1, '1 second'], [1.5, '1½ seconds'], [2.5, '2½ seconds'], [4, '4 seconds'], [6, '6 seconds']].map(([v, l]) => `<option value="${v}" ${String(f.hold || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdShutter" ${f.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in <span class="dim">(for photo reels and galleries)</span></label>
-          </div></details>
-          <details class="fd-grp" data-grp="words" ${f.grp?.words ? 'open' : ''}><summary><b>Words and finish</b> <span class="dim">title and stamps, closing credits, cinema bars</span></summary><div class="fd-form">
-          <div class="field"><label for="fdWords">Words on the picture</label><select class="input" id="fdWords" title="They come in on a cut or a beat and go out a few beats later. The title sits in the middle of a wide opening shot, otherwise on the quieter side; stamps sit small in the corner. You can change or add words on any shot in the Video editor."><option value="">As set in Settings</option>${[['none', 'None'], ['title', 'The title over the opening shot'], ['stamps', 'Place and date in the corner as each scene opens'], ['both', 'Title, and place and date stamps']].map(([k, n]) => `<option value="${k}" ${f.words === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="fd-sec">Words and finish</div>
+          <div class="field"><label for="fdTitleOn">Title on the picture</label><select class="input" id="fdTitleOn" title="The title is set in the middle of the picture, in capitals. In a trip vlog it comes in on the first drop of the song: count 16, or count 32 when that is where the song really opens up. Change its words in the Title box, its colour and font in the Automatic videos bar on the Studio screen.">${[['huge', 'Huge, in the centre, on the first drop'], ['big', 'Big, in the centre'], ['normal', 'Normal size'], ['none', 'No title']].map(([k, n]) => `<option value="${k}" ${(f.titleOn ?? (state.status?.config?.title_size || 'huge')) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <label class="fd-check"><input type="checkbox" id="fdStamps" ${f.stamps ?? true ? 'checked' : ''}> Place and date in the corner as each scene opens</label>
           <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdOutro" ${f.outro ?? state.status?.config?.story_outro ? 'checked' : ''}> Outro: the dates and the music credits over the last shot</label>
           <label class="fd-check" style="grid-column:1/-1"><input type="checkbox" id="fdBars" ${f.bars ?? state.status?.config?.story_bars ? 'checked' : ''}> Cinema bars above and below <span class="dim">(2.39:1; the title colour and font are set in the Automatic videos bar on the Studio screen)</span></label>
-          </div></details>
-          <details class="fd-grp" data-grp="footage" ${f.grp?.footage ? 'open' : ''}><summary><b>Which footage</b> <span class="dim">dates to keep, which devices</span></summary><div class="fd-form">
-          <div class="field"><label for="fdSince">First footage from</label><input class="input" type="date" id="fdSince" value="${esc(f.since || '')}" title="Leave out anything in your selection shot before this day"></div>
-          <div class="field"><label for="fdUntil">Last footage until</label><input class="input" type="date" id="fdUntil" value="${esc(f.until || '')}" title="Leave out anything in your selection shot after this day"></div>
+          ${chosen.some((i) => i.kind === 'photo') ? '<div class="fd-sec">Photos</div>' : ''}
+          <div class="field" ${chosen.some((i) => i.kind === 'photo') ? '' : 'hidden'}><label for="fdHold">Each photo stays for</label><select class="input" id="fdHold">${[['', 'Automatic'], [1, '1 second'], [1.5, '1½ seconds'], [2.5, '2½ seconds'], [4, '4 seconds'], [6, '6 seconds']].map(([v, l]) => `<option value="${v}" ${String(f.hold || '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <label class="fd-check" ${chosen.some((i) => i.kind === 'photo') ? '' : 'hidden'} style="grid-column:1/-1"><input type="checkbox" id="fdShutter" ${f.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in <span class="dim">(for photo reels and galleries)</span></label>
+          <div class="fd-sec">Devices</div>
           <div class="field" style="grid-column:1/-1"><label for="fdMix">Which devices the film comes from</label>${ctx.mixHtml('fdMix', f.mix || null, 'Exactly what I selected')}</div>
-          </div></details>
-          <div class="field" style="grid-column:1/-1"><label for="fdAsk">Anything specific? (optional)</label><textarea class="input" id="fdAsk" rows="2" placeholder="For example: vertical, fast cuts, chill music, drone shots first, no photos">${esc(f.ask || '')}</textarea></div>
         </div>
         ${(() => { const vids = chosen.filter((i) => i.kind === 'video'), tall = vids.filter((i) => i.shape === 'tall').length, wide = vids.filter((i) => i.shape === 'wide').length;
           if (!tall) return '';
@@ -454,14 +472,11 @@ export function install(ctx) {
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button class="btn primary" id="fdMake" ${chosen.length ? '' : 'disabled'}>Make the video</button>
           <button class="btn sm" id="fdGroups" ${chosen.length > 1 ? '' : 'disabled'} title="Splits your selection into groups shot together (no more than a day and a half apart, within 60 km) and makes one video of each, named for the place and the dates. Uses the choices above.">One video per place</button>
-          <button class="btn ghost sm" id="fdAll">Select all that can be used (${r.items.filter((i) => i.usable).length})</button>
-          <button class="btn ghost sm" id="fdNone">Clear selection</button>
-          <button class="btn ghost sm" id="fdVideos">Videos only</button><button class="btn ghost sm" id="fdPhotos">Photos only</button>
         </div>
         <div data-jobs="story" hidden></div>
       </div>
       ${[...groups].map(([k, items]) => `<div class="stack" style="gap:8px"><div class="row-sw"><span class="eyebrow">${r.subject && !r.around ? k : esc(dayName(k))} · ${items.length}</span>${r.subject ? '' : `<a class="btn ghost sm" href="#review/${items[0].shoot_id}">Open ${esc(items[0].shoot || 'shoot')}</a>`}</div><div class="clips">${items.map(card).join('')}</div></div>`).join('')}`;
-    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.style = $('#fdStyle').value; f.words = $('#fdWords').value; f.since = $('#fdSince').value; f.until = $('#fdUntil').value; f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.outro = $('#fdOutro').checked; f.bars = $('#fdBars').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
+    const keep = () => { f.title = $('#fdTitle').value; f.seconds = $('#fdLen').value; f.ask = $('#fdAsk').value; f.music = $('#fdMusic').value; f.sync = $('#fdSync').value; f.songs = $('#fdSongs').value; f.amount = $('#fdAmount').value; f.style = $('#fdStyle').value; f.titleOn = $('#fdTitleOn').value; f.stamps = $('#fdStamps').checked; f.words = f.titleOn === 'none' ? (f.stamps ? 'stamps' : 'none') : (f.stamps ? 'both' : 'title'); f.min = $('#fdIn').value; f.mout = $('#fdOut').value; f.sfx = $('#fdSfx').checked; f.outro = $('#fdOutro').checked; f.bars = $('#fdBars').checked; f.hold = $('#fdHold').value; f.shutter = $('#fdShutter').checked; f.mix = ctx.mixRead('fdMix'); };
     ctx.mixWire('fdMix');
     // Picking: a click toggles one; Shift or Ctrl and a click selects everything between it and the last one clicked;
     // pressing and dragging across pictures puts them all in (or takes them all out, if the first one was in).
@@ -479,7 +494,8 @@ export function install(ctx) {
       b.onclick = (ev) => {
         if (f.skipClick) return;
         const a = order.indexOf(f.last), z = order.indexOf(id);
-        if (ev.shiftKey && a >= 0 && a !== z) for (const x of order.slice(Math.min(a, z), Math.max(a, z) + 1)) f.picked.add(x);
+        // Shift: everything from the last one clicked to this one goes the way that one went (in, or out)
+        if (ev.shiftKey && a >= 0 && a !== z) { const on = f.picked.has(f.last); for (const x of order.slice(Math.min(a, z), Math.max(a, z) + 1)) on ? f.picked.add(x) : f.picked.delete(x); }
         else f.picked.has(id) ? f.picked.delete(id) : f.picked.add(id);
         f.last = id; redraw();
       };
@@ -487,8 +503,38 @@ export function install(ctx) {
     const set = (ids) => { keep(); f.picked = new Set(ids); drawResults(); };
     $('#fdAll').onclick = () => set(r.items.filter((i) => i.usable).map((i) => i.id));
     $('#fdNone').onclick = () => set([]);
-    $('#fdVideos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'video').map((i) => i.id));
-    $('#fdPhotos').onclick = () => set(r.items.filter((i) => i.usable && i.kind === 'photo').map((i) => i.id));
+    // Of pictures that look alike (the same subject against the same background), only the best-scored one.
+    const oneEach = (items) => { const seen = new Set(); return [...items].sort((x, y) => (y.score || 0) - (x.score || 0)).filter((i) => { if (i.alike == null) return true; if (seen.has(i.alike)) return false; seen.add(i.alike); return true; }); };
+    const best = (kind) => { const of = oneEach(r.items.filter((i) => i.usable && i.kind === kind)); return of.slice(0, Math.max(Math.min(3, of.length), Math.ceil(of.length / 3))).map((i) => i.id); };
+    $$('[data-best]', el).forEach((b) => (b.onclick = () => set(b.dataset.best === 'both' ? [...best('video'), ...best('photo')] : best(b.dataset.best))));
+    $('#fdAlike').onclick = () => set(oneEach(r.items.filter((i) => f.picked.has(i.id))).map((i) => i.id));
+    $$('[data-drop]', el).forEach((b) => (b.onclick = () => { const kind = Object.fromEntries(r.items.map((i) => [i.id, i.kind])); set([...f.picked].filter((id) => kind[id] !== b.dataset.drop)); }));
+    // The viewer: what is chosen, one at a time, in the order it was shot. Left and right arrows step; X takes one out or puts it back.
+    $('#fdViewBtn').onclick = () => { keep(); f.view = f.view?.open ? { open: false } : { open: true, i: 0, ids: r.items.filter((i) => f.picked.has(i.id)).sort((x, y) => String(x.at || '').localeCompare(String(y.at || ''))).map((i) => i.id) }; drawResults(); if (f.view.open) $('#fdView')?.scrollIntoView({ block: 'nearest' }); };
+    const drawView = () => {
+      const box = $('#fdView'), vw = f.view; if (!box) return;
+      if (!vw?.open || !vw.ids.length) { box.innerHTML = ''; return; }
+      const byId = Object.fromEntries(r.items.map((i) => [i.id, i]));
+      vw.ids = vw.ids.filter((id) => byId[id]); vw.i = Math.max(0, Math.min(vw.ids.length - 1, vw.i));
+      const it = byId[vw.ids[vw.i]]; if (!it) { box.innerHTML = ''; return; }
+      const inn = f.picked.has(it.id), from = (it.best || [0])[0] || 0;
+      box.innerHTML = `<div class="fd-view" tabindex="0" aria-label="The chosen footage, one at a time. Left and right arrows step through it; X takes this one out or puts it back.">
+        <div class="frame vf ${inn ? '' : 'out'}">${it.kind === 'video' ? `<video preload="metadata" playsinline controls muted autoplay src="/api/clips/${it.id}/video#t=${from}" poster="/api/clips/${it.id}/thumb"></video>` : `<img src="/api/clips/${it.id}/thumb" alt="">`}</div>
+        <div class="fd-view-bar"><button class="btn" data-step="-1" ${vw.i ? '' : 'disabled'} aria-label="The one before">◀</button><b class="mono">${vw.i + 1} of ${vw.ids.length}</b><button class="btn" data-step="1" ${vw.i < vw.ids.length - 1 ? '' : 'disabled'} aria-label="The next one">▶</button>
+          <span class="fd-view-say"><b style="font-weight:500">${esc(it.name)}</b> <span class="dim">· ${esc(dayName(it.day))}${it.place ? ' · ' + esc(it.place) : ''} · ${esc(it.camera)}${it.kind === 'video' ? ` · ${fmtDur(it.duration)}${it.fps ? ` · ${Math.round(it.fps)} fps` : ''}${it.best ? ` · best moment ${fmtDur(it.best[0])}–${fmtDur(it.best[1])}` : ''}` : ' · photo'}${it.score != null ? ` · scored ${Math.round(it.score)}` : ''}${it.type && it.type !== 'other' ? ` · ${esc(it.type)}` : ''}</span>${it.why ? `<br><span class="dim">${esc(it.why)}</span>` : ''}</span>
+          ${it.kind === 'video' ? `<button class="btn sm" data-moment title="Mark the part of this clip to use, and its speed">Choose the moment</button>` : ''}
+          <button class="btn ${inn ? '' : 'primary'}" data-toggle>${inn ? 'Take out' : 'Put back in'} <kbd>X</kbd></button></div>
+        <div class="fd-strip">${vw.ids.map((id, k) => `<button class="${k === vw.i ? 'on' : ''} ${f.picked.has(id) ? '' : 'out'}" data-at="${k}" title="${esc(byId[id].name)}">${byId[id].thumb ? `<img src="/api/clips/${id}/thumb" alt="" loading="lazy">` : ''}</button>`).join('')}</div></div>`;
+      const go = (k) => { vw.i = Math.max(0, Math.min(vw.ids.length - 1, k)); drawView(); $('.fd-view', box)?.focus({ preventScroll: true }); };
+      const toggle = () => { inn ? f.picked.delete(it.id) : f.picked.add(it.id); const tile = $(`[data-pick="${it.id}"]`, el); if (tile) tile.classList.toggle('sel', !inn); drawTypes(); drawView(); $('.fd-view', box)?.focus({ preventScroll: true }); };
+      $$('[data-step]', box).forEach((b) => (b.onclick = () => go(vw.i + +b.dataset.step)));
+      $$('[data-at]', box).forEach((b) => (b.onclick = () => go(+b.dataset.at)));
+      $('[data-toggle]', box).onclick = toggle;
+      if ($('[data-moment]', box)) $('[data-moment]', box).onclick = () => window.momentDialog(it.id);
+      $('.fd-view', box).onkeydown = (ev) => { if (ev.target.closest('input,textarea,select')) return; if (ev.key === 'ArrowRight') { ev.preventDefault(); go(vw.i + 1); } else if (ev.key === 'ArrowLeft') { ev.preventDefault(); go(vw.i - 1); } else if (ev.key.toLowerCase() === 'x') { ev.preventDefault(); toggle(); } };
+      $('.fd-strip .on', box)?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    };
+    drawView();
     if ($('#fdIndex')) $('#fdIndex').onclick = async (ev) => { ev.target.disabled = true; try { await api('/find/index', { method: 'POST' }); toast('Looking at your library. Search again when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
     api('/playlists/around', { method: 'POST', body: { ids: chosen.map((i) => i.id) } }).then((r) => {
       if (!r.songs.length || !$('#fdPl')) return;
@@ -501,7 +547,11 @@ export function install(ctx) {
     drawBrief();
     stWire();
     $('#fdSpeed').onchange = (e) => { f.speed = e.target.checked; };
-    $$('[data-grp]', $('#fdBuild')).forEach((d) => (d.ontoggle = () => { (f.grp = f.grp || {})[d.dataset.grp] = d.open; }));
+    // only the choices that apply to the style show: a trip vlog lays its own cuts and music onto the song
+    const byStyle = () => { const trip = $('#fdStyle').value === 'trip'; $$('.only-trip', $('#fdBuild')).forEach((x) => (x.hidden = !trip)); $$('.only-classic', $('#fdBuild')).forEach((x) => (x.hidden = trip)); };
+    byStyle(); $('#fdStyle').addEventListener('change', byStyle);
+    window.dictation($('#fdMic'), $('#fdAsk'));
+    $('#fdTitleOn').onchange = async (e) => { const v = e.target.value; if (v === 'none') return; try { await api('/config', { method: 'PUT', body: { title_size: v } }); if (state.status?.config) state.status.config.title_size = v; } catch (err) { toast(err.message); } };
     for (const [id, key, num] of [['fdFps', 'story_fps', true], ['fdMusicality', 'story_musicality', false]]) {
       $('#' + id).onchange = async (e) => { const v = num ? +e.target.value : e.target.value; try { await api('/config', { method: 'PUT', body: { [key]: v } }); if (state.status?.config) state.status.config[key] = v; toast('Kept as your default'); } catch (err) { toast(err.message); } };
     }
@@ -520,7 +570,7 @@ export function install(ctx) {
         }
         await api('/find/story', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, prompt: f.ask || null, seconds: f.seconds ? +f.seconds : null,
           photo_seconds: f.hold ? +f.hold : null, shutter: !!f.shutter, music: f.music === 'none' ? false : f.music === 'auto' ? null : true,
-          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, amount: f.amount || null, style: f.style || null, outro: f.outro ?? null, bars: f.bars ?? null, words: f.words || null, since: f.since || null, until: f.until || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent(), shape: $('#fdShape') ? $('#fdShape').value : null } });
+          track_id: /^\d+$/.test(f.music) ? +f.music : null, generate: f.music.startsWith('gen:') ? f.music.slice(4) : null, sync: f.sync || null, songs: f.songs || null, amount: f.amount || null, style: f.style || null, outro: f.outro ?? null, bars: f.bars ?? null, words: f.words || null, music_in: f.min || null, music_out: f.mout || null, sfx: !!f.sfx, mix: f.mix || null, speed: !!$('#fdSpeed').checked, types: typesSent(), shape: $('#fdShape') ? $('#fdShape').value : null } });
         toast('Cutting the video. It appears on the Videos screen when it is done.'); pollJobs(true);
       } catch (e) { toast(e.message); }
       ev.target.disabled = false;

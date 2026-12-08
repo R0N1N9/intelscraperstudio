@@ -606,9 +606,21 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .mom-row label{display:flex;gap:6px;align-items:center}
 .br{border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px}
 .br summary{cursor:pointer}
-.fd-grp{grid-column:1/-1;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px}
-.fd-grp summary{cursor:pointer}
-.fd-grp[open] summary{margin-bottom:10px}
+.fd-sec{grid-column:1/-1;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted,#888);border-top:1px solid var(--line);padding-top:10px;margin-top:2px}
+.fd-form [hidden]{display:none!important}
+.fd-pickbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.fd-view{display:flex;flex-direction:column;gap:8px;border:1px solid var(--line);border-radius:12px;padding:10px;outline:none}
+.fd-view:focus-visible{border-color:var(--accent)}
+.fd-view .frame{max-height:56vh;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden;margin:0 auto;width:min(100%,calc(56vh*16/9))}
+.fd-view .frame video,.fd-view .frame img{width:100%;height:100%;object-fit:contain;display:block}
+.fd-view .frame.out{opacity:.35}
+.fd-view-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px}
+.fd-view-say{flex:1;min-width:220px;line-height:1.4}
+.fd-strip{display:flex;gap:4px;overflow-x:auto;padding-bottom:4px}
+.fd-strip button{flex:none;width:72px;height:42px;border:2px solid transparent;border-radius:6px;padding:0;background:var(--line);overflow:hidden;cursor:pointer}
+.fd-strip button img{width:100%;height:100%;object-fit:cover;display:block}
+.fd-strip button.on{border-color:var(--accent)}
+.fd-strip button.out{opacity:.3}
 .st-cut.k-jump{opacity:.55}
 .st-cut.k-hold{box-shadow:0 0 0 2px var(--accent)}
 .guide details{border-top:1px solid var(--line);padding:9px 0;font-size:13.5px}

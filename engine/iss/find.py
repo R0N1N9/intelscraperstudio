@@ -564,6 +564,7 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "camera": c["camera"] or "Unknown camera", "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
               "moment": round(max(0.0, float(c["best_end"]) - float(c.get("best_start") or 0)), 1) if c["kind"] == "video" and c.get("best_end") else None,
+              "best": [round(float(c.get("best_start") or 0), 1), round(float(c["best_end"]), 1)] if c["kind"] == "video" and c.get("best_end") else None,
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
               "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
               "shape": story.orient(c) if c["kind"] == "video" else None,
@@ -571,6 +572,27 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "drone_moves": (c.get("metrics") or {}).get("drone_moves") if isinstance(c.get("metrics"), dict) else None,
               "type": sorts.get(c["id"], {}).get("type"), "moving": sorts.get(c["id"], {}).get("moving"),
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
+    # Pictures that look alike share a number: the same subject against the same background, taken one after another.
+    # Each is set against the few taken just before it, so a long list stays quick.
+    from . import analyze
+    head = {c["id"]: c["id"] for c in pool}
+
+    def top(i: int) -> int:
+        while head[i] != i:
+            head[i] = head[head[i]]
+            i = head[i]
+        return i
+    shot = sorted(pool, key=lambda c: (c.get("recorded_at") or "", c["id"]))
+    for n, c in enumerate(shot):
+        for other in (c.get("similar_to"), c.get("set_id")):
+            if other in head:
+                head[max(top(c["id"]), top(other))] = min(top(c["id"]), top(other))
+        for b in shot[max(0, n - 12):n]:
+            if c.get("dhash") and b.get("dhash") and c["kind"] == b["kind"] and analyze.hamming(c["dhash"], b["dhash"]) <= 10:
+                head[max(top(c["id"]), top(b["id"]))] = min(top(c["id"]), top(b["id"]))
+    sizes = Counter(top(c["id"]) for c in pool)
+    for it in items:
+        it["alike"] = top(it["id"]) if sizes[top(it["id"])] > 1 else None
     by_cam = Counter(i["camera"] for i in items)
     return {"when": when and {k: when[k] for k in ("start", "end", "label")}, "subject": subject or None, "kind": kind,
             "around": bool(around_used), "box": list(box) if box else None, "outside_box": outside_box, "within": within, "months": months,
