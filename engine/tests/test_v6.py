@@ -313,3 +313,37 @@ def test_the_same_shots_cut_to_another_song(journey):  # noqa: F811
     got = c.post("/api/stories/1/refit", json={"segments": [{"clip_id": s["clip_id"], "start": s["start"], "length": s["length"]} for s in segs], "track_id": 1})
     assert got.status_code == 200 and got.json()["segments"] and c.post("/api/stories/1/refit", json={"segments": [], "track_id": 1}).status_code == 400
     assert c.post("/api/stories/1/refit", json={"segments": [], "track_id": 999}).status_code == 404
+
+
+def test_a_selection_goes_to_resolve_as_every_good_moment_under_the_cut(journey, tmp_path):  # noqa: F811
+    import xml.etree.ElementTree as ET
+    from iss import resolve
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM clips ORDER BY recorded_at")]
+    plan = trip.plan_trip(clip_ids=ids, target=30, title="Coast", look=False)
+    res = resolve.export_selection(ids, "Coast: day/one", plan, tmp_path / "out")
+    cut = _shots(plan)
+    assert res["clips"] == len(cut) and res["selects"] > len({s["clip_id"] for s in cut}) and res["select_seconds"] > res["cut_seconds"]
+    root = ET.parse(res["path"]).getroot()
+    spine = root.find(".//spine")
+    lower = list(spine)                                                    # V1, the B track: the selects, end to end, in the order filmed
+    assert len(lower) == res["selects"] and all(x.get("lane") is None for x in lower)
+    upper = [x for x in lower[0] if x.get("lane") == "1"]                  # V2, the A track: the cut, hung on the first select
+    assert len(upper) == len(cut) and all(x.tag in ("asset-clip", "video") for x in upper)
+    song = [x for x in lower[0] if x.get("lane") == "-1"]
+    assert len(song) == 1 and song[0].get("audioRole") == "music"
+    frac = lambda v: eval(v.rstrip("s")) if v else 0.0  # noqa: E731, S307
+    base = frac(lower[0].get("start"))
+    at = [frac(x.get("offset")) - base for x in upper]
+    assert abs(at[0]) < 1e-6 and at == sorted(at) and abs(at[-1] + frac(upper[-1].get("duration")) - res["cut_seconds"]) < 0.1
+    assert frac(root.find(".//sequence").get("duration")) >= res["select_seconds"] - 0.1
+    names = [x.name for x in (tmp_path / "out").iterdir()]
+    assert "bins.csv" in names and any(n.endswith(".fcpxml") for n in names) and any(n.endswith(".py") for n in names)
+    # the moments of one clip do not overlap, and none runs past its clip
+    with db.session() as con:
+        long_ = {r[0]: r[1] for r in con.execute("SELECT id, duration FROM clips WHERE kind='video'")}
+        sel = resolve.selects_of(db.rows(con.execute("SELECT * FROM clips")))
+    for s in sel:
+        assert s["clip_id"] not in long_ or s["start"] + s["length"] <= long_[s["clip_id"]] + 0.05
+    c = TestClient(server.app)
+    assert c.post("/api/find/resolve", json={"ids": []}).status_code == 400 and c.post("/api/find/resolve", json={"ids": [10 ** 9]}).status_code == 400

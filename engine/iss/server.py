@@ -1106,6 +1106,41 @@ def find_story(body: FindStoryIn):
     return jobs.submit("story", f"Video · {title}", lambda pr: story.render_story(p, pr))
 
 
+class FindResolveIn(BaseModel):
+    ids: list[int]
+    title: str = ""
+    seconds: float | None = None
+    track_id: int | None = None
+
+
+@app.post("/api/find/resolve")
+def find_resolve(body: FindResolveIn):
+    """A selection sent to DaVinci Resolve with no video rendered: every good moment on the lower video track, the
+    cut to the song over it on the upper one. Saved as a folder in the Stories folder, which opens when it is done."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one clip")
+    _span(None, body.seconds)
+    title = " ".join(body.title.split())[:120] or "Selection"
+    with db.session() as con:
+        if not any(con.execute(f"SELECT 1 FROM clips WHERE id IN ({','.join('?' * len(body.ids[i:i + 500]))}) LIMIT 1",
+                               body.ids[i:i + 500]).fetchone() for i in range(0, len(body.ids), 500)):
+            raise HTTPException(400, "None of those clips are in the library any more")
+    from . import trip
+
+    def work(progress):
+        progress(0, 0, "Choosing the best moments for the cut")
+        plan_ = trip.plan_or(lambda: story.plan_story(None, body.seconds, True, body.track_id, clip_ids=body.ids, title=title),
+                             clip_ids=body.ids, target=body.seconds, track_id=body.track_id, title=title)
+        progress(0, 0, "Laying every good moment under it")
+        res = resolve.export_selection(body.ids, title, plan_)
+        try:
+            _reveal(Path(res["path"]))
+        except Exception:
+            pass  # showing the folder is a convenience
+        return res
+    return jobs.submit("resolve", f"For Resolve · {title}", work)
+
+
 # ---------------------------------------------------------------- shoots & clips
 
 class ShootsStoryIn(BaseModel):

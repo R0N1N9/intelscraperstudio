@@ -302,6 +302,14 @@ it before you paste it if that matters.
   moments, brings in the best unused footage shot within six hours when there are more shots than clips, and
   lets clips return with another moment after that. Check the list, then render; the song starts where you
   heard it. The same panel is in the editor for any story (*Cut to the song…*).
+- **A timeline for DaVinci Resolve, straight from Make.** In Find & build, the Make form ends with two tabs:
+  *A finished video* and *A timeline for DaVinci Resolve*. The second renders nothing. It saves a folder in your
+  Stories folder with a timeline of two video tracks: on the lower one (B) every good moment of everything you
+  chose, end to end in the order filmed, whether or not it fits the song (the moments you marked, each clip's
+  best one and the other good ones the analysis found; a moment over 20 seconds is trimmed to its middle; photos
+  get 3 seconds); on the upper one (A) the best of them cut to the song, at the length you set, with the song
+  under both. Drag a clip up from B to A to swap it in. The folder also holds the script that sorts the files
+  into bins and the same sorting as a list. In Resolve: File → Import → Timeline, and choose the .fcpxml file.
 - **Footage from** is a bar at the top of the editor, over the shots and the song's sections: every column is
   footage shot at that time, bright where it is in the video. Drag either end of the box to take footage from
   earlier or later (hours, days or months); dragged past the edge, the bar reaches further, and *Wider* doubles

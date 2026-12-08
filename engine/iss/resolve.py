@@ -98,8 +98,12 @@ def _frame_counts(segs: list[dict], fps: int) -> list[int]:
     return story.frame_counts([float(s["length"]) for s in segs], fps)
 
 
-def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None) -> tuple[str, dict]:
-    """The story as FCPXML 1.9, and a few counts about it."""
+def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None, selects: list[dict] | None = None) -> tuple[str, dict]:
+    """The story as FCPXML 1.9, and a few counts about it.
+
+    With `selects` ([{clip_id, start, length}], every good moment in the order filmed) the timeline has two video
+    tracks: the selects end to end on the lower one (V1, the "B" track) and the cut over them (V2, the "A" track),
+    so a shot is swapped by dragging it up. The song still lies under both."""
     cache = {} if cache is None else cache
     plan = st["plan"] or {}
     pairs = [(sc, s) for sc, s in _segments(plan) if s.get("clip_id") in clips]
@@ -156,10 +160,19 @@ def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None) -> tuple
     at = 0
     first: tuple[Fraction, int] | None = None     # where the first clip starts in its own time, to hang the song on
     retimed = stills = 0
-    for n, ((_, s), frames) in enumerate(zip(pairs, counts)):
+    over: list[str] = []        # the cut, when it lies over the selects
+    lower = [s for s in (selects or []) if s.get("clip_id") in clips]
+    low_counts = _frame_counts(lower, fps) if lower else []
+    rows = [(s, f, None) for s, f in zip(lower, low_counts)] + [(s, f, 1 if lower else None) for (_, s), f in zip(pairs, counts)]
+    low_total = sum(low_counts)
+    for n, (s, frames, lane) in enumerate(rows):
+        if lane and n == len(lower):
+            at = 0                                  # the cut starts again at the beginning, over the selects
         c = clips[s["clip_id"]]
         still = c["kind"] != "video"
-        offset, dur = sec(at * tl), sec(frames * tl)
+        offset, dur = sec(at * tl + (first[0] if lane else 0)), sec(frames * tl)
+        if lane:
+            offset += f'" lane="{lane}'
         if still:
             a = asset(f"c{c['id']}", c["src_name"] or Path(c["path"]).name, c["path"], video=False, still=True,
                       size=(c["width"], c["height"]) if c.get("width") and c.get("height") else None)
@@ -189,11 +202,11 @@ def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None) -> tuple
         if first is None:
             first = (start, len(spine))
             inner += "{connected}"
-        spine.append(f"{head}>{inner}</{tag}>" if inner else f"{head}/>")
+        (over if lane else spine).append(f"{head}>{inner}</{tag}>" if inner else f"{head}/>")
         at += frames
 
     # under the cut, the song at full length; over it, the finished video, switched off
-    connected = ""
+    connected = "".join(over)
     songs = [x for x in (plan.get("tracks") or ([plan["track"]] if plan.get("track") else [])) if x and x.get("path")]
     hang = sec(first[0])
     music = None
@@ -208,16 +221,16 @@ def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None) -> tuple
         music = x["path"]
     if st.get("path"):
         a = asset("render", Path(st["path"]).name, st["path"], video=True, fps_hint=fps, seconds=st.get("duration") or total / fps, size=(w, h), audio=True)
-        connected += (f'<asset-clip ref="{a["id"]}" lane="1" enabled="0" name={quoteattr(a["name"])} offset="{hang}" start="0s" '
+        connected += (f'<asset-clip ref="{a["id"]}" lane="{2 if lower else 1}" enabled="0" name={quoteattr(a["name"])} offset="{hang}" start="0s" '
                       f'duration="{sec(Fraction(total, fps))}" format="{a["format"]}" tcFormat="NDF"/>')
     spine[first[1]] = spine[first[1]].replace("{connected}", connected)
 
     title = st.get("title") or Path(st.get("path") or "Story").stem
     text = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.9">\n<resources>\n' + "\n".join(res) + "\n</resources>\n"
             f"<library><event name={quoteattr(title)}><project name={quoteattr(title)}>\n"
-            f'<sequence format="r1" duration="{sec(Fraction(total, fps))}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">\n<spine>\n'
+            f'<sequence format="r1" duration="{sec(Fraction(max(total, low_total), fps))}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">\n<spine>\n'
             + "\n".join(spine) + "\n</spine>\n</sequence>\n</project></event></library>\n</fcpxml>\n")
-    return text, {"shots": len(pairs), "frames": total, "fps": fps, "size": (w, h), "retimed": retimed, "photos": stills, "music": music,
+    return text, {"selects": len(lower), "select_frames": low_total, "shots": len(pairs), "frames": total, "fps": fps, "size": (w, h), "retimed": retimed, "photos": stills, "music": music,
                   "files": len({s["clip_id"] for _, s in pairs})}
 
 
@@ -446,6 +459,76 @@ def script(title: str, folder: str, fcpxml_name: str, song: str | None, render: 
 
 
 # ---------------------------------------------------------------- the export
+
+SELECT_MAX = 20.0       # a good moment longer than this is trimmed to its middle on the selects track
+SELECT_PHOTO = 3.0      # a photo's length there
+
+
+def selects_of(clips: list[dict]) -> list[dict]:
+    """Every good moment of these clips, in the order filmed: [{clip_id, start, length}]. A video gives the moments
+    you marked, its best one and the other good ones the analysis found; a photo that can be used gives itself."""
+    from . import story
+    out: list[dict] = []
+    for c in sorted(clips, key=lambda c: (c.get("recorded_at") or "", c["id"])):
+        if not story._usable(c):
+            continue
+        if c["kind"] != "video":
+            out.append({"clip_id": c["id"], "start": 0.0, "length": SELECT_PHOTO})
+            continue
+        got = story.clip_moments(c)
+        spans = sorted([float(m[0]), float(m[1])] for m in [*got.get("mine", []), *([got["best"]] if got.get("best") else []), *got.get("auto", [])])
+        joined: list[list[float]] = []
+        for a, b in spans:
+            if joined and a <= joined[-1][1] + 0.3:
+                joined[-1][1] = max(joined[-1][1], b)
+            else:
+                joined.append([a, b])
+        for a, b in joined:
+            if b - a > SELECT_MAX:
+                a = a + (b - a - SELECT_MAX) / 2
+                b = a + SELECT_MAX
+            if b - a >= 0.5:
+                out.append({"clip_id": c["id"], "start": round(a, 2), "length": round(b - a, 2)})
+    return out
+
+
+def export_selection(clip_ids: list[int], title: str, plan: dict, folder: Path | None = None) -> dict:
+    """A folder that opens in DaVinci Resolve with two video tracks, made straight from a selection, with no video
+    rendered: every good moment of the selection end to end on the lower track (B), and `plan`, the cut to the
+    song, over it on the upper track (A). Also the script that sorts the files into bins."""
+    from . import config
+    ids = sorted(set(clip_ids) | {s["clip_id"] for _, s in _segments(plan) if s.get("clip_id")})
+    every: list[dict] = []
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            every += db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(part))})", part))
+    every = [c for c in every if c.get("path")]
+    by_id = {c["id"]: c for c in every}
+    lower = selects_of(every)
+    if not lower:
+        raise ValueError("Nothing in the selection can be used: the files are rejected, not analyzed yet, or their drive is not connected")
+    stem = "".join(ch if ch.isalnum() or ch in " -_()" else "_" for ch in (title or "Selection")).strip()[:80] or "Selection"
+    if folder is None:
+        root = Path(config.load()["stories_root"])
+        folder, n = root / f"{stem} - Resolve", 1
+        while folder.exists():
+            n += 1
+            folder = root / f"{stem} - Resolve {n}"
+    folder.mkdir(parents=True, exist_ok=True)
+    st = {"plan": plan, "title": title, "path": None, "shoot_id": None}
+    text, facts = fcpxml(st, by_id, selects=lower)
+    rows = bins(st, every)
+    files = {"fcpxml": folder / f"{stem}.fcpxml", "script": folder / f"Import {stem} into Resolve.py", "bins": folder / "bins.csv"}
+    files["fcpxml"].write_text(text, encoding="utf-8")
+    files["bins"].write_text(bins_csv(rows), encoding="utf-8-sig")
+    files["script"].write_text(script(title or stem, str(folder), files["fcpxml"].name, facts["music"], None, facts["size"], facts["fps"]), encoding="utf-8")
+    fps = facts["fps"]
+    return {"folder": str(folder), "path": str(files["fcpxml"]), "script": str(files["script"]), "bins": str(files["bins"]),
+            "selects": facts["selects"], "select_seconds": round(facts["select_frames"] / fps, 1), "clips": facts["shots"],
+            "cut_seconds": round(facts["frames"] / fps, 1), "files": len(by_id), "music": bool(facts["music"]),
+            "missing": sorted({Path(c["path"]).name for c in every if not Path(c["path"]).exists()})}
+
 
 def export(story_id: int) -> dict:
     """Write the folder "<story> - Resolve" beside the story's video."""

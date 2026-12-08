@@ -472,7 +472,12 @@ export function install(ctx) {
         <label class="fd-check"><input type="checkbox" id="fdSpeed" ${f.speed ?? state.status?.config?.story_speed ? 'checked' : ''}> Slow motion and speed-ups where a shot suits them <span class="dim">(slow motion only where the frame rate allows it: film shot at 60 plays at half speed, and in a 24-frame video film shot at 30 plays at 80%; long steady moves at double speed. Set any shot’s speed yourself in the editor, down to 8× slower)</span></label>
         ${st.from ? '<span class="dim" style="font-size:12.5px">The song and the cuts at the top of this page are used: <b style="font-weight:600">Make the video</b> cuts this footage on that timeline.</span>' : stHtml()}
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <button class="btn primary" id="fdMake" ${chosen.length ? '' : 'disabled'}>Make the video</button>
+          <div class="fd-out" role="tablist" aria-label="What to make"><button class="chip ${f.out === 'resolve' ? '' : 'on'}" role="tab" aria-selected="${f.out !== 'resolve'}" data-out="video">A finished video</button><button class="chip ${f.out === 'resolve' ? 'on' : ''}" role="tab" aria-selected="${f.out === 'resolve'}" data-out="resolve">A timeline for DaVinci Resolve</button></div>
+          ${f.out === 'resolve' ? `<div class="panel pad stack" style="gap:6px;font-size:13px"><b style="font-weight:600">Two video tracks, nothing rendered</b>
+            <span><b style="font-weight:500">Lower track (B):</b> every good moment of everything chosen, end to end in the order it was filmed, whether or not it fits the song.</span>
+            <span><b style="font-weight:500">Upper track (A):</b> the best of them, cut to the song chosen above at the length set above. The song lies under both.</span>
+            <span class="dim">In Resolve, drag a clip up from B to A to swap it in. Saved as a folder in your Stories folder with the timeline, a script that sorts the files into bins by day and place, and the same sorting as a list. Your original files are used where they are; nothing is copied or changed. Of the options above, only the title, the length and the song apply.</span></div>` : ''}
+          <button class="btn primary" id="fdMake" ${chosen.length ? '' : 'disabled'}>${f.out === 'resolve' ? 'Make the Resolve timeline' : 'Make the video'}</button>
           <button class="btn sm" id="fdGroups" ${chosen.length > 1 ? '' : 'disabled'} title="Splits your selection into groups shot together (no more than a day and a half apart, within 60 km) and makes one video of each, named for the place and the dates. Uses the choices above.">One video per place</button>
         </div>
         <div data-jobs="story" hidden></div>
@@ -573,9 +578,14 @@ export function install(ctx) {
       try { await api('/find/story', { method: 'POST', body: { ids: [...f.picked], group: 'place', seconds: f.seconds ? +f.seconds : null, music: f.music !== 'none', track_id: /^\d+$/.test(f.music) ? +f.music : null, sync: f.sync || null, amount: f.amount || null, style: f.style || null, words: f.words || null, shutter: !!f.shutter, shape: $('#fdShape') ? $('#fdShape').value : null } }); toast('Making one video for each place. They appear on the Videos screen as they finish.'); pollJobs(true); } catch (e) { toast(e.message); }
       ev.target.disabled = false;
     };
+    $$('[data-out]', el).forEach((b) => (b.onclick = () => { keep(); f.out = b.dataset.out; draw(); }));
     $('#fdMake').onclick = async (ev) => {
       keep(); ev.target.disabled = true;
       try {
+        if (f.out === 'resolve') {
+          await api('/find/resolve', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, seconds: f.seconds ? +f.seconds : null, track_id: +f.music > 0 ? +f.music : null } });
+          toast('Making the Resolve timeline: every good moment on the lower track, the cut to the song over it. The folder opens when it is done.'); pollJobs(true); ev.target.disabled = false; return;
+        }
         if (st.on) {   // cut where you marked, with the songs where you put them
           stStop();
           await api('/find/cuts', { method: 'POST', body: { ids: [...f.picked], title: f.title || r.title, total: st.total, cuts: st.cuts, lanes: st.lanes, speed: !!$('#fdSpeed').checked, types: typesSent(), photos: st.photos || null, air: st.air || null } });

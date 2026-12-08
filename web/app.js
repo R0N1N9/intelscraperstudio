@@ -694,6 +694,7 @@ function summary(j) {
   if (j.kind === 'index' && r.steps && !r.steps.includes('analyze')) return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''} · ${plural(r.waiting || 0, 'file')} waiting to be analyzed`;
   if (j.kind === 'index') return `${r.indexed} files indexed in place${r.skipped ? `, ${r.skipped} already known` : ''}${r.outside ? `, ${r.outside} outside the time you chose` : ''}${r.stories ? ` · ${plural(r.stories.length, 'video', 'videos')} made` : ''}`;
   if (j.kind === 'cleanup') return r.deleted != null ? `${plural(r.deleted, 'photo')} deleted for good` : `${plural(r.moved || 0, 'photo')} moved to the To delete folder`;
+  if (j.kind === 'resolve') return `Saved for Resolve: ${plural(r.selects, 'good moment')} (${fmtDur(r.select_seconds)}) on the lower track, ${plural(r.clips, 'shot')} (${fmtDur(r.cut_seconds)}) cut to the song over them${r.missing?.length ? ` · ${plural(r.missing.length, 'file')} not reachable now` : ''}. In Resolve: File → Import → Timeline, and choose the .fcpxml file in the folder that opened.`;
   if (j.kind === 'vision') return 'Content search is ready';
   if (j.kind === 'speech') return 'Speech is ready';
   if (j.kind === 'listen') return `Listened to ${plural(r.listened, 'clip')} · ${r.a} A-roll · ${r.b} B-roll${r.missing?.length ? ` · ${r.missing.length} not found` : ''}`;
