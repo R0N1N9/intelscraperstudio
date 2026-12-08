@@ -371,6 +371,85 @@ def locate(body: DropIn):
     return {"paths": paths[:5], "checked": bool(body.files or body.dirs)}
 
 
+# Files dropped on the page. A browser hands over a dropped file's contents but never where it is, so single
+# files are copied: songs into "Added songs" in the app folder, footage into a holding folder that is imported
+# into the library like a camera card and then emptied. The files you dropped are only read.
+DROP_BATCH = re.compile(r"[a-z0-9]{6,24}")
+
+
+def added_songs() -> Path:
+    d = config.app_dir() / "Added songs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _drop_kind(name: str) -> str | None:
+    ext = Path(name).suffix.lower()
+    return "music" if ext in music.AUDIO_EXT else "footage" if ext in media.VIDEO_EXT | media.PHOTO_EXT else None
+
+
+@app.put("/api/drop/{batch}")
+async def drop_file(batch: str, name: str, request: Request):
+    """Take one dropped file. The body is the file itself."""
+    clean = Path(name.replace("\\", "/")).name.strip()
+    kind = _drop_kind(clean)
+    if not DROP_BATCH.fullmatch(batch) or not clean or clean.startswith("."):
+        raise HTTPException(400, "That file could not be taken")
+    if kind is None:
+        raise HTTPException(400, f"{clean} is not a song, video or photo the app can use")
+    folder = added_songs() if kind == "music" else config.cache_dir("dropped") / batch
+    folder.mkdir(parents=True, exist_ok=True)
+    dest, part = folder / clean, folder / (clean + ".part")
+    size = 0
+    try:
+        with open(part, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                size += len(chunk)
+        if not size:
+            raise HTTPException(400, f"{clean} came through empty")
+        os.replace(part, dest)
+    finally:
+        if part.exists():
+            part.unlink()
+    if kind == "music":      # a song you took out of the library earlier and now drop again is wanted back
+        from . import playlists
+        playlists.bring_back([str(dest)])
+    return {"name": clean, "kind": kind, "size": size}
+
+
+class DropDoneIn(BaseModel):
+    music: int = 0          # how many songs came in this drop
+    footage: int = 0        # how many videos and photos
+    stories: bool = False   # also cut a video for every shoot that got new files
+
+
+@app.post("/api/drop/{batch}/finish")
+def drop_finish(batch: str, body: DropDoneIn):
+    """Start the work on what was dropped: listen to the songs, import the footage into the library."""
+    if not DROP_BATCH.fullmatch(batch):
+        raise HTTPException(400, "Unknown drop")
+    out = {}
+    if body.music:
+        src = added_songs()
+        out["music"] = jobs.submit("music", f"Music · {body.music} dropped {'song' if body.music == 1 else 'songs'}",
+                                   lambda p: music.import_folder(src, p), pool="music")
+    hold = config.cache_dir("dropped") / batch
+    if body.footage and hold.is_dir():
+        def work(progress):
+            res = ingest.import_source(hold, progress)
+            res["analysis"] = analyze.analyze_many(res["clip_ids"], progress)
+            if body.stories and res["clip_ids"]:
+                with db.session() as con:
+                    marks = ",".join("?" * len(res["clip_ids"]))
+                    touched = {r[0] for r in con.execute(f"SELECT DISTINCT shoot_id FROM clips WHERE id IN ({marks})", res["clip_ids"])}
+                story.stories_for_shoots(touched, res, progress)
+            shutil.rmtree(hold, ignore_errors=True)     # the library has its own verified copies now
+            return res
+        out["footage"] = jobs.submit("import", f"Importing {body.footage} dropped {'file' if body.footage == 1 else 'files'}", work)
+    return out
+
+
 @app.get("/api/sources")
 def sources():
     return ingest.find_sources()

@@ -170,7 +170,7 @@ function pickFolder(title, hint = '', start = '') {
 
 // ---------------------------------------------------------------- drag and drop
 // A browser tells a page a dropped folder's name and contents, never its path. So the app looks the folder up on
-// this PC by name and confirms it by a few of its files; nothing is uploaded or copied by dropping.
+// this PC by name and confirms it by a few of its files; a dropped folder is never copied by dropping.
 function entryList(dir) {
   return new Promise((resolve) => dir.createReader().readEntries((es) => resolve(es), () => resolve([])));
 }
@@ -179,15 +179,15 @@ async function describeDrop(entry) {
   const files = await Promise.all(kids.filter((k) => k.isFile).slice(0, 8).map((k) => new Promise((res) => k.file((f) => res({ name: k.name, size: f.size }), () => res(null)))));
   return { name: entry.name, files: files.filter(Boolean), dirs: kids.filter((k) => k.isDirectory).slice(0, 8).map((k) => k.name) };
 }
-async function whereIs(dt) {
+async function whereIs(dt, only) {
   const uris = (dt.getData('text/uri-list') || '').split(/\r?\n/).filter((u) => u.startsWith('file://'));
-  const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  const entries = only ? [only] : [...(dt.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
   const dir = entries.find((e) => e.isDirectory);
-  if (uris.length && !dir) {  // some Linux file managers do hand over the path
+  if (uris.length && !dir && !only) {  // some Linux file managers do hand over the path
     const p = decodeURIComponent(new URL(uris[0]).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
     try { return { path: (await api('/fs?path=' + encodeURIComponent(p))).path }; } catch { /* a file, or not reachable */ }
   }
-  if (!dir) return { why: entries.length ? 'Drop a folder or a drive, not single files' : 'That could not be read as a folder' };
+  if (!dir) return { why: 'That could not be read as a folder' };
   const d = await describeDrop(dir);
   const r = await api('/fs/locate', { method: 'POST', body: d });
   if (r.paths.length === 1 && r.checked) return { path: r.paths[0], name: d.name };
@@ -212,9 +212,51 @@ function dropChoice(path, info) {
     bg.onclick = (e) => { if (e.target === bg) close(''); };
   });
 }
+// Single files dropped on the page: songs go to the music library, videos and photos are imported. A browser
+// gives a page a dropped file's contents but not where it is, so these are copied on this PC; the files you
+// dropped are only read.
+const DROP_SONG = /\.(mp3|wav|m4a|aac|flac|ogg|aif|aiff|opus|wma)$/i, DROP_FILM = /\.(mp4|mov|mxf|m4v|arw|dng|jpe?g|heic|hif|tiff?)$/i;
+async function takeFiles(files) {
+  const songs = files.filter((f) => DROP_SONG.test(f.name)), film = files.filter((f) => DROP_FILM.test(f.name));
+  const other = files.length - songs.length - film.length;
+  if (!songs.length && !film.length) { toast(files.length === 1 ? `${files[0].name} is not a song, video or photo the app can use` : 'None of those are songs, videos or photos the app can use'); return; }
+  const gb = film.reduce((a, f) => a + f.size, 0) / 1e9;
+  const say = [songs.length ? `${plural(songs.length, 'song')} added to the music library` : '', film.length ? `${plural(film.length, 'video or photo', 'videos and photos')} imported into your library${gb >= 1 ? ` (${gb.toFixed(1)} GB to copy)` : ''}` : ''].filter(Boolean).join('\n');
+  if (!confirm(`${say}\n\nThey are copied on this PC; the files you dropped are not changed.${other ? `\n${plural(other, 'other file')} left out.` : ''}${film.length > 20 ? '\n\nFor a whole card or folder, drop the folder instead: it is read where it is, with nothing sent through the browser.' : ''}\n\nGo ahead?`)) return;
+  const batch = Math.random().toString(36).slice(2, 12).padEnd(8, '0');
+  const all = [...songs, ...film];
+  let ok = { music: 0, footage: 0 }, bad = [];
+  const note = document.createElement('div'); note.className = 'toast'; note.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:95'; document.body.append(note);
+  for (const [i, f] of all.entries()) {
+    note.textContent = `Taking ${f.name} (${i + 1} of ${all.length})…`;
+    try {
+      const res = await fetch(`/api/drop/${batch}?name=${encodeURIComponent(f.name)}`, { method: 'PUT', body: f });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || `Request failed (${res.status})`);
+      ok[d.kind] += 1;
+    } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+  }
+  note.remove();
+  if (ok.music || ok.footage) {
+    try { await api(`/drop/${batch}/finish`, { method: 'POST', body: ok }); } catch (e) { toast(e.message); return; }
+    toast([ok.music ? `Listening to ${plural(ok.music, 'song')}` : '', ok.footage ? `Importing ${plural(ok.footage, 'file')}` : ''].filter(Boolean).join(' · ') + (bad.length ? ` · ${bad.length} could not be taken` : ''));
+    pollJobs(true);
+  }
+  if (bad.length && !(ok.music || ok.footage)) toast(bad[0]);
+}
 async function handleDrop(dt) {
+  // read everything off the drop before the first await: the browser clears it afterwards
+  const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  const loose = entries.length ? [...(dt.files || [])].filter((f) => entries.some((e) => e.isFile && e.name === f.name))
+    : [...(dt.files || [])].filter((f) => DROP_SONG.test(f.name) || DROP_FILM.test(f.name));   // a browser that names no entries still hands over files
+  const dirs = entries.filter((e) => e.isDirectory);
+  if (loose.length && !state.pickerGo) { await takeFiles(loose); if (!dirs.length) return; }
+  if (dirs.length > 1 && !state.pickerGo) { for (const d of dirs) await dropFolder(dt, d); return; }
+  return dropFolder(dt, dirs[0]);
+}
+async function dropFolder(dt, only) {
   let w;
-  try { w = await whereIs(dt); } catch (e) { toast(e.message); return; }
+  try { w = await whereIs(dt, only); } catch (e) { toast(e.message); return; }
   if (state.pickerGo) {  // a folder picker is open: take it there
     if (w.path || w.guess) state.pickerGo(w.path || w.guess); else toast(w.why);
     return;
@@ -234,7 +276,7 @@ function installDrop() {
   const veil = document.createElement('div');
   veil.className = 'drop-veil';
   veil.hidden = true;
-  veil.innerHTML = `<div>${ICON.folder}<b>Drop a folder or a drive</b><span>You choose what happens next. Nothing is uploaded.</span></div>`;
+  veil.innerHTML = `<div>${ICON.folder}<b>Drop a folder, a drive, songs, videos or photos</b><span>A folder or drive is used where it is, and you choose what happens next. Single files are copied into the app on this PC. Nothing leaves this computer.</span></div>`;
   document.body.append(veil);
   let depth = 0;
   const files = (e) => [...(e.dataTransfer?.types || [])].includes('Files');

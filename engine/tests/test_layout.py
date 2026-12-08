@@ -85,3 +85,29 @@ def test_cuts_stay_varied_and_follow_the_song(home, monkeypatch):
     said = []
     story.shape_arc(sc, {i: {"id": i, "kind": "video", "recorded_at": None} for i in range(1, 7)}, said)
     assert [s["clip_id"] for s in sc[0]["segments"]][:3] == [1, 4, 3] and "wide to people to a detail" in said[0]
+
+
+def test_dropped_files_are_copied_in_and_put_to_work(home, monkeypatch):
+    from iss import config, ingest, jobs, music
+    seen = {}
+    monkeypatch.setattr(jobs, "submit", lambda kind, title, fn, **kw: seen.setdefault(kind, (title, fn)) and {"id": kind})
+    with TestClient(server.app) as c:
+        assert c.put("/api/drop/abc123xy", params={"name": "notes.txt"}, content=b"x").status_code == 400
+        assert c.put("/api/drop/../etc", params={"name": "a.mp3"}, content=b"x").status_code in (400, 404, 405)
+        assert c.put("/api/drop/abc123xy", params={"name": "empty.mp3"}, content=b"").status_code == 400
+        got = c.put("/api/drop/abc123xy", params={"name": "../../My Song.mp3"}, content=b"song bytes").json()
+        assert got == {"name": "My Song.mp3", "kind": "music", "size": 10}
+        song = config.app_dir() / "Added songs" / "My Song.mp3"
+        assert song.read_bytes() == b"song bytes" and not list(song.parent.glob("*.part"))
+        assert c.put("/api/drop/abc123xy", params={"name": "C0001.MP4"}, content=b"film").json()["kind"] == "footage"
+        hold = config.cache_dir("dropped") / "abc123xy"
+        assert (hold / "C0001.MP4").read_bytes() == b"film"
+        out = c.post("/api/drop/abc123xy/finish", json={"music": 1, "footage": 1}).json()
+        assert set(out) == {"music", "footage"} and seen["music"][0] == "Music · 1 dropped song" and seen["import"][0] == "Importing 1 dropped file"
+    took = {}
+    monkeypatch.setattr(music, "import_folder", lambda src, p=None: took.setdefault("music", src))
+    monkeypatch.setattr(ingest, "import_source", lambda src, p=None: took.setdefault("film", src) and {"clip_ids": []})
+    monkeypatch.setattr(server.analyze, "analyze_many", lambda ids, p=None: {})
+    seen["music"][1](None)
+    seen["import"][1](None)
+    assert took == {"music": song.parent, "film": hold} and not hold.exists() and song.exists()    # the holding folder is emptied, the song stays
