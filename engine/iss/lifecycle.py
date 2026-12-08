@@ -41,9 +41,20 @@ def serve(port: int) -> None:
     _port = port
     _note(port)
     _server = uvicorn.Server(uvicorn.Config("iss.server:app", host="127.0.0.1", port=port, log_level="warning"))
-    _server.run()
+    try:
+        _server.run()
+    except KeyboardInterrupt:
+        pass
     if _code is not None:
         _finish()
+    # Closed from its window (Ctrl+C): leave at once. Work still going in the background would otherwise keep a
+    # copy alive that no longer listens but still holds the browser's connection, and the page then never loads.
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(0)
 
 
 # ---- one copy at a time ----
@@ -112,7 +123,52 @@ def _free(port: int, seconds: float) -> bool:
     return not _taken(port)
 
 
+def _strays(port: int) -> list[int]:
+    """Copies of the app for this port that are still alive, other than this one and what started it. A copy that
+    was closed from its window can stay behind without listening: the browser keeps talking to it and gets nothing."""
+    mine = {os.getpid(), os.getppid()}
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                                  "ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.CommandLine)\" }"],
+                                 capture_output=True, text=True, timeout=20).stdout
+        else:
+            out = "\n".join(f"{a}|{b}|{c}" for a, b, c in (ln.strip().split(None, 2) for ln in subprocess.run(
+                ["ps", "-eo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=8).stdout.splitlines() if len(ln.split(None, 2)) == 3))
+    except Exception:
+        return []
+    rows = []
+    for ln in out.splitlines():
+        parts = ln.strip().split("|", 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]), parts[2]))
+    kids = {pid for pid, parent, _ in rows if parent == os.getpid()}
+    found = []
+    for pid, parent, cmd in rows:
+        words = cmd.replace('"', " ").split()
+        if pid in mine or pid in kids or "iss" not in words or "serve" not in words or "-m" not in words:
+            continue
+        its = int(words[words.index("--port") + 1]) if "--port" in words and words[-1] != "--port" and words[words.index("--port") + 1].isdigit() else 8765
+        if its == port:
+            found.append(pid)
+    return found
+
+
 def make_way(port: int, say=print) -> str:
+    """One copy at a time: see _make_way. Afterwards, any copy left behind that no longer listens is stopped too."""
+    way = _make_way(port, say)
+    if way == "free":
+        left = _strays(port)
+        if left:
+            say(f"Stopping {len(left)} earlier cop{'y' if len(left) == 1 else 'ies'} of the app that stayed behind "
+                "(the browser may still have been waiting on one). Reload the page if it was blank.")
+            for pid in left:
+                _end(pid)
+    return way
+
+
+def _make_way(port: int, say=print) -> str:
     """Before starting: deal with a copy of the app that is still running on this port.
 
     "free": nothing was there, or the old copy was closed, so this one can start.
