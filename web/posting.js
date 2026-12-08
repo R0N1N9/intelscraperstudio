@@ -105,7 +105,7 @@ export function install(ctx) {
       segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(1), length: +(s.length || 3).toFixed(1), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }))),
       track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
-      aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
+      fps: plan.render?.fps || null, aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
       camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
       music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
@@ -306,7 +306,7 @@ export function install(ctx) {
     const verdict = { keep: 'a keeper', review: 'a close call', reject: 'rejected' }[c.final || c.verdict] || '';
     return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
   };
-  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
+  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
   function drawEditor() {
     const v = $('#v-editor');
     const e = state.ed;
@@ -357,7 +357,7 @@ export function install(ctx) {
               <span class="ed-name"><b>${esc(c?.src_name || 'Missing clip')}</b><small class="dim">${esc(s.label || '')}</small></span>
               ${c?.kind === 'video' ? `<label class="ed-num">Start<input class="input mono" type="number" step="0.1" min="0" data-k="start" value="${s.start}"></label>` : '<span class="ed-num dim">Photo</span>'}
               <label class="ed-num">Length<input class="input mono" type="number" step="0.1" min="0.5" max="30" data-k="length" value="${s.length}"></label>
-              ${c?.kind === 'video' ? `<label class="ed-num">Speed<select class="input" data-sp title="Slower than filmed plays without the camera's sound">${[[0.25, '¼×'], [0.5, '½×'], [0.75, '¾×'], [1, 'As filmed'], [1.5, '1½×'], [2, '2×'], [4, '4×']].map(([k, n]) => `<option value="${k}" ${(s.speed || 1) === k ? 'selected' : ''}>${n}</option>`).join('')}${[0.25, 0.5, 0.75, 1, 1.5, 2, 4].includes(s.speed || 1) ? '' : `<option value="${s.speed}" selected>${s.speed}×</option>`}</select></label>` : ''}
+              ${c?.kind === 'video' ? `<label class="ed-num">Speed<select class="input" data-sp title="Slower than filmed plays without the camera's sound. Slow motion is smooth down to the video's frame rate divided by the clip's (60-frame film in a 30-frame video: 2× slower; in a 24-frame video: 40%). Slower than that, frames are blended, which is softer.">${[[0.125, '8× slower'], [0.25, '4× slower'], [0.4, '40% (60 → 24 frames)'], [0.5, '2× slower'], [0.75, '¾×'], [0.8, '80% (30 → 24 frames)'], [1, 'As filmed'], [1.5, '1½× faster'], [2, '2× faster'], [4, '4× faster'], [8, '8× faster']].map(([k, n]) => `<option value="${k}" ${(s.speed || 1) === k ? 'selected' : ''}>${n}</option>`).join('')}${[0.125, 0.25, 0.4, 0.5, 0.75, 0.8, 1, 1.5, 2, 4, 8].includes(s.speed || 1) ? '' : `<option value="${s.speed}" selected>${s.speed}×</option>`}</select></label>` : ''}
               <span class="ed-btns"><button class="btn ghost sm" data-mv="-1" title="Move earlier" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost sm" data-mv="1" title="Move later" ${i < e.segs.length - 1 ? '' : 'disabled'}>↓</button><button class="btn ghost sm" data-rm title="Take out of the video">✕</button></span>
             </div>`;
           }).join('') || '<div class="empty" style="margin:12px">No clips. Add one below.</div>'}</div></div>
@@ -376,6 +376,7 @@ export function install(ctx) {
         </div>
         <div class="panel pad stack ed-side">
           <div class="field"><label for="edTitle">Title</label><input class="input" id="edTitle" maxlength="100" value="${esc(e.title)}"></div>
+          <div class="field"><label for="edFps">Frames a second</label><select class="input" id="edFps" title="24 looks like cinema and lets 30-frame film play at 80% and 60-frame film at 40%, smoothly. 30 is the usual. 60 is smoothest."><option value="">As set in Settings</option>${[[24, '24 · cinematic'], [30, '30 · standard'], [60, '60 · smooth']].map(([k, n]) => `<option value="${k}" ${e.fps === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="edAspect">Format</label><select class="input" id="edAspect">${Object.entries(ASPECT_NAMES).map(([k, n]) => `<option value="${k}" ${e.aspect === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="edLook">Mood</label><select class="input" id="edLook">${Object.entries(LOOK_NAMES).map(([k, n]) => `<option value="${k}" ${e.look === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="edEven" ${e.even ? 'checked' : ''}> Match the clips to each other</label>
@@ -495,6 +496,7 @@ export function install(ctx) {
     }
     $('#edTitle').oninput = (ev) => (e.title = ev.target.value);
     $('#edAspect').onchange = (ev) => (e.aspect = ev.target.value);
+    $('#edFps').onchange = (ev) => (e.fps = +ev.target.value || null);
     $('#edLook').onchange = (ev) => (e.look = ev.target.value);
     $('#edEven').onchange = (ev) => (e.even = ev.target.checked);
     $('#edBars').onchange = (ev) => (e.bars = ev.target.checked);

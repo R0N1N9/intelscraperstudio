@@ -1,0 +1,160 @@
+"""Musicality and frame rate: a video made at 24, 30 or 60 frames a second with slow motion only where the frame
+rate allows, quick cuts that are answered by a held shot, a cut generator with three levels, and a say in where
+photos and views from the air go."""
+import pytest
+from fastapi.testclient import TestClient
+
+from iss import config, cuts, db, server, story, trip
+from tests.test_trip import journey  # noqa: F401  the made-up trip
+
+
+def _shots(plan):
+    return [s for sc in plan["scenes"] for s in sc["segments"]]
+
+
+def _song():
+    beats = [0.5 * i for i in range(200)]
+    energy = [0.2] * 16 + [0.6] * 32 + [1.0] * 48 + [0.3] * 24 + [1.0] * 80
+    return {"id": None, "beats": beats, "energy": energy, "duration": 100.0}
+
+
+def test_slow_motion_follows_the_frame_rate_of_the_video():
+    v = lambda fps: {"kind": "video", "fps": fps}  # noqa: E731
+    assert story.slow_floor(v(59.94), 30) == 0.501 and story.slow_floor(v(29.97), 24) == 0.801 and story.slow_floor({"kind": "photo"}, 24) == 1.0
+    # a video of 30: only film shot at 60 or more; a video of 24: film shot at 30 too, at 80%, and 60 at 40%
+    assert story.can_slow(v(59.94), 30) and not story.can_slow(v(29.97), 30) and not story.can_slow(v(50.0), 30)
+    assert story.can_slow(v(29.97), 24) and story.can_slow(v(59.94), 24) and not story.can_slow(v(23.976), 24)
+    assert not story.can_slow(v(59.94), 60) and story.can_slow(v(119.88), 60)
+    assert [story.slow_speed(v(f), o) for f, o in ((59.94, 30), (29.97, 24), (59.94, 24), (119.88, 24), (29.97, 30), (59.94, 60))] == [0.5, 0.8, 0.4, 0.4, 1.0, 1.0]
+    assert story.clean_speed(0.125) == 0.125 and story.clean_speed(8) == 8.0 and story.clean_speed(0.01) == 0.125
+    assert story.frame_counts([1.0, 0.5, 0.25], 24) == [24, 12, 6] and story.frame_counts([1.0], 60) == [60]
+    assert story.out_fps({"fps": 24}) == 24 and story.out_fps({"fps": 25}) == story.out_fps()
+
+
+def test_a_trip_vlog_at_24_frames_a_second(journey):  # noqa: F811
+    with db.session() as con:
+        fps = dict(con.execute("SELECT id, fps FROM clips WHERE kind = 'video'").fetchall())
+    plan = trip.plan_trip(shoot_id=1, title="Hawaiʻi", look=False, fps=24)
+    shots = _shots(plan)
+    assert plan["render"]["fps"] == 24 and plan["trip"]["fps"] == 24
+    assert abs(sum(s["frames"] for s in shots) / 24 - plan["duration"]) < 0.01
+    slowed = [s for s in shots if s.get("speed")]
+    assert slowed and all((s["speed"], fps[s["clip_id"]]) in ((0.4, 59.94), (0.8, 30.0)) for s in slowed)
+    assert all(s["start"] + s["length"] * s.get("speed", 1) <= 12.0 + 1e-6 for s in shots if s["kind"] == "video")
+    config.save({"story_fps": 60})          # the setting is the default; at 60 nothing here can be slowed
+    plan = trip.plan_trip(shoot_id=1, title="Hawaiʻi", look=False)
+    assert plan["render"]["fps"] == 60 and not [s for s in _shots(plan) if s.get("speed")]
+
+
+def test_quick_cuts_lead_into_a_drop_and_a_held_shot_answers_them(journey):  # noqa: F811
+    plan = trip.plan_trip(shoot_id=1, title="Hawaiʻi", look=False, musicality="balanced")
+    shots = _shots(plan)
+    runs = [i for i, s in enumerate(shots) if s.get("jump") == 1]
+    assert runs and plan["trip"]["bursts"] == len(runs) and plan["trip"]["musicality"] == "balanced"
+    for i in runs:
+        head, burst, after = shots[i - 1], shots[i:i + trip.JUMPS], shots[i + trip.JUMPS]
+        assert [s["jump"] for s in burst] == [1, 2, 3, 4] and all(s["beats"] == 0.5 and s["clip_id"] == head["clip_id"] for s in burst)
+        assert head["source"] == "camera" and not any("speed" in s for s in burst)          # never a view from the air; the quick cuts play as filmed
+        at = head["start"] + head["length"] * head.get("speed", 1)
+        for s in burst:     # each cut shows a later moment of the same clip, and stays inside it
+            assert s["start"] >= at + trip.JUMP_SKIP - 0.05 and s["start"] + s["length"] <= 12.0 + 1e-6
+            at = s["start"] + s["length"]
+        assert after["held"] and after["role"] == "drop" and after["beats"] >= 4 and "held after the quick cuts" in after["why"]
+    assert any("quick cuts" in n for n in plan["notes"])
+    # every cut still falls on the song: the frames add up to the same video
+    assert abs(sum(s["frames"] for s in shots) / 30 - plan["duration"]) < 0.01
+    calm = trip.plan_trip(shoot_id=1, title="Hawaiʻi", look=False, musicality="calm")
+    assert not any(s.get("jump") for s in _shots(calm)) and abs(calm["duration"] - plan["duration"]) < 0.05
+
+
+def test_the_cut_generator_has_three_levels_and_variations():
+    song = _song()
+    made = {lv: cuts.generate(song, level=lv, look=False) for lv in cuts.LEVELS}
+    n = {lv: len(m["cuts"]) for lv, m in made.items()}
+    assert n["calm"] < n["balanced"] < n["lively"]
+    assert not any(c["kind"] for c in made["calm"]["cuts"]) and made["calm"]["bursts"] == 0
+    for lv in ("balanced", "lively"):
+        cs = made[lv]["cuts"]
+        assert made[lv]["bursts"] >= 1 and all(b["t"] - a["t"] >= cuts.MIN_GAP for a, b in zip(cs, cs[1:]))
+        for a, b in zip(cs, cs[1:]):        # a run of quick cuts always ends on a held shot, on a drop or where the song picks up
+            if a["kind"] == "jump" and b["kind"] != "jump":
+                assert b["kind"] == "hold"
+        holds = [i for i, c in enumerate(cs) if c["kind"] == "hold"]
+        assert holds and all(cs[i + 1]["t"] - cs[i]["t"] >= 4 * 0.5 - 1e-6 for i in holds if i + 1 < len(cs))      # held four beats
+    drop = next(p["start"] for p in made["balanced"]["parts"] if p["kind"] == "drop")
+    assert [c["t"] for c in made["balanced"]["cuts"] if c["kind"] == "jump"][-4:] == [drop - 1.0, drop - 0.75, drop - 0.5, drop - 0.25] or made["balanced"]["bursts"] > 1
+    assert cuts.generate(song, level="balanced", look=False) == made["balanced"]                    # the same every time
+    others = [cuts.generate(song, level="balanced", variation=v, look=False)["cuts"] for v in range(1, 6)]
+    assert any(o != made["balanced"]["cuts"] for o in others)
+    part = cuts.generate(song, a=40.0, b=60.0, level="lively", look=False)["cuts"]
+    assert part and all(40.5 < c["t"] < 59.5 for c in part)
+    with pytest.raises(ValueError):
+        cuts.generate(song, level="frantic", look=False)
+
+
+def test_cuts_on_your_marks_place_photos_and_quick_cuts_where_asked(journey):  # noqa: F811
+    ids = journey["ids"]
+    with db.session() as con:
+        kind = dict(con.execute("SELECT id, kind FROM clips").fetchall())
+        cam = dict(con.execute("SELECT id, camera FROM clips").fetchall())
+    marks = [{"t": 4.0}, {"t": 8.0}, {"t": 9.0, "kind": "jump"}, {"t": 9.25, "kind": "jump"}, {"t": 9.5, "kind": "jump"}, {"t": 9.75, "kind": "jump"},
+             {"t": 10.0, "kind": "hold"}, {"t": 14.0}, {"t": 18.0}]
+
+    def cut(**kw):
+        plan = story.plan_on_cuts(ids, marks, [{"start": 0, "end": 22, "track_id": 1, "offset": 0}], total=22, title="Marks", **kw)
+        shots, at, out = _shots(plan), 0.0, []
+        for s in shots:
+            out.append((round(at, 2), s))
+            at += s["length"]
+        assert abs(at - 22) < 0.05
+        return plan, out
+
+    # no photos: the quick cuts are the shot before them, jumped forward, and the held shot after is film
+    plan, shots = cut(photos="none")
+    assert all(s["kind"] == "video" for _, s in shots)
+    burst = [s for t, s in shots if 8.9 < t < 9.9]
+    head = next(s for t, s in shots if t == 8.0)
+    assert len(burst) == 4 and all(s["clip_id"] == head["clip_id"] for s in burst)
+    assert all(b["start"] >= a["start"] + a["length"] + story.JUMP_SKIP - 0.01 for a, b in zip([head, *burst], burst))
+    held = next(s for t, s in shots if t == 10.0)
+    assert held["clip_id"] != head["clip_id"] and held["length"] == 4.0 and any("Quick cuts: 4 jump forward" in n for n in plan["notes"])
+    # photos in the quick cuts: a run of photos there, film everywhere paced
+    plan, shots = cut(photos="fast")
+    assert all((s["kind"] == "photo") == (s["length"] <= story.FAST_CUT) for _, s in shots)
+    assert len({s["clip_id"] for t, s in shots if 8.9 < t < 9.9}) == 4 and any("Photos take the quick cuts" in n for n in plan["notes"])
+    # one half each
+    plan, shots = cut(photos="second")
+    assert all((s["kind"] == "photo") == (t + s["length"] / 2 >= 11.0) for t, s in shots if s["length"] > story.FAST_CUT)
+    plan, shots = cut(photos="first")
+    assert shots[0][1]["kind"] == "photo" and shots[-1][1]["kind"] == "video"
+    # from the air first, or from the ground first
+    from iss import media
+    air = [media.is_drone(cam[s["clip_id"]]) for _, s in cut(photos="none", air="air")[1]]
+    ground = [media.is_drone(cam[s["clip_id"]]) for _, s in cut(photos="none", air="ground")[1]]
+    assert sum(air) > sum(ground) and sum(ground) == 0 and kind
+    with pytest.raises(ValueError):
+        story.plan_on_cuts(ids, marks, [], total=22, photos="sometimes")
+
+
+def test_speed_by_hand_down_to_an_eighth_and_the_frame_rate_of_an_edit(journey):  # noqa: F811
+    air, cam = journey["ids"][0], journey["ids"][3]         # 30 and 59.94 frames a second
+    edit = {"title": "By hand", "fps": 24, "segments": [
+        {"clip_id": air, "start": 1.0, "length": 2.0, "speed": 0.8}, {"clip_id": cam, "start": 1.0, "length": 2.0, "speed": 0.4},
+        {"clip_id": cam, "start": 5.0, "length": 2.0, "speed": 0.125}, {"clip_id": air, "start": 5.0, "length": 2.0, "speed": 0.25}]}
+    plan = story.plan_from_edit(None, edit)
+    a, b, c, d = _shots(plan)
+    assert plan["render"]["fps"] == 24 and [s["speed"] for s in (a, b, c, d)] == [0.8, 0.4, 0.125, 0.25]
+    assert "blend" not in a and "blend" not in b and c["blend"] and d["blend"]     # 30 → 24 and 60 → 24 are real frames; slower is blended
+    assert any("frames are blended" in n and "24 frames a second" in n for n in plan["notes"])
+    at30 = story.plan_from_edit(None, {**edit, "fps": 30})
+    assert at30["render"]["fps"] == 30 and _shots(at30)[0]["blend"] and _shots(at30)[1]["blend"]
+
+
+def test_the_api_generates_cuts_and_keeps_the_new_settings(journey):  # noqa: F811
+    c = TestClient(server.app)
+    r = c.get("/api/music/1/cuts", params={"level": "lively", "variation": 2, "a": 10, "b": 60})
+    assert r.status_code == 200 and r.json()["cuts"] and all(10 < x["t"] < 60 for x in r.json()["cuts"])
+    assert c.get("/api/music/1/cuts", params={"level": "frantic"}).status_code == 400 and c.get("/api/music/999/cuts").status_code == 404
+    assert c.put("/api/config", json={"story_fps": 24, "story_musicality": "lively"}).status_code == 200
+    assert config.load()["story_fps"] == 24 and config.load()["story_musicality"] == "lively"
+    assert c.put("/api/config", json={"story_fps": 25}).status_code == 400 and c.put("/api/config", json={"story_musicality": "wild"}).status_code == 400

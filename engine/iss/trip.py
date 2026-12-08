@@ -35,6 +35,9 @@ from . import analyze, config, db, drone, ingest, media, photo, story
 from . import shape as shape_lib
 
 FPS = story.FPS
+MUSICALITY = ("calm", "balanced", "lively")     # how much the cutting plays with the song
+JUMPS = 4               # quick cuts in a burst: half a beat each, jumping forward inside the same shot
+JUMP_SKIP = 0.6         # seconds of the clip skipped at each jump, so every cut shows a new moment
 PLACE_KM = 3.0          # GPS fixes this close together are one place
 BORROW_HOURS = 2.0      # a clip with no GPS takes the place of the nearest GPS-tagged clip filmed within this long
 GAP_MINUTES = 90.0      # with no place to go by, a pause this long starts a new scene
@@ -518,7 +521,7 @@ def share_out(weights: list[float], caps: list[int], total: int) -> list[int]:
 
 def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, target: float | None = None,
               track_id: int | None = None, title: str | None = None, captions: bool = True, aspect: str | None = None,
-              look: bool = True, shape: str | None = None) -> dict:
+              look: bool = True, shape: str | None = None, fps: int | None = None, musicality: str | None = None) -> dict:
     """The plan for a trip vlog, in the shape every other plan has, so it renders, opens in the editor and exports
     like one. `look` off skips opening files (calm windows, burst frames, the song's sound); everything else comes
     from the catalog."""
@@ -538,6 +541,8 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=?", (shoot_id,)))
             name = (title or "").strip()[:120] or shoot["name"]
     notes: list[str] = []
+    FPS = story.out_fps({"fps": fps} if fps else None)      # frames a second of this video
+    level = musicality if musicality in MUSICALITY else config.load().get("story_musicality", "balanced")
     if look:    # how each drone clip moves, read now if it never was, so a yaw or a jerk is never cut in
         air = [c["id"] for c in clips if c["kind"] == "video" and c.get("status") == "analyzed" and story._aerial(c)
                and "drone_moves" not in (c.get("metrics") or {})]
@@ -684,18 +689,19 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
 
     # the film shots: for each scene the best takes, a view from the air to open it, then in the order filmed
     fits_slot = lambda k, s, sp=1.0: k["room"] >= (half_time(beats, s["b"]) - half_time(beats, s["a"])) * sp + 0.15  # noqa: E731
-    slow_ok = lambda k: story.can_slow(k["c"])  # noqa: E731
+    slow_ok = lambda k: story.can_slow(k["c"], FPS)  # noqa: E731
+    slow_of = lambda k: story.slow_speed(k["c"], FPS)  # noqa: E731
     wants_slow = lambda s: s["kind"] in ("intro", "breakdown") or s.get("final") or s["after_dip"] or (s["kind"] == "drop" and s["phrase"])  # noqa: E731
 
     def speed_for(k: dict, s: dict) -> float | None:
         """How fast this take plays in this place, or None when it cannot fill it. Only film shot at 60 frames a
         second or more is ever slowed."""
-        if (wants_slow(s) or k.get("dronie")) and slow_ok(k) and fits_slot(k, s, 0.5):
-            return 0.5
+        if (wants_slow(s) or k.get("dronie")) and slow_ok(k) and fits_slot(k, s, slow_of(k)):
+            return slow_of(k)
         if fits_slot(k, s):
             return 1.0
-        if slow_ok(k) and fits_slot(k, s, 0.5):
-            return 0.5          # high-frame-rate film too short for the place: slowed, it fills it
+        if slow_ok(k) and fits_slot(k, s, slow_of(k)):
+            return slow_of(k)   # high-frame-rate film too short for the place: slowed, it fills it
         return None
 
     laid: list[dict] = []       # one per shot, in order: {"k", "slot", "scene" (index into film), "why", "speed"}
@@ -824,10 +830,10 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
 
     # a little slow motion for variety, wherever the film allows it: one shot at least
     if not any(x["speed"] < 1 for x in laid):
-        can = [x for x in laid if slow_ok(x["k"]) and fits_slot(x["k"], x["slot"], 0.5)]
+        can = [x for x in laid if slow_ok(x["k"]) and fits_slot(x["k"], x["slot"], slow_of(x["k"]))]
         if can:
             x = max(can, key=lambda x: (bool(x["slot"].get("final")), x["slot"]["kind"] in ("intro", "breakdown"), x["slot"]["b"] - x["slot"]["a"], x["k"]["q"]))
-            x["speed"], x["variety"] = 0.5, True
+            x["speed"], x["variety"] = slow_of(x["k"]), True
 
     # the last days were photographed, not filmed: the video may close on the trip's strongest moment
     if silent and laid and silent[-1][0]["t"] > max(x["k"]["t"] for x in laid) and laid[-1]["slot"].get("final"):
@@ -854,6 +860,34 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             end += p["h"]
         at_h = end
 
+    # Quick cuts play into the song's big moments, and a held shot answers them. The last two beats before a drop
+    # become four cuts of half a beat that jump forward inside the same camera shot (at the speed it was filmed, even
+    # when the shot itself is slowed); the shot the drop lands on is held (four beats, slowed when its film allows). "lively" does the same where the song picks up again after a
+    # quiet part; "calm" never does it. Views from the air are never jump cut.
+    bursts = 0
+    if level != "calm":
+        cut_up: list[dict] = []
+        for i, x in enumerate(shots):
+            nxt = shots[i + 1] if i + 1 < len(shots) else None
+            k, span = x["k"], x["b"] - x["a"]
+            into = bool(nxt and nxt["k"]["kind"] == "video" and nxt["slot"] is not x["slot"] and nxt["slot"]["phrase"]
+                        and (nxt["slot"]["kind"] == "drop" or (level == "lively" and nxt["slot"]["kind"] == "groove")))
+            ext = JUMPS * (JUMP_SKIP + period / 2) + 0.1
+            if not (into and k["kind"] == "video" and k["src"] == "camera" and not x["dip"] and not x.get("back")
+                    and span >= JUMPS + 4 and k["room"] >= (span - JUMPS) / 2 * period * x["speed"] + ext + 0.15):
+                cut_up.append(x)
+                continue
+            head = {**x, "b": x["b"] - JUMPS, "ext": ext}
+            cut_up.append(head)
+            prev = head
+            for j in range(JUMPS):
+                prev = {**x, "a": x["b"] - JUMPS + j, "b": x["b"] - JUMPS + j + 1, "jump": j + 1, "prev": prev, "speed": 1.0, "variety": False,
+                        "why": f"quick cut {j + 1} of {JUMPS} into the {'drop' if nxt['slot']['kind'] == 'drop' else 'song picking up'}: the same shot, jumped forward"}
+                cut_up.append(prev)
+            nxt["held"] = True
+            bursts += 1
+        shots = cut_up
+
     # half-beats to frames: every cut on the frame nearest its place in the song, counted from the start
     seen: dict = {}
     rough_left = 0
@@ -862,8 +896,10 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         x["frames"] = max(1, f1 - f0)
         x["length"] = math.floor(x["frames"] / FPS * 1000) / 1000
         k = x["k"]
+        if k["kind"] == "video" and x.get("jump"):
+            continue            # placed after its shot, below
         if k["kind"] == "video":
-            need = x["length"] * x["speed"]
+            need = x["length"] * x["speed"] + x.get("ext", 0.0)
             dur = float(k["c"].get("duration") or 0)
             a0, b0 = story.best_window(k["c"])
             spot = drone.pick(k["moves"], dur, need, max(k["after"], (a0 + b0 - need) / 2), k["after"]) if (k.get("moves") or k.get("after")) else None
@@ -875,22 +911,32 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             rough_left += bad > 0
             if x["dip"]:
                 x["dip_s"] = round(half_time(beats, x["b"]) - half_time(beats, x["b"] - 2 * x["dip"]), 3)
+
+    def place_jumps() -> None:      # each quick cut starts a little after the one before it ended, inside the same clip
+        for x in shots:
+            if x.get("jump"):
+                p, dur = x["prev"], float(x["k"]["c"].get("duration") or 0)
+                x["start"] = round(max(0.0, min(p["start"] + p["length"] * p["speed"] + JUMP_SKIP, dur - x["length"])), 3)
+    place_jumps()
     if rough_left:
         notes.append(f"{rough_left} {'shot has' if rough_left == 1 else 'shots have'} a quick pan or a blur inside; no calmer stretch of that clip was long enough")
 
     # cuts matched on the camera's move: the in-point slides inside the clip's good, calm stretch
     if config.load().get("story_moves", True):
         flat_segs = [{"clip_id": x["k"]["id"], "kind": x["k"]["kind"], "start": x.get("start", 0.0), "length": x["length"], "speed": x["speed"],
+                      "ext": x.get("ext", 0.0), "jump": x.get("jump"),
                       "win": list(story.best_window(x["k"]["c"])) if x["k"]["kind"] == "video" and x["k"]["c"].get("best_end") else None} for x in shots]
         by_id = {x["k"]["id"]: x["k"]["c"] for x in shots}
         after_of = {x["k"]["id"]: x["k"].get("after", 0.0) for x in shots}
         story.match_cuts(flat_segs, by_id, notes=notes,
-                         ok=lambda s, t: stays_calm(by_id[s["clip_id"]], t, s["length"] * s["speed"], seen) and t >= after_of.get(s["clip_id"], 0.0))
+                         ok=lambda s, t: not s.get("jump") and t + s["length"] * s["speed"] + s.get("ext", 0.0) <= float(by_id[s["clip_id"]].get("duration") or 0)
+                         and stays_calm(by_id[s["clip_id"]], t, s["length"] * s["speed"], seen) and t >= after_of.get(s["clip_id"], 0.0))
         for x, s in zip(shots, flat_segs):
             if x["k"]["kind"] == "video":
                 x["start"] = s["start"]
                 if s.get("move"):
                     x["move"] = s["move"]
+        place_jumps()
 
     # into the shape every plan has
     names = _place_names(scenes)
@@ -922,12 +968,19 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             if x["speed"] != 1:
                 seg["speed"] = x["speed"]
                 slow += x["speed"] < 1
-                seg["why"] += ", slowed to half speed" + (" for variety" if x.get("variety") else "")
+                seg["why"] += (", slowed to half speed" if x["speed"] == 0.5 else f", slowed to {round(100 * x['speed'])}% speed") + (" for variety" if x.get("variety") else "")
             if x.get("dip_s"):
                 seg["dip"], seg["tone"] = x["dip_s"], "black"
                 seg["why"] += "; fades to black as the music drops out"
             if x.get("move"):
                 seg["move"] = x["move"]
+            if story.framing(c):
+                seg["framing"] = story.framing(c)
+            if x.get("jump"):
+                seg["jump"] = x["jump"]
+            elif x.get("held"):
+                seg["held"] = True
+                seg["why"] += "; held after the quick cuts, to let the drop land"
             if k.get("moves"):       # how the drone moves, a letter a second: S static, O orbit, V rise or push in
                 need = seg["length"] * x["speed"]
                 seg["drone_moves"] = k["moves"][int(seg["start"]):max(int(seg["start"]) + 1, math.ceil(seg["start"] + need - 1e-6))]
@@ -971,7 +1024,15 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         notes.append(f"{len(turned)} {'clip is' if len(turned) == 1 else 'clips are'} turned on their side for this shape and left out")
     if slow:
         notes.append(f"{slow} of the {len(shots) - n_photos} film shots play in slow motion: where the song is quiet, on the first shot of a drop, "
-                     "after a dip and at the close, and only film shot at 60 frames a second or more")
+                     "after a dip and at the close, and only film whose frame rate allows it "
+                     + ("(60 frames a second or more)" if FPS != 24 else "(in this 24-frame video: film shot at 30 plays at 80%, at 60 at 40%)"))
+    frames_ = Counter(story.framing(x["k"]["c"]) for x in shots if x["k"]["kind"] == "video" and not x.get("jump"))
+    frames_.pop(None, None)
+    if len(frames_) > 1:
+        notes.append("Framing: " + ", ".join(f"{n} with {story.FRAMINGS[k]}" for k, n in frames_.most_common()))
+    if bursts:
+        notes.append(f"{bursts} {'run' if bursts == 1 else 'runs'} of quick cuts ({JUMPS} cuts of half a beat, jumping forward inside one shot) "
+                     "lead into the song's big moments, each answered by a held shot")
     if moved_to is not None:
         notes.append(f"The biggest part of the trip ({names.get(film[big][0]['place']) or 'its busiest place'}) starts on the song's "
                      f"{'strongest' if at_drop[moved_to] == max(at_drop.values()) else 'nearest strong'} drop, "
@@ -985,10 +1046,10 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
             "duration": round(total, 2), "scenes": out_scenes,
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")}, "tracks": tracks, "sfx": [],
             "render": {"aspect": aspect or ("9:16" if shape == "tall" else "16:9"), "look": None, "music_amount": "full", "camera_sound": True,
-                       "shutter": True, "bars": False, "music_in": "quick", "music_out": "soft", "loudness": LOUDNESS},
+                       "shutter": True, "bars": False, "music_in": "quick", "music_out": "soft", "loudness": LOUDNESS, "fps": FPS},
             "mode": "recommended", "sync": "tight", "style": "trip", "prompt": None, "understood": [], "reader": None, "notes": notes,
             "trip": {"fps": FPS, "bpm": round(60.0 / period, 2), "mix": mix, "offsets": {d: o for d, o in sorted(offsets.items())},
-                     "flat_steady": sorted(flat), "files": len(good), "shots": len(shots), "photos": n_photos, "slow": slow,
+                     "flat_steady": sorted(flat), "files": len(good), "shots": len(shots), "photos": n_photos, "slow": slow, "bursts": bursts, "musicality": level,
                      "song": {"read_from": song.get("from"), "beats": n, "intro": song.get("intro"),
                               "drops": [d for d in song.get("drops") or [] if d["beat"] < n],
                               "breakdowns": [g for g in song.get("breakdowns") or [] if g[0] < n],

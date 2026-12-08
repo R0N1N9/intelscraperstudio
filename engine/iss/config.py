@@ -52,6 +52,8 @@ def _defaults() -> dict:
         "story_style": "trip",      # trip | cinematic | vlog | raw: how a video is cut when you do not say
         "trip_style": True,         # written with the first save, so the step up from "cinematic" below happens once
         "story_split_shapes": True,  # vertical film gets its own vertical video; horizontal film the wide one
+        "story_fps": 30,            # 24 | 30 | 60: frames a second videos are made at
+        "story_musicality": "balanced",  # calm | balanced | lively: quick cuts into the song's big moments
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
         "moves_v": 0,           # 1 once the clips analyzed before camera moves were kept have had theirs measured
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other

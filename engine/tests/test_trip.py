@@ -97,7 +97,9 @@ def test_a_trip_is_cut_by_the_rules(journey):
     assert [(s["role"], s["beats"]) for s in plan["trip"]["sections"]] == [("intro", 16), ("groove", 16), ("drop", 64), ("breakdown", 16), ("drop", 96)]
     assert all(s["filled"] == s["beats"] for s in plan["trip"]["sections"])       # every part of the song is filled exactly
     assert [s["beats"] for s in shots if s["role"] == "intro"] == [16]            # a long hold through the quiet opening
-    assert all(s["beats"] == 8 for s in film if s["role"] == "breakdown") and all(s["beats"] == 4 for s in film if s["role"] == "groove")
+    # a shot that leads into a drop gives its last two beats to four quick cuts
+    whole = lambda role: [a["beats"] + (2 if b.get("jump") == 1 else 0) for a, b in zip(film, [*film[1:], {}]) if a["role"] == role and not a.get("jump")]  # noqa: E731
+    assert all(n == 8 for n in whole("breakdown")) and all(n == 4 for n in whole("groove"))
     assert all(s["beats"] <= 4 for s in film[:-1] if s["role"] == "drop") and film[-1]["beats"] >= 8      # four beats a shot in a drop; the last is held
 
     # every cut is on the frame nearest its half-beat, and the frames add up to the song
@@ -137,7 +139,8 @@ def test_a_trip_is_cut_by_the_rules(journey):
     assert order == sorted(order)                                                            # and so does the whole vlog
 
     # a subject is used once, and the same shot taken twice goes in once
-    assert len({s["dup_group"] for s in shots}) == len(shots) and len({s["clip_id"] for s in shots}) == len(shots)
+    once = [s for s in shots if not s.get("jump")]          # quick cuts show the same shot again, jumped forward
+    assert len({s["dup_group"] for s in once}) == len(once) and len({s["clip_id"] for s in once}) == len(once)
     assert not ({"CC_twin.MP4", "CC15.MP4"} <= {s["name"] for s in shots})
 
     # film is the edit: photos take 5% of the time at most
@@ -166,7 +169,7 @@ def test_a_trip_is_cut_by_the_rules(journey):
     assert slowed and all(s["speed"] == 0.5 and fps[s["name"]] >= 59.9 for s in slowed) and plan["trip"]["slow"] == len(slowed)
     for s in film:
         quiet = s["role"] in ("intro", "breakdown") or s is back or s is film[-1] or (s["role"] == "drop" and s["section"] != shots[shots.index(s) - 1]["section"])
-        assert bool(s.get("speed")) == (quiet and fps[s["name"]] >= 59.9), s["name"]
+        assert bool(s.get("speed")) == (quiet and fps[s["name"]] >= 59.9 and not s.get("jump")), s["name"]      # quick cuts play as filmed
         assert s["start"] >= 0 and s["start"] + s["length"] * s.get("speed", 1) <= 12.0 + 1e-6
     assert any(s["role"] == "breakdown" for s in slowed) and not any(s.get("speed") for s in film if s["aerial"])
 

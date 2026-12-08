@@ -145,15 +145,15 @@ def test_slow_motion_only_from_sixty_frames_a_second(journey):  # noqa: F811
     slowed = [s for s in shots if s.get("speed")]
     assert slowed and all(s["speed"] == 0.5 and fps[s["clip_id"]] >= 59.9 for s in slowed)        # never 0.7, never a 30 fps clip
     assert all(s["start"] + s["length"] * s.get("speed", 1) <= 12.0 + 1e-6 for s in shots if s["kind"] == "video")
-    assert any("only film shot at 60 frames a second or more" in n for n in plan["notes"])
-    # written out by hand, half speed on film at 30 frames a second is taken off, and the plan says so
+    assert any("only film whose frame rate allows it (60 frames a second or more)" in n for n in plan["notes"])
+    # written out by hand, the speed is yours to set: slower than the frame rate gives, frames are blended and the plan says so
     air, cam = journey["ids"][0], journey["ids"][3]
     made = story.plan_from_edit(None, {"title": "By hand", "segments": [
         {"clip_id": air, "start": 1.0, "length": 3.0, "speed": 0.5}, {"clip_id": cam, "start": 1.0, "length": 3.0, "speed": 0.5},
         {"clip_id": air, "start": 5.0, "length": 2.0, "speed": 0.9}, {"clip_id": air, "start": 8.0, "length": 1.0, "speed": 2.0}]})
     a, b, c, d = _shots(made)
-    assert "speed" not in a and "speed" not in c and b["speed"] == 0.5 and d["speed"] == 2.0           # faster is still allowed
-    assert any(n.startswith("Slow motion was taken off 1 clip not filmed at 60 frames a second (DJI_A0.MP4)") for n in made["notes"])
+    assert a["speed"] == 0.5 and a["blend"] and c["speed"] == 0.9 and c["blend"] and b["speed"] == 0.5 and "blend" not in b and d["speed"] == 2.0
+    assert any(n.startswith("1 clip is slowed further than its frame rate gives (DJI_A0.MP4) in a video of 30 frames a second") for n in made["notes"])
 
 
 def test_an_automatic_cut_gets_a_little_slow_motion_where_the_film_allows(journey):  # noqa: F811
@@ -182,7 +182,7 @@ def test_photos_pause_at_the_ends_of_a_run_and_on_their_own(journey):  # noqa: F
     assert len({s["place"] for s in heroes}) == len(heroes) == 3                     # three when the trip has them, each somewhere else
     total = sum(s["frames"] for s in shots)
     assert sum(s["frames"] for s in shots if s["kind"] == "photo") <= 0.08 * total
-    assert all(s["beats"] >= 2.0 for s in shots if s["kind"] == "video")             # the film beside them keeps two beats
+    assert all(s["beats"] >= 2.0 for s in shots if s["kind"] == "video" and not s.get("jump"))      # the film beside them keeps two beats
     # every cut still lands on the song's half-beats, and the video is as long as before
     at = 0
     for s in shots:

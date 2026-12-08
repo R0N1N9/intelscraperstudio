@@ -247,8 +247,8 @@ def test_slow_motion_speed_ups_and_stretches_without_music(tmp_path, cards, home
 
     from iss import analyze, config, db, ingest, media, music, server, story
 
-    assert story.clean_speed(None) == 1.0 and story.clean_speed("0.5") == 0.5 and story.clean_speed(9) == 4.0
-    assert story.clean_speed(0.01) == 0.25 and story.clean_speed("fast") == 1.0
+    assert story.clean_speed(None) == 1.0 and story.clean_speed("0.5") == 0.5 and story.clean_speed(9) == 8.0
+    assert story.clean_speed(0.01) == 0.125 and story.clean_speed("fast") == 1.0
     v = {"kind": "video", "fps": 30.0, "duration": 8.0, "metrics": {"steady": 90, "movement_px": 2}, "camera": "Sony"}
     assert story.speed_idea(v) is None and story.speed_idea({**v, "kind": "photo"}) is None
     assert story.speed_idea({**v, "fps": 59.94})["speed"] == 0.5 and story.speed_idea({**v, "fps": 120})["speed"] == 0.25

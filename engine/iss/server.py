@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import cuts as cuts_lib
 from . import __version__, analyze, brief, cleanup, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
@@ -198,6 +199,8 @@ class Settings(BaseModel):
     story_style: str | None = None          # cinematic | vlog | raw
     story_split_shapes: bool | None = None  # vertical film gets its own vertical video when stories are made automatically
     story_moves: bool | None = None     # cut on matching camera moves in an automatic cut
+    story_fps: int | None = None        # 24 | 30 | 60: frames a second videos are made at
+    story_musicality: str | None = None  # calm | balanced | lively: how much an automatic cut plays with the song
     story_variety: bool | None = None   # keep look-alike shots and two drone shots apart in an automatic cut
     index_story_use: str | None = None  # video | both | asis
     story_mix: dict | None = None       # which devices stories draw film from: {mode, weights}
@@ -253,6 +256,10 @@ def put_config(s: Settings):
         raise HTTPException(400, f"title_size must be one of {', '.join(story.TITLE_SIZES)}")
     if s.photo_style not in (None, *story.PHOTO_STYLES):
         raise HTTPException(400, f"photo_style must be one of {', '.join(story.PHOTO_STYLES)}")
+    if s.story_fps not in (None, *story.FPS_CHOICES):
+        raise HTTPException(400, "story_fps must be 24, 30 or 60")
+    if s.story_musicality not in (None, *cuts_lib.LEVELS):
+        raise HTTPException(400, f"story_musicality must be one of {', '.join(cuts_lib.LEVELS)}")
     if s.story_style not in (None, *story.STYLES):
         raise HTTPException(400, f"story_style must be one of {', '.join(story.STYLES)}")
     if s.story_words is not None and s.story_words not in story.WORDS:
@@ -1741,6 +1748,7 @@ class StoryEditIn(BaseModel):
     title_auto: bool = False       # set the title where the song opens up, when no shot carries a title yet
     outro: bool | None = None      # set the dates and the music credits over the last shot; None = yes for a trip vlog, else no
     style: str | None = None       # "trip": hard cuts only (no scene fades) and closing credits unless outro is false
+    fps: int | None = None         # 24 | 30 | 60 frames a second; None = as the video had it, else as set in Settings
     moves: bool | None = None      # /api/cut: slide in-points up to 1.5 s so cuts match on the camera's move; None = as set in Settings
     photo_style: str | None = None  # card | full; None = as the video had it, else as set in Settings
 
@@ -1923,6 +1931,9 @@ class OnCutsIn(BaseModel):
     aspect: str | None = None
     speed: bool = False
     types: dict | None = None
+    photos: str | None = None            # mixed | fast | first | second | none: where photos go
+    air: str | None = None               # mixed | ground | air: film from the ground or views from the air first
+    fps: int | None = None               # 24 | 30 | 60 frames a second
 
 
 @app.post("/api/find/cuts")
@@ -1930,7 +1941,8 @@ def find_cuts(body: OnCutsIn):
     """One video from picked footage, cut where you marked, with your songs where you put them."""
     try:
         plan = story.plan_on_cuts(body.ids, [c.model_dump() for c in body.cuts], body.lanes, body.total,
-                                  " ".join(body.title.split())[:120] or None, body.aspect, body.speed, body.types)
+                                  " ".join(body.title.split())[:120] or None, body.aspect, body.speed, body.types,
+                                  body.photos, body.air, body.fps)
     except (ValueError, TypeError, KeyError) as e:
         raise HTTPException(400, str(e))
     return jobs.submit("story", f"Video · {plan['title']}", lambda p: story.render_story(plan, p))
@@ -2881,6 +2893,19 @@ def sfx_audio(key: str):
         w.setframerate(sfx.SR)
         w.writeframes((np.clip(data, -1, 1) * 32767).astype("<i2").tobytes())
     return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "max-age=600"})
+
+
+@app.get("/api/music/{tid}/cuts")
+def track_cuts(tid: int, level: str = "balanced", variation: int = 0, a: float = 0.0, b: float | None = None):
+    """Cuts made from the song itself, for the part from `a` to `b` seconds: calm, balanced or lively, and a
+    different arrangement for each `variation`."""
+    t = story.pick_track(0, tid)
+    if not t:
+        raise HTTPException(404, "No such song")
+    try:
+        return cuts_lib.generate(t, a, b, level, variation)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/music/{tid}/beats")

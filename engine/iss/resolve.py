@@ -106,7 +106,7 @@ def fcpxml(st: dict, clips: dict[int, dict], cache: dict | None = None) -> tuple
     if not pairs:
         raise ValueError("This video has no clips")
     render = plan.get("render") or {}
-    fps = int(round(float((plan.get("trip") or {}).get("fps") or 30)))
+    fps = int(round(float((plan.get("render") or {}).get("fps") or (plan.get("trip") or {}).get("fps") or 30)))
     w, h = {"9:16": (1080, 1920), "1:1": (1080, 1080)}.get(render.get("aspect", "16:9"), (1920, 1080))
     counts = _frame_counts([s for _, s in pairs], fps)
     total = sum(counts)
