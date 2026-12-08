@@ -141,6 +141,27 @@ def read(rms: np.ndarray, low: np.ndarray | None = None, high: np.ndarray | None
     return out
 
 
+TITLE_COUNTS = (15, 16, 31, 32)      # count 16 or count 32 of the song, whichever way its first beat is counted
+
+
+def first_drop(shape: dict, n: int | None = None) -> int | None:
+    """The beat the song first drops on, for the title. Most songs drop on count 16 or count 32: of those, the one
+    where the loudness really steps up is taken; failing that, the first drop that was found anywhere."""
+    loud = shape.get("loud") or []
+    n = len(loud) if n is None else min(int(n), len(loud))
+    best = None
+    for i in TITLE_COUNTS:
+        if 8 <= i <= n - HOLD:
+            before, after = float(np.mean(loud[i - HOLD:i])), float(np.mean(loud[i:i + HOLD]))
+            step = after / max(before, 1e-6)
+            if step >= STEP and after >= 0.75 and (best is None or step > best[0] * 1.05):      # all in, not just getting going
+                best = (step, i)
+    if best:
+        return best[1]
+    found = sorted(d["beat"] for d in shape.get("drops") or [] if n is None or d["beat"] < n)
+    return found[0] if found else None
+
+
 def parts(shape: dict, n: int | None = None) -> list[dict]:
     """The song as a run of parts, in order, covering beats 0 to n: [{"kind", "a", "b"}], kind one of intro (the quiet
     opening), groove (the song moving, before or between its drops), drop and breakdown."""

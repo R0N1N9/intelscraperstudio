@@ -25,7 +25,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import analyze, config, db, ingest, media, prompt, style, vision
+from . import analyze, config, db, drone, ingest, media, prompt, style, vision
 
 W, H, FPS = 1920, 1080, 30
 MIN_SEG, BASE_SEG, MAX_SEG = 2.0, 4.0, 6.0
@@ -783,7 +783,10 @@ WORDS = {"none": "No words on the picture", "title": "The title over the opening
 WORD_ROLES = ("title", "stamp", "credits")
 WORD_PLACES = ("center", "left", "right", "corner", "bottom")
 WORD_MAX = 80
-TITLE_SIZES = {"normal": 0.105, "big": 0.17, "huge": 0.45}      # of the picture's shorter side
+TITLE_SIZES = {"normal": 0.105, "big": 0.17, "huge": 0.31}      # of the picture's shorter side
+TITLE_FONT = "Arial Black"  # bold, clean and wide; any other family can be set in Settings
+LETTER = {"impact": 0.5, "arial black": 0.75}       # how wide a capital is, as a part of the font's size
+LETTER_ELSE = 0.6
 TITLE_FIT = 0.86            # a title never takes more than this much of the width (a letter is about half its size wide)
 PHOTO_STYLES = ("card", "full")
 CARD = (0.56, 0.62)         # a photo card fits inside this much of the width and height
@@ -976,12 +979,18 @@ def title_look() -> tuple[str, str]:
     return (font if font and "," not in font and "\n" not in font else "Arial"), colour
 
 
-def title_px(text: str, W: int, H: int, room: float = 1.0, size: str | None = None) -> int:
+def title_font() -> str:
+    """The family a title is set in: the one from Settings, else Arial Black."""
+    return str(config.load().get("title_font") or "").strip() or TITLE_FONT
+
+
+def title_px(text: str, W: int, H: int, room: float = 1.0, size: str | None = None, font: str | None = None) -> int:
     """How large a title is set, in pixels: the size from Settings, made smaller until it fits the width."""
     size = size if size in TITLE_SIZES else config.load().get("title_size")
     want = TITLE_SIZES.get(size, TITLE_SIZES["huge"]) * min(W, H)
     longest = max((len(ln) for ln in text.split("\n")), default=1) or 1
-    return max(12, round(min(want, TITLE_FIT * W * room / (0.5 * longest))))
+    wide = LETTER.get(str(font or title_font()).strip().lower(), LETTER_ELSE)
+    return max(12, round(min(want, TITLE_FIT * W * room / (wide * longest))))
 
 
 def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
@@ -989,14 +998,14 @@ def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
     base = min(W, H)
     font, colour = title_look()
     cfg = config.load()
-    title_font = font if str(cfg.get("title_font") or "").strip() else "Impact"
+    big_font = font if str(cfg.get("title_font") or "").strip() else TITLE_FONT
     caps = cfg.get("title_caps", True) is not False
     tm = lambda t: f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"  # noqa: E731
     head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"
             "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
             "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             f"Style: credits,{font},{round(base * 0.04)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},2,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.15)},1\n"
-            f"Style: title,{title_font},{round(base * 0.105)},{colour},{colour},&H60101010,&H80000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,{max(1, round(base * 0.004))},{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
+            f"Style: title,{big_font},{round(base * 0.105)},{colour},{colour},&HFF000000,&H73000000,-1,0,0,0,100,100,{round(base * 0.004)},0,1,1,{round(base * 0.006)},5,{round(W * 0.07)},{round(W * 0.07)},{round(H * 0.08)},1\n"
             f"Style: stamp,{font},{round(base * 0.036)},&H00FFFFFF,&H00FFFFFF,&H70101010,&H80000000,0,0,0,0,100,100,{round(base * 0.003)},0,1,{max(1, round(base * 0.002))},{round(base * 0.003)},1,{round(W * 0.045)},{round(W * 0.045)},{round(H * 0.055)},1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     lines = []
@@ -1010,8 +1019,9 @@ def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
         if w["role"] == "title":
             if caps:
                 text = text.upper()
-            px = title_px(text, W, H, 0.5 if w["place"] in ("left", "right") else 1.0)
-            size = f"\\fs{px}\\bord{max(1, round(px * 0.06))}\\shad{max(1, round(px * 0.07))}"
+            px = title_px(text, W, H, 0.5 if w["place"] in ("left", "right") else 1.0, font=big_font)
+            # no outline (it is drawn, invisibly, so that the blur softens the shadow and leaves the letters crisp)
+            size = f"\\fs{px}\\bord1\\shad{max(1, round(px * 0.035))}\\blur{max(1, round(px * 0.03))}"
             if w["place"] == "left":      # kept to the left third or so, beside the subject
                 mr = round(W * 0.5)
             elif w["place"] == "right":
@@ -1446,7 +1456,7 @@ def apply_types(usable: list[dict], types: dict | None, notes: list[str] | None 
 
 
 SPEED_MIN, SPEED_MAX = 0.25, 4.0
-SLOW_FPS = 50      # filmed at this many frames a second or more, a shot slows down smoothly
+SLOW_FPS = 59.9    # filmed at 59.94 frames a second or more, a shot slows down smoothly; nothing slower is ever slowed
 FAST_SECONDS = 20  # a steady shot this long can be sped up
 
 
@@ -1459,10 +1469,15 @@ def clean_speed(v) -> float:
     return 1.0 if abs(v - 1) < 0.01 else round(min(SPEED_MAX, max(SPEED_MIN, v)), 3)
 
 
+def can_slow(c: dict | None) -> bool:
+    """Whether a clip may play slower than it was filmed: only film shot at 60 frames a second (59.94) or more."""
+    return bool(c) and c.get("kind") == "video" and float(c.get("fps") or 0) >= SLOW_FPS
+
+
 def speed_idea(c: dict) -> dict | None:
     """Whether a clip suits slow motion or a speed-up, and why. None when it is best left as filmed.
 
-    Slow motion: filmed at 50 frames a second or more, so every slowed frame is a real one.
+    Slow motion: filmed at 60 frames a second or more, so every slowed frame is a real one.
     Speed-up: long and steady (a drone move, a walk, a locked-off view), where double speed covers the ground."""
     if c.get("kind") != "video":
         return None
@@ -2933,7 +2948,9 @@ def match_cuts(segs: list[dict], clips: dict[int, dict], slide: float | None = N
         if slide is not None:    # an in-point set by hand: a little either way, wherever its good stretch lies
             lo, hi = max(0.0, b["start"] - slide), min(dur - need, b["start"] + slide)
         spots = [lo + 0.25 * k for k in range(int(max(0.0, hi - lo) / 0.25) + 1)]
-        spots = [t for t in spots if move_at(cb, t, t + MOVE_WIN) == out and (ok is None or ok(b, t))]
+        air = (cb.get("metrics") or {}).get("drone_moves") if isinstance(cb.get("metrics"), dict) else None
+        spots = [t for t in spots if move_at(cb, t, t + MOVE_WIN) == out and (ok is None or ok(b, t))
+                 and drone.ok(air, t, need)]       # never slid onto a drone's yaw or a jerk
         if spots:
             b["start"] = round(min(spots, key=lambda t: (abs(t - b["start"]), t)), 3)
             b["move"] = out
@@ -3587,6 +3604,7 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             grade_of.setdefault(s["clip_id"], s.get("grade"))
 
     segs, labels = [], []
+    unslowed: list[str] = []
     for raw in segs_in:
         c = clips.get(int(raw["clip_id"]))
         if not c:
@@ -3603,6 +3621,10 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
                 raise ValueError(f"{c['src_name']} hasn't been analyzed yet")
             dur = float(c["duration"] or 0)
             sp = clean_speed(raw.get("speed"))
+            if sp < 1 and not can_slow(c):      # film at 30 frames a second is never slowed, not even a little
+                sp = 1.0
+                raw = {**raw, "speed": 1.0}
+                unslowed.append(c["src_name"])
             start = float(min(max(0.0, float(raw.get("start") or 0)), max(0.0, dur - 0.5)))
             room = (dur - start) / sp        # time on screen: a slowed shot lasts longer than the footage it uses
             length = float(min(room, 30.0, max(0.5, float(raw.get("length") or BASE_SEG))))
@@ -3633,6 +3655,10 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             raise ValueError("That song's file is no longer where it was, and the library holds no other copy of it. Choose another song, or add its folder again in the Music library.")
     sync = edit.get("sync") if edit.get("sync") in SYNCS else "off"
     notes = []
+    if unslowed:
+        names = list(dict.fromkeys(unslowed))
+        notes.append(f"Slow motion was taken off {len(names)} {'clip' if len(names) == 1 else 'clips'} not filmed at 60 frames a second "
+                     f"({', '.join(names[:4])}{'…' if len(names) > 4 else ''}): they play as filmed")
     old_render = old.get("render") or {}
     music_in = edit.get("music_in") if edit.get("music_in") in MUSIC_IN else old_render.get("music_in", "quick")
     music_out = edit.get("music_out") if edit.get("music_out") in MUSIC_OUT else old_render.get("music_out", "soft")

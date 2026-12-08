@@ -287,16 +287,26 @@ def bins(st: dict, clips: list[dict]) -> list[dict]:
             sub = SUBS[1] if c["id"] in used or call == "keep" else SUBS[2]
         out.append({"id": c["id"], "bin": names[key] if key else f"99 Unsorted · {_day(t) if t is not None else 'no date'}", "sub": sub,
                     "camera": trip.device(c), "time": datetime.fromtimestamp(t).astimezone().strftime("%Y-%m-%d %H:%M:%S") if t is not None else "",
-                    "in_edit": c["id"] in used, "path": c["path"], "name": c.get("src_name") or Path(c["path"]).name})
+                    "in_edit": c["id"] in used, "path": c["path"], "name": c.get("src_name") or Path(c["path"]).name,
+                    "fps": round(float(c["fps"]), 2) if c["kind"] == "video" and c.get("fps") else "",
+                    "drone": moves_words((c.get("metrics") or {}).get("drone_moves") if isinstance(c.get("metrics"), dict) else None)})
     return out
+
+
+def moves_words(moves: str | None) -> str:
+    """How a drone clip moves, in words, most first: "orbit 6 s, static 3 s, yaw pan 1 s"."""
+    if not moves:
+        return ""
+    from . import drone
+    return ", ".join(f"{drone.NAMES[ch]} {moves.count(ch)} s" for ch in sorted(set(moves), key=lambda ch: (-moves.count(ch), ch)) if ch in drone.NAMES)
 
 
 def bins_csv(rows: list[dict]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow(["bin", "sub_bin", "camera", "time", "in_edit", "name", "path"])
+    w.writerow(["bin", "sub_bin", "camera", "time", "in_edit", "name", "path", "fps", "drone_moves"])
     for r in rows:
-        w.writerow([r["bin"], r["sub"], r["camera"], r["time"], "yes" if r["in_edit"] else "no", r["name"], r["path"]])
+        w.writerow([r["bin"], r["sub"], r["camera"], r["time"], "yes" if r["in_edit"] else "no", r["name"], r["path"], r.get("fps", ""), r.get("drone", "")])
     return buf.getvalue()
 
 

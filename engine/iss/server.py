@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, analyze, brief, cleanup, config, db, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -100,6 +100,11 @@ async def _lifespan(_app):
                 jobs.submit("analyze", "Measuring camera moves (once, so cuts can match)", _moves)
             else:
                 config.save({"moves_v": 1})
+    except Exception:
+        pass
+    try:  # how each drone clip moves (orbit, hover, rise, yaw), for the clips that were never read
+        if drone.waiting():
+            jobs.submit("analyze", "Reading how drone clips move (orbits and hovers are kept, yaw pans left out)", drone.measure)
     except Exception:
         pass
     stop = threading.Event()
@@ -887,10 +892,12 @@ def clear_jobs():
 def find_media(q: str = "", start: str | None = None, end: str | None = None, device: str | None = None, sort: str | None = None,
                kind: str | None = None, limit: int = 1500, around: str | None = None, box: str | None = None,
                months: str | None = None, place: str | None = None, within: str | None = None, park: str | None = None,
-               weekdays: str | None = None):
+               weekdays: str | None = None, fps: float | None = None, slow: bool = False):
+    """`fps` keeps video filmed at that many frames a second or more; `slow` keeps what can play in slow motion (60 or more)."""
     try:
         return find.search(q, start, end, device, kind, max(1, min(limit, 20000)), sort=sort, around=around,
-                           box=box, months=months, place=place, within=within, park=(park or "")[:120] or None, weekdays=weekdays)
+                           box=box, months=months, place=place, within=within, park=(park or "")[:120] or None, weekdays=weekdays,
+                           fps=59.9 if slow and not fps else fps)
     except ValueError as e:
         raise HTTPException(400, f"Could not read that request: {e}")
 
@@ -907,7 +914,7 @@ def find_map(months: str | None = None, within: str | None = None):
 @app.get("/api/find/overview")
 def find_overview():
     return {"months": find.timeline(), "devices": find.devices(), "device_kinds": media.DEVICE_KINDS,
-            "content_search": vision.status(), "parks": places.tally(), "days": find.days()}
+            "content_search": vision.status(), "parks": places.tally(), "days": find.days(), "rates": find.rates()}
 
 
 class LocateIn(BaseModel):

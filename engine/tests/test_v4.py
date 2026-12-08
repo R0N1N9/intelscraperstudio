@@ -86,15 +86,15 @@ def test_shutter_sounds_are_thinned_only_under_a_third_of_a_second():
 
 def test_the_title_is_large_fits_the_width_and_is_in_capitals(home):
     assert config.load()["title_size"] == "huge" and config.load()["title_caps"] is True
-    assert story.title_px("HAWAIʻI", 1920, 1080) == round(0.86 * 1920 / 3.5)          # huge would be 486: held to 86% of the width
-    assert story.title_px("HI", 1920, 1080) == 486 and story.title_px("HI", 1920, 1080, size="normal") == 113
+    assert story.title_px("HAWAIʻI", 1920, 1080) == round(0.86 * 1920 / (0.75 * 7))   # huge would be 335: held to 86% of the width
+    assert story.title_px("HI", 1920, 1080) == 335 and story.title_px("HI", 1920, 1080, size="normal") == 113
     assert story.title_px("HI", 1920, 1080, size="big") == 184
-    assert story.title_px("A WEEK ON THE BIG ISLAND", 1920, 1080) == round(0.86 * 1920 / 12)
+    assert story.title_px("A WEEK ON THE BIG ISLAND", 1920, 1080) == round(0.86 * 1920 / (0.75 * 24))
     ass = story._words_ass([{"text": "Hawaiʻi", "role": "title", "place": "center", "at": 0.0, "hold": 4.0},
                             {"text": "Hilo · March 1", "role": "stamp", "place": "corner", "at": 0.0, "hold": 3.0}], 1920, 1080, 5.0)
     px = story.title_px("HAWAIʻI", 1920, 1080)
-    assert "HAWAIʻI" in ass and "Hilo · March 1" in ass and "Style: title,Impact," in ass
-    assert f"\\fs{px}\\bord{round(px * 0.06)}\\shad{round(px * 0.07)}" in ass
+    assert "HAWAIʻI" in ass and "Hilo · March 1" in ass and "Style: title,Arial Black," in ass
+    assert f"\\fs{px}\\bord1\\shad{round(px * 0.035)}\\blur{round(px * 0.03)}" in ass
     config.save({"title_caps": False, "title_size": "normal", "title_font": "Georgia"})
     ass = story._words_ass([{"text": "Hawaiʻi", "role": "title", "place": "center", "at": 0.0, "hold": 4.0}], 1920, 1080, 5.0)
     assert "Hawaiʻi" in ass and "\\fs113\\" in ass and "Style: title,Georgia," in ass

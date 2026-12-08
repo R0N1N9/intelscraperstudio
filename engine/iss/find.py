@@ -173,6 +173,16 @@ def _all() -> list[dict]:
             "SELECT c.*, s.name AS shoot FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id ORDER BY c.recorded_at, c.id"))
 
 
+_SLOW_WORDS = re.compile(r"\b(slow[\s-]?mo(tion)?|slomo|(60|120|240)\s?fps)\b", re.I)
+
+
+def rates() -> list[dict]:
+    """The frame rates video in the library was filmed at, with how many clips each: [{"fps", "videos", "slow"}]."""
+    with db.session() as con:
+        got = con.execute("SELECT ROUND(fps), COUNT(*) FROM clips WHERE kind='video' AND fps IS NOT NULL GROUP BY ROUND(fps) ORDER BY ROUND(fps)").fetchall()
+    return [{"fps": int(f), "videos": n, "slow": f >= 59.9} for f, n in got if f]
+
+
 GROUP_GAP_HOURS = 36.0
 GROUP_KM = 60.0
 
@@ -423,7 +433,7 @@ def map_points(months=None, cell: float = 0.01, within=None) -> dict:
 def search(text: str = "", start: str | None = None, end: str | None = None, device: str | None = None,
            kind: str | None = None, limit: int = 1500, today: date | None = None, sort: str | None = None,
            around: str | None = None, box=None, months=None, place: str | None = None, within=None,
-           park: str | None = None, weekdays=None) -> dict:
+           park: str | None = None, weekdays=None, fps: float | None = None) -> dict:
     """Everything that fits a typed request and the filters. `end` is the day after the last day.
     `box` (south, west, north, east) keeps what was shot inside that area; `months` keeps those months of any year."""
     box, months = read_box(box), read_months(months)
@@ -437,6 +447,11 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         when = {"start": a, "end": b, "label": (when or {}).get("label") if when and (when["start"], when["end"]) == (a, b) else _label(a, b)}
     clips = _all()
     cameras = sorted({c["camera"] or "Unknown camera" for c in clips})
+    if _SLOW_WORDS.search(rest or ""):       # "slow motion", "60fps": video that can be slowed
+        rest = _SLOW_WORDS.sub(" ", rest)
+        fps = fps or 59.9
+    if fps is not None and not 1 <= float(fps) <= 1000:
+        raise ValueError("fps is a number of frames a second")
     words = _words(rest)
     if kind not in ("video", "photo"):
         p, v = bool(_PHOTO_WORDS & set(words)), bool(_VIDEO_WORDS & set(words))
@@ -459,6 +474,9 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         pool = [c for c in pool if media.device_kind(c["camera"]) == sort]
     if kind:
         pool = [c for c in pool if c["kind"] == kind]
+    if fps:     # filmed at this many frames a second or more: 59.9 and up can play in slow motion
+        pool = [c for c in pool if c["kind"] == "video" and float(c.get("fps") or 0) >= float(fps) - 0.07]
+        notes.append(f"Only video filmed at {round(float(fps))} frames a second or more" + (": these can play at half speed and stay smooth" if float(fps) >= 59 else ""))
     if months:
         pool = [c for c in pool if _local_day(c["recorded_at"]).month in months]
     if weekdays:    # days of the week, Monday = 0 ... Sunday = 6
@@ -547,6 +565,8 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
               "thumb": bool(c.get("thumb")), "place": c.get("place"), "usable": story._usable(c),
               "placed": "estimate" if pos.get(c["id"], (0, 0, False))[2] else None,
               "shape": story.orient(c) if c["kind"] == "video" else None,
+              "fps": round(float(c["fps"]), 2) if c["kind"] == "video" and c.get("fps") else None, "slow": story.can_slow(c),
+              "drone_moves": (c.get("metrics") or {}).get("drone_moves") if isinstance(c.get("metrics"), dict) else None,
               "type": sorts.get(c["id"], {}).get("type"), "moving": sorts.get(c["id"], {}).get("moving"),
               "why": why.get(c["id"], (None, None))[1]} for c in pool]
     by_cam = Counter(i["camera"] for i in items)

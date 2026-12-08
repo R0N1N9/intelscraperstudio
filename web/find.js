@@ -32,8 +32,8 @@ export function install(ctx) {
       const curve = Array.from({ length: n }, (_, k) => { const a = Math.floor((k / n) * e.length), s = e.slice(a, Math.max(a + 1, Math.floor(((k + 1) / n) * e.length))); return s.length ? s.reduce((x, y) => x + y, 0) / s.length : 0; });
       const secs = (t.sections || []).map((s) => `<span class="sec" style="left:${pct(s.start, d)};width:${pct(s.end - s.start, d)}">${(s.end - s.start) / d > 0.09 ? esc(s.name) : ''}</span>`).join('');
       const ticks = st.cuts.filter((c) => c.t >= l.start && c.t <= l.end).map((c) => `<b class="st-cut ${c.kind ? 'k-' + c.kind : ''}" style="left:${pct(l.offset + c.t - l.start, d)}"></b>`).join('');
-      return `<div class="st-song"><div class="row-sw"><span><b style="font-weight:500">${esc(t.tags?.title || t.title)}</b> <span class="dim mono" style="font-size:11.5px">${t.bpm ? Math.round(t.bpm) + ' BPM · ' : ''}plays ${fmtDur(l.offset)} to ${fmtDur(Math.min(d, l.offset + len))} of ${fmtDur(d)}</span></span><button class="btn ghost sm" data-best="${i}" title="Move the bracket to the liveliest part of the song that fits">Best part</button></div>
-        <div class="ribbon st-rib" data-rib="${i}">${secs}<div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div><div class="st-br" style="left:${pct(l.offset, d)};width:${pct(Math.min(len, d - l.offset), d)}" title="The part that plays. Drag it along the song."></div>${ticks}<i class="st-ph" hidden></i></div></div>`;
+      return `<div class="st-song"><div class="row-sw"><span><b style="font-weight:500">${esc(t.tags?.title || t.title)}</b> <span class="dim mono" style="font-size:11.5px">${t.bpm ? Math.round(t.bpm) + ' BPM · ' : ''}plays ${fmtDur(l.offset)} to ${fmtDur(Math.min(d, l.offset + len))} of ${fmtDur(d)}</span></span><span style="display:flex;gap:6px"><button class="btn ghost sm" data-whole="${i}" title="Stretch the bracket over the whole song, from its first second to its last">Whole song</button><button class="btn ghost sm" data-best="${i}" title="Move the bracket to the liveliest part of the song that fits">Best part</button></span></div>
+        <div class="ribbon st-rib" data-rib="${i}">${secs}<div class="curve">${curve.map((x) => `<i style="height:${Math.round(x * 100)}%"></i>`).join('')}</div><div class="st-br" style="left:${pct(l.offset, d)};width:${pct(Math.min(len, d - l.offset), d)}" title="The part of the song that plays. Drag it along the song, or drag either end to take more or less of it, up to the whole song. Double-click for the whole song."><i class="st-bh a" data-br="a"></i><i class="st-bh b" data-br="b"></i></div>${ticks}<i class="st-ph" hidden></i></div></div>`;
     }).join('');
     return `<div class="st" id="fdSt">${head}
       <div class="st-bar">
@@ -84,6 +84,21 @@ export function install(ctx) {
     st.cuts.push({ t, kind: st.next || null }); st.cuts.sort((a, b) => a.t - b.t); st.lastCut = t; st.next = '';
     stPaint();
   }
+  // How long a song's part may get: up to the next song on the timeline, and 30 minutes of video in all.
+  const stRoom = (l) => { const next = Math.min(1800, ...st.lanes.filter((x) => x !== l && x.start >= l.end - 0.01).map((x) => x.start)); return Math.max(1, next - l.start); };
+  const stRedraw = () => { if (st.from) draw(); else stPaint(); };
+  // Set which part of its song a block plays: from `off` for `len` seconds. Cuts stay on the moments of the song they
+  // were on, the video is as long as its last song, and the marks you tapped on a newly covered part come in as cuts.
+  function stSpan(l, off, len) {
+    const last = !st.lanes.some((x) => x !== l && x.start >= l.end - 0.01);
+    const inside = st.cuts.filter((c) => c.t >= l.start && c.t <= l.end), rest = st.cuts.filter((c) => !inside.includes(c));
+    const moved = inside.map((c) => ({ ...c, t: +(l.start + (l.offset + c.t - l.start) - off).toFixed(2) })).filter((c) => c.t > l.start + 0.5 && c.t < l.start + len - 0.5);
+    l.offset = +off.toFixed(2); l.end = +(l.start + len).toFixed(2);
+    if (last) st.total = Math.max(5, Math.min(1800, Math.round(l.end)));
+    st.cuts = [...rest.filter((c) => c.t < st.total - 0.5), ...moved];
+    for (const x of marksOn(l)) if (!st.cuts.some((c) => Math.abs(c.t - x) < 0.3)) st.cuts.push({ t: x, kind: null });
+    st.cuts.sort((a, b) => a.t - b.t); st.at = clampT(st.at);
+  }
   // A whole song on the timeline from its first second, with the cuts you marked on it in the Music library.
   const marksOn = (l) => (trackOf(l.track_id)?.marks || []).map((m) => +(l.start + m - l.offset).toFixed(2)).filter((t) => t > l.start + 0.5 && t < l.end - 0.5 && t < st.total - 0.5);
   function stWhole(id) {
@@ -91,7 +106,10 @@ export function install(ctx) {
     if (!t) return false;
     st.total = Math.max(5, Math.min(1800, Math.round(t.duration || 60)));
     const l = { track_id: id, start: 0, end: Math.min(st.total, t.duration || st.total), offset: 0 };
-    st.lanes = [l]; st.cuts = marksOn(l).map((x) => ({ t: x, kind: null })); st.at = 0;
+    const keep = st.lanes.length ? [] : st.cuts.filter((c) => c.t < st.total - 0.5);      // cuts dropped before any song was there stay
+    st.lanes = [l]; st.cuts = marksOn(l).map((x) => ({ t: x, kind: null }));
+    for (const c of keep) if (!st.cuts.some((x) => Math.abs(x.t - c.t) < 0.3)) st.cuts.push(c);
+    st.cuts.sort((a, b) => a.t - b.t); st.at = 0;
     return true;
   }
   // From the Music library: this song, whole, with its cuts, ready here; what is left is choosing the footage.
@@ -155,10 +173,13 @@ export function install(ctx) {
     $('#stAdd').onchange = async (e) => {
       const id = +e.target.value, t = trackOf(id);
       if (!t) return;
+      if (!st.lanes.length) { stWhole(id); stRedraw(); return; }      // the first song: all of it, with the cuts marked on it
       let start = st.lanes.length ? Math.max(...st.lanes.map((l) => l.end)) : 0;
       if (start > st.total - 3) st.total = Math.min(1800, Math.round(start + (t.duration || 60)));   // the video grows to take all of it
       const l = { track_id: id, start, end: Math.min(st.total, start + (t.duration || 60)), offset: 0 };
-      await stBest(l); st.lanes.push(l); stPaint();
+      st.lanes.push(l);
+      for (const x of marksOn(l)) if (!st.cuts.some((c) => Math.abs(c.t - x) < 0.3)) st.cuts.push({ t: x, kind: null });
+      st.cuts.sort((a, b) => a.t - b.t); stRedraw();
     };
     $('#stFill').onchange = async (e) => {
       const every = +e.target.value; if (!every) return;
@@ -171,6 +192,7 @@ export function install(ctx) {
     };
     $$('[data-unlane]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); st.lanes.splice(+b.dataset.unlane, 1); stStop(); stPaint(); }));
     $$('[data-cut]', el).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); st.cuts.splice(+b.dataset.cut, 1); stPaint(); }));
+    $$('[data-whole]', el).forEach((b) => (b.onclick = () => { const l = st.lanes[+b.dataset.whole], t = trackOf(l.track_id); if (!t) return; stSpan(l, 0, Math.min(t.duration || 60, stRoom(l))); stStop(); stRedraw(); }));
     $$('[data-best]', el).forEach((b) => (b.onclick = async () => { await stBest(st.lanes[+b.dataset.best]); stStop(); stPaint(); }));
     const tAt = (e) => { const r = tl.getBoundingClientRect(); return clampT(((e.clientX - r.left) / r.width) * st.total); };
     let drag = null;
@@ -203,11 +225,26 @@ export function install(ctx) {
     $$('[data-rib]', el).forEach((rib) => {
       const l = st.lanes[+rib.dataset.rib], t = trackOf(l.track_id), d = t?.duration || 1;
       let g = null;
-      rib.onpointerdown = (e) => { if (e.button) return; const r = rib.getBoundingClientRect(); g = { x: e.clientX, off: l.offset, w: r.width, onBr: !!e.target.closest('.st-br'), moved: false }; rib.setPointerCapture(e.pointerId); e.preventDefault(); };
-      rib.onpointermove = (e) => { if (!g || !g.onBr) return; if (Math.abs(e.clientX - g.x) > 3) g.moved = true; l.offset = Math.max(0, Math.min(Math.max(0, d - (l.end - l.start)), g.off + ((e.clientX - g.x) / g.w) * d)); $('.st-br', rib).style.left = pct(l.offset, d); };
+      rib.onpointerdown = (e) => { if (e.button) return; const r = rib.getBoundingClientRect(); g = { x: e.clientX, off: l.offset, len: l.end - l.start, w: r.width, onBr: !!e.target.closest('.st-br'), edge: e.target.dataset.br || '', moved: false }; rib.setPointerCapture(e.pointerId); e.preventDefault(); };
+      rib.onpointermove = (e) => {
+        if (!g || !g.onBr) return;
+        if (Math.abs(e.clientX - g.x) > 3) g.moved = true;
+        const by = ((e.clientX - g.x) / g.w) * d, br = $('.st-br', rib);
+        if (!g.edge) { l.offset = Math.max(0, Math.min(Math.max(0, d - (l.end - l.start)), g.off + by)); br.style.left = pct(l.offset, d); return; }
+        // an end of the bracket: more or less of the song plays, and the video is as long as what plays
+        const room = stRoom(l);
+        let off = g.off, len = g.len;
+        if (g.edge === 'a') { off = Math.max(0, Math.max(g.off + g.len - room, Math.min(g.off + g.len - 1, g.off + by))); len = g.off + g.len - off; }
+        else len = Math.max(1, Math.min(room, d - g.off, g.len + by));
+        g.now = { off, len };
+        br.style.left = pct(off, d); br.style.width = pct(len, d);
+      };
       rib.onpointerup = (e) => {
         const was = g; g = null; if (!was) return;
+        if (was.moved && was.now) { stSpan(l, was.now.off, was.now.len); stStop(); stRedraw(); return; }
         if (was.moved) { stStop(); stPaint(); return; }
+        if (was.onBr && st.brClick && Date.now() - st.brClick < 400) { st.brClick = 0; stSpan(l, 0, Math.min(d, stRoom(l))); stStop(); stRedraw(); return; }   // a double click: the whole song
+        st.brClick = was.onBr ? Date.now() : 0;
         const r = rib.getBoundingClientRect(), s = ((e.clientX - r.left) / r.width) * d;   // a click inside the bracket moves the playhead there
         if (s >= l.offset && s <= l.offset + (l.end - l.start)) stSeek(l.start + s - l.offset);
       };
@@ -295,6 +332,7 @@ export function install(ctx) {
     if (f.q.trim()) p.set('q', f.q.trim());
     for (const k of ['start', 'end', 'device', 'kind', 'sort', 'around', 'park']) if (f[k]) p.set(k, f[k]);
     if (f.wdays && f.wdays.size) p.set('weekdays', [...f.wdays].join(','));
+    if (f.fps) p.set('fps', f.fps);
     if (f.box) { p.set('box', f.box.join(',')); if (f.place) p.set('place', f.place); }
     if (f.months.size) p.set('months', [...f.months].join(','));
     if (f.within) p.set('within', f.within);
@@ -677,6 +715,8 @@ export function install(ctx) {
         ${years.size ? `<div class="stack" style="gap:6px"><span class="eyebrow">By month</span>${[...years].map(([y, ms]) => `<div class="fd-year"><button class="chip ${f.start === y + '-01-01' && f.end === (+y + 1) + '-01-01' ? 'on' : ''}" data-year="${y}"><b>${y}</b></button>${MONTH.map((n, i) => { const m = ms.get(i + 1); return m ? `<button class="chip ${active(m.month) ? 'on' : ''}" data-month="${m.month}" title="${plural(m.videos, 'video')}, ${plural(m.photos, 'photo')}">${n} <b>${m.videos + m.photos}</b></button>` : `<span class="chip off">${n}</span>`; }).join('')}</div>`).join('')}</div>` : ''}
         ${calHtml(o)}
         ${mapHtml()}
+        ${(o.rates || []).length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By frames a second</span><div class="vibe-filter">${o.rates.some((x) => x.slow) ? `<button class="chip ${+f.fps === 59.9 ? 'on' : ''}" data-fps="59.9" title="Video filmed at 60 frames a second or more. Only this footage is ever played in slow motion: at half speed every frame is still a real one.">Can play in slow motion <b>${o.rates.filter((x) => x.slow).reduce((a, x) => a + x.videos, 0)}</b></button>` : ''}${o.rates.map((x) => `<button class="chip ${+f.fps === x.fps ? 'on' : ''}" data-fps="${x.fps}" title="Video filmed at ${x.fps} frames a second or more">${x.fps} fps and up <b>${o.rates.filter((y) => y.fps >= x.fps).reduce((a, y) => a + y.videos, 0)}</b></button>`).join('')}</div>
+          <span class="dim" style="font-size:12px">Slow motion is only ever made from video filmed at 60 frames a second or more. You can also type “slow motion” or “60fps” in the box.</span></div>` : ''}
         ${o.devices.length ? `<div class="stack" style="gap:6px"><span class="eyebrow">By kind of device</span><div class="vibe-filter">${Object.entries(o.device_kinds || {}).map(([k, l]) => { const ds = o.devices.filter((d) => d.sort === k); const n = ds.reduce((a, d) => a + d.videos + d.photos, 0); return n ? `<button class="chip ${f.sort === k ? 'on' : ''}" data-sort="${k}" title="${esc(ds.map((d) => d.name).join(', '))}">${esc(l)} <b>${n}</b></button>` : ''; }).join('')}</div></div>
         <div class="stack" style="gap:6px"><span class="eyebrow">By national park</span><div class="vibe-filter">${(o.parks || []).length ? `<button class="chip ${f.park === 'any' ? 'on' : ''}" data-park="any">Any park or site <b>${o.parks.reduce((a, x) => a + x.videos + x.photos, 0)}</b></button>` : ''}${(o.parks || []).map((x) => `<button class="chip ${f.park === x.name ? 'on' : ''}" data-park="${esc(x.name)}" title="${esc(x.kind_name)} · ${plural(x.videos, 'video')}, ${plural(x.photos, 'photo')} · ${fmtDate(x.first)} to ${fmtDate(x.last)}${x.estimated ? ` · ${x.estimated} placed by a nearby GPS file` : ''}">${esc(x.name)} <b>${x.videos + x.photos}</b></button>`).join('')}<button class="btn sm" id="fdParks" title="Goes through every video and photo and says which national park or National Park Service site it was shot in. Cameras without GPS are placed the same way as on the map above, by a drone or phone file shot within the time you chose there.">${(o.parks || []).length ? 'Check again' : 'Find the national parks in my library'}</button></div>
           <span class="dim" style="font-size:12px">Park boundaries ship with the app; nothing is looked up online. United States national parks and National Park Service sites only.</span></div>
@@ -688,7 +728,7 @@ export function install(ctx) {
     $('#fdForm').onsubmit = (ev) => { ev.preventDefault(); f.q = $('#fdQ').value; f.kind = $('#fdKind').value; f.around = $('#fdAround').value; f.title = null; run(); };
     $('#fdAround').onchange = () => { f.around = $('#fdAround').value; f.q = $('#fdQ').value; if (f.res?.subject || f.q.trim()) run(); };
     $('#fdKind').onchange = () => { f.kind = $('#fdKind').value; f.q = $('#fdQ').value; run(); };
-    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', around: '', kind: '', res: null, title: null, box: null, place: '' }); f.months.clear(); f.pts = null; draw(); };
+    if ($('#fdClear')) $('#fdClear').onclick = () => { Object.assign(f, { q: '', start: '', end: '', device: '', sort: '', fps: '', around: '', kind: '', res: null, title: null, box: null, place: '' }); f.months.clear(); f.pts = null; draw(); };
     const span = (a, b) => { f.q = $('#fdQ').value; f.title = null; if (f.start === a && f.end === b) { f.start = f.end = ''; } else { f.start = a; f.end = b; } run(); };
     if ($('#fdCal')) {
       $('#fdCalPrev').onclick = () => { f.cal = shiftMonth(calMonth(o), -1); draw(); };
@@ -707,6 +747,7 @@ export function install(ctx) {
     }
     $$('[data-month]', v).forEach((b) => (b.onclick = () => span(b.dataset.month + '-01', nextMonth(b.dataset.month))));
     $$('[data-year]', v).forEach((b) => (b.onclick = () => span(b.dataset.year + '-01-01', (+b.dataset.year + 1) + '-01-01')));
+    $$('[data-fps]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.fps = +f.fps === +b.dataset.fps ? '' : b.dataset.fps; run(); }));
     $$('[data-sort]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = null; f.sort = f.sort === b.dataset.sort ? '' : b.dataset.sort; run(); }));
     $$('[data-park]', v).forEach((b) => (b.onclick = () => { f.q = $('#fdQ').value; f.title = b.dataset.park === 'any' ? 'National parks' : b.dataset.park; f.park = f.park === b.dataset.park ? '' : b.dataset.park; run(); }));
     if ($('#fdParks')) $('#fdParks').onclick = async (ev) => { ev.target.disabled = true; try { await api('/places/locate', { method: 'POST', body: { within: f.within ? +f.within : null } }); toast('Placing every file. The parks appear here when it is done.'); ctx.pollJobs && ctx.pollJobs(true); const t = setInterval(async () => { const j = (await api('/jobs')).find((x) => x.title.startsWith('National parks')); if (!j || ['done', 'error', 'stopped'].includes(j.status)) { clearInterval(t); f.over = await api('/find/overview'); draw(); } }, 1500); } catch (e) { toast(e.message); ev.target.disabled = false; } };
