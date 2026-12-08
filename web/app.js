@@ -2660,8 +2660,14 @@ const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, 
 (async function boot() {
   drawTopo();
   let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(drawTopo, 300); });
-  await Promise.all([refreshStatus(), refreshShoots().catch(() => {}), refreshTracks().catch(() => {}), refreshStories().catch(() => {}), posting.loadPosts().catch(() => {})]);
+  // each part of the library is asked for by name, so a page that will not start says which one it waits on
+  const waits = new Set(), slowOnes = [];
+  const part = (name, p) => { waits.add(name); window.pageWaits = [...waits].join(', '); const t = performance.now(); return p.catch((err) => window.pageSays?.('error', `Loading ${name}: ${err.message}`)).finally(() => { waits.delete(name); window.pageWaits = [...waits].join(', '); if (performance.now() - t > 3000) slowOnes.push(`${name} ${((performance.now() - t) / 1000).toFixed(1)} s`); }); };
+  await Promise.all([part('status', refreshStatus()), part('shoots', refreshShoots()), part('music', refreshTracks()), part('videos', refreshStories()), part('posts', posting.loadPosts())]);
+  window.pageWaits = 'drawing the first screen';
   route();
+  window.pageUp = true;
+  window.pageSays?.('stage', `page up${slowOnes.length ? '; slow to load: ' + slowOnes.join(', ') : ''}`);
   pollJobs(); pollSources(); installDrop();
   setInterval(refreshStatus, 5000);
   refreshUsage(); setInterval(refreshUsage, 2000);

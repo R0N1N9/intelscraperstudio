@@ -153,21 +153,43 @@ def _stuck_watch() -> None:
             pass
 
 
-@app.middleware("http")
-async def _slow(request, call_next):
-    """Say in the app's window when the app takes long to answer the page, so a slow screen can be traced."""
-    t = time.monotonic()
-    key = id(request)
-    if request.url.path.startswith("/api/") and not request.url.path.endswith(("/video", "/media", "/audio")):
-        _waiting[key] = (t, f"{request.method} {request.url.path}")
-    try:
-        res = await call_next(request)
-    finally:
-        _waiting.pop(key, None)
-    took = time.monotonic() - t
-    if took >= 2.0 and request.url.path.startswith("/api/") and not request.url.path.endswith(("/video", "/media", "/audio")):
-        print(f"  slow: {took:.1f} s for {request.method} {request.url.path}", flush=True)
-    return res
+class _Watch:
+    """Times every call from the page without touching its answer (plain ASGI, so files and video stream as before)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.inner(scope, receive, send)
+        path, t, key = scope.get("path") or "", time.monotonic(), id(scope)
+        watched = path.startswith("/api/") and not path.endswith(("/video", "/media", "/audio"))
+        if watched:
+            _waiting[key] = (t, f"{scope.get('method')} {path}")
+        try:
+            await self.inner(scope, receive, send)
+        finally:
+            _waiting.pop(key, None)
+            took = time.monotonic() - t
+            if watched and took >= 2.0:
+                print(f"  slow: {took:.1f} s for {scope.get('method')} {path}", flush=True)
+
+
+app.add_middleware(_Watch)
+
+
+class PageSays(BaseModel):
+    kind: str = "error"
+    text: str = ""
+    at: str = ""
+
+
+@app.post("/api/page-says")
+def page_says(body: PageSays):
+    """The page reporting on itself to the app's window: that it opened, that it is up, or what went wrong in it."""
+    text = " ".join(body.text.split())[:1500]
+    print(f"  page: {text}" if body.kind == "stage" else f"  page problem at {body.at or '#'}: {text}", flush=True)
+    return {"ok": True}
 
 
 def _eff(c: dict) -> str | None:

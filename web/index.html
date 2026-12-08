@@ -5,8 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>intelscraperstudio</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<!-- The web font never holds the page back: it is fetched on the side and the page shows without it meanwhile. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'">
+<script>
+// Anything that goes wrong in the page is shown on it and told to the app's window, so a blank page explains itself.
+(function () {
+  var seen = 0;
+  function tell(kind, text) {
+    if (seen++ > 20) return;
+    try { fetch('/api/page-says', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: kind, text: String(text).slice(0, 1500), at: location.hash }) }); } catch (e) {}
+    if (kind === 'stage') return;
+    var box = document.getElementById('pageTrouble');
+    if (!box) { box = document.createElement('div'); box.id = 'pageTrouble'; box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:99999;background:#2a1512;color:#ffd9d2;border:1px solid #a4483a;border-radius:8px;padding:10px 14px;font:13px/1.45 system-ui,sans-serif;white-space:pre-wrap;max-height:40vh;overflow:auto'; (document.body || document.documentElement).appendChild(box); }
+    box.textContent += (box.textContent ? '\n' : 'The page ran into a problem (this is also in the app\'s window):\n') + text;
+  }
+  window.pageSays = tell;
+  addEventListener('error', function (e) {
+    if (e.target && e.target !== window && (e.target.tagName === 'SCRIPT' || e.target.tagName === 'LINK')) { tell('error', 'Could not load ' + (e.target.src || e.target.href)); return; }
+    if (e.message) tell('error', e.message + ' (' + String(e.filename || '').split('/').pop() + ':' + e.lineno + ')');
+  }, true);
+  addEventListener('unhandledrejection', function (e) { var r = e.reason; tell('error', (r && (r.stack || r.message)) || String(r)); });
+  tell('stage', 'page opened');
+  setTimeout(function () { if (!window.pageUp) tell('error', 'The page has not finished starting after 20 seconds. Waiting on: ' + (window.pageWaits || 'its scripts')); }, 20000);
+})();
+</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
