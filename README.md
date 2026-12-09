@@ -148,7 +148,8 @@ The app keeps its own copy (your files are not changed) and the font can then be
 **Slow motion, photos and choosing on the strip (Video editor).**
 - *Sprinkle slow motion* (top bar) plays a few of the shots filmed at 60 frames a second or more in smooth slow motion: the ones with the most movement first, about one in three, never two in a row. The cuts do not move. Press it again to put them back.
 - *Cut everything to the beat* and *More scenes* now slow a very short clip (4 seconds or less) by themselves when it was filmed at 50 frames a second or more.
-- *− All photos* and *− All videos*, beside *More scenes*, take every photo or every video clip out in one go. Undo brings them back.
+- *Choose: All · All photos · All videos*, at the right of the line under the strip, chooses every shot of that kind; then Delete takes them out, or drag, slow or pin them together. Undo brings them back.
+- *+ Photos ▾* and *+ Video cuts ▾*, in the dashed box above the strip labelled *Add where they fit*, each open a list of the places to add them, with a line on what each does.
 - *Photos as a framed print on white* (on by default) shows each photo smaller, in the middle of a white background; switch it off and photos fill the screen. *Shutter sound as each photo comes in* sits under it.
 - On the strip: click a shot, Ctrl-click to add one, Shift-click or Shift-drag for a stretch, Ctrl-drag to add a stretch to what is chosen, drag to reorder, Backspace or Delete to remove.
 - The one button that matters most on a screen is filled: *Open in the editor* on each video, *Cut everything to the beat* and *Render new version* in the editor.

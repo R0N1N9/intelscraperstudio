@@ -68,6 +68,9 @@ a{color:inherit}
 .btn.primary:hover{filter:brightness(1.07)}
 .btn.ghost{background:transparent}
 .btn.sm{padding:5px 10px;font-size:12.5px}
+.ed-add,.ed-choose{display:inline-flex;gap:5px;align-items:center;font-size:12.5px}
+.ed-add{padding:3px 6px 3px 8px;border:1px dashed var(--line);border-radius:8px}
+.ed-menu small{max-width:230px;text-align:right}
 .ed-kinds{display:inline-flex;gap:4px;align-items:center;font-size:12.5px;margin-right:4px}
 .ed-kinds .chip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--fg)}
 .btn svg{width:15px;height:15px}
