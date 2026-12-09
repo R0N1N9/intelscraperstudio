@@ -77,13 +77,13 @@ function navCount(view, total, what = 'item') {
 window.navCount = navCount;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'cleanup', 'stories', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'cleanup', 'stories', 'recommended', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 // The new menu: five sections, each holding the screens it replaced as tabs. The classic menu lists every screen.
 const GROUPS = [
   { name: 'Library', views: [['studio', 'Overview'], ['review', 'Review clips'], ['photos', 'Photos']], also: ['cleanup'] },
   { name: 'Music', views: [['music', 'Songs & playlists']] },
   { name: 'Make', views: [['find', 'Find & build'], ['plan', 'Plan with Claude'], ['tribute', 'A person'], ['roll', 'A-roll & B-roll']] },
-  { name: 'Videos', views: [['stories', 'All videos'], ['editor', 'Editor']], also: ['script'] },
+  { name: 'Videos', views: [['stories', 'All videos'], ['recommended', 'Recommended'], ['editor', 'Editor']], also: ['script'] },
   { name: 'Publish', views: [['approve', 'Approve posts'], ['blog', 'Blog & portfolio'], ['schedule', 'Schedule']] },
 ];
 function drawLayout(view) {
@@ -2178,6 +2178,59 @@ function drawPlayhead() {
   });
 }
 
+// ---- Recommended: the trips and chapters in the library, found from when and where the footage was shot, each
+// with a song for its time. One press lays a chapter out for the editor with every usable file and the cuts on the
+// song; then you review, edit and render. Videos laid out from a chapter are listed on its card.
+render.recommended = async () => {
+  const v = $('#v-recommended');
+  if (!state.recs) v.innerHTML = '<div class="panel dim">Finding the trips and chapters in your footage…</div>';
+  try { state.recs = (await api('/recommend')).chapters; } catch (err) { v.innerHTML = `<div class="panel">${esc(err.message)}</div>`; return; }
+  if (!state.tracks.length) { try { state.tracks = await api('/music'); } catch { /* the list stays empty */ } }
+  state.recSong ||= {};
+  const list = state.recs, fresh = list.filter((c) => !c.made.length);
+  const songSel = (c) => {
+    const pick = state.recSong[c.key] ?? (c.song ? String(c.song.id) : 'none');
+    const opts = [...(c.song ? [[String(c.song.id), `♪ ${c.song.title} · recommended`]] : []), ...c.alts.map((a) => [String(a.id), `♪ ${a.title}${a.bpm ? ` · ${a.bpm} BPM` : ''}`]),
+      ...state.tracks.filter((t) => t.status === 'analyzed' && t.id !== c.song?.id && !c.alts.some((a) => a.id === t.id)).map((t) => [String(t.id), t.title]), ['none', 'No music: the camera’s own sound']];
+    return `<select class="input sm" data-recsong="${c.key}" aria-label="Song for ${esc(c.title)}" style="max-width:100%">${opts.map(([k, l]) => `<option value="${k}" ${k === pick ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  };
+  const card = (c) => `
+    <div class="panel rec ${c.made.length ? 'done' : ''}" data-rec="${c.key}">
+      <div class="rec-cover" style="background-image:url(/api/clips/${c.cover}/thumb)">${c.drone ? `<span class="chip">✈ ${c.drone} from the air</span>` : ''}</div>
+      <div class="rec-body">
+        <b>${esc(c.place || 'Footage')}</b>
+        <div class="dim" style="font-size:12.5px">${esc(c.when)} · ${plural(c.days, 'day')}</div>
+        <div class="dim" style="font-size:12.5px">${plural(c.videos, 'video clip')} (${fmtDur(c.seconds)} of film)${c.photos ? ` · ${plural(c.photos, 'photo')}` : ''}${c.keepers ? ` · ${c.keepers} keepers` : ''} · about ${fmtDur(c.length)} long</div>
+        ${songSel(c)}
+        ${c.song ? `<div class="dim" style="font-size:12px">Recommended: ${esc(c.song.title)}, because ${esc(c.song.why)}.</div>` : '<div class="dim" style="font-size:12px">No songs in the music library yet: it is laid out to the camera’s own sound.</div>'}
+        ${c.made.map((m) => `<div class="rec-made"><a href="#editor/${m.id}">${esc(m.title)}</a><span class="chip ${m.rendered ? 'ok' : 'info'}">${m.rendered ? 'Rendered' : 'Laid out · not rendered'}</span></div>`).join('')}
+        <div class="rec-btns">${c.made.length ? `<a class="btn sm primary" href="#editor/${c.made[c.made.length - 1].id}">Review in the editor</a><button class="btn sm" data-recmake="${c.key}" title="Lays it out again as another video, with the song chosen above">Lay out another</button>` : `<button class="btn sm primary" data-recmake="${c.key}" title="Every usable clip and photo of these days, laid on the chosen song with recommended cuts, saved for the editor. Nothing is rendered yet.">Lay it out</button>`}</div>
+      </div>
+    </div>`;
+  v.innerHTML = `
+    <div class="row-sw" style="margin-bottom:10px"><div><h2 style="margin:0">Recommended videos</h2><div class="dim" style="font-size:13px;max-width:760px">The trips in your library, split into chapters where you moved on to a new place (more than 60 km) or after five days, each with a song suggested for its time: one you added to a playlist around then, else one your videos have used least. Lay one out and it opens in the editor with every usable clip and photo cut to the song; review, edit, render.</div></div>
+      ${fresh.length ? `<button class="btn primary" id="recAll" title="Lays out every chapter that has no video yet, each with its recommended song. Nothing is rendered.">Lay out all ${plural(fresh.length, 'new chapter')}</button>` : ''}</div>
+    ${list.length ? `<div class="rec-grid">${list.map(card).join('')}</div>` : '<div class="panel dim">No trips found yet: a chapter needs at least three usable video clips shot within a few days of each other (or two, with photos). Bring footage into the Library first.</div>'}`;
+  $$('[data-recsong]', v).forEach((s) => (s.onchange = () => { state.recSong[s.dataset.recsong] = s.value; }));
+  const make = async (key) => {
+    const c = list.find((x) => x.key === key), pick = state.recSong[key] ?? (c.song ? String(c.song.id) : 'none');
+    return api('/recommend/make', { method: 'POST', body: { key, ...(pick === 'none' ? { music: false } : { track_id: +pick }) } });
+  };
+  $$('[data-recmake]', v).forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Laying it out…';
+    try { const r = await make(b.dataset.recmake); toast(`“${r.title}” laid out: ${plural(r.clips, 'shot')}, ${fmtDur(r.duration)}. Opening it in the editor.`); location.hash = `#editor/${r.id}`; }
+    catch (err) { toast(err.message); render.recommended(); }
+  }));
+  if ($('#recAll')) $('#recAll').onclick = async () => {
+    const b = $('#recAll'); b.disabled = true; let ok = 0;
+    for (const [k, c] of fresh.entries()) {
+      b.textContent = `Laying out ${k + 1} of ${fresh.length}…`;
+      try { await make(c.key); ok += 1; } catch (err) { toast(`${c.title}: ${err.message}`); }
+    }
+    toast(`${plural(ok, 'video')} laid out, each on its card below and in All videos. Open one to review, edit and render.`);
+    render.recommended();
+  };
+};
 render.music = () => {
   const v = $('#v-music');
   const all = state.tracks;

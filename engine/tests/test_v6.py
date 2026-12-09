@@ -712,3 +712,19 @@ def test_a_muted_shot_keeps_its_mark_and_plays_without_camera_sound(journey):  #
     plan = story.plan_from_edit(sid, edit)
     shots = _shots(plan)
     assert [bool(s.get("mute")) for s in shots] == [False, True, False]
+
+
+def test_recommended_chapters_are_laid_out_for_the_editor(journey):  # noqa: F811
+    from iss import recommend
+    c = TestClient(server.app)
+    chs = c.get("/api/recommend").json()["chapters"]
+    assert chs, "the journey library holds at least one trip"
+    assert chs == sorted(chs, key=lambda x: x["since"], reverse=True)
+    for ch in chs:
+        assert ch["since"] <= ch["until"] and 1 <= ch["days"] <= recommend.MAX_DAYS and ch["videos"] >= 2
+    assert c.post("/api/recommend/make", json={"key": "1999-01-01_1999-01-02"}).status_code == 404
+    if chs:
+        got = c.post("/api/recommend/make", json={"key": chs[0]["key"], "music": False}).json()
+        assert got["id"] and got["title"] == chs[0]["title"]
+        again = {x["key"]: x for x in c.get("/api/recommend").json()["chapters"]}[chs[0]["key"]]
+        assert [m["id"] for m in again["made"]] == [got["id"]] and not again["made"][0]["rendered"]

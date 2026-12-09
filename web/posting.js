@@ -409,7 +409,7 @@ export function install(ctx) {
     const el = $('#edSaved');
     if (!el) return;
     const at = e.workAt ? new Date(e.workAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
-    el.innerHTML = e.saving ? 'Saving…' : e.saveErr ? `<span style="color:#e5484d">Not saved: ${esc(e.saveErr)}</span>` : e.workAt ? `✓ Saved ${at} · not rendered <button class="btn ghost sm" id="edDiscard" title="Forgets the saved changes and opens the video as it was ${e.unrendered ? 'first laid out' : 'last rendered'}">Discard changes</button>` : '✓ Nothing changed since the last render';
+    el.innerHTML = e.saving ? 'Saving…' : e.saveErr ? `<span style="color:#e5484d">Not saved: ${esc(e.saveErr)}</span>` : e.workAt ? `✓ Saved ${at} · not rendered <button class="btn ghost sm" id="edDiscard" title="Forgets the saved changes and opens the video as it was ${e.unrendered ? 'first laid out' : 'last rendered'}">Discard changes</button>` : e.unrendered ? 'Laid out, not rendered yet: your changes save as you make them' : '✓ Nothing changed since the last render';
     const d = $('#edDiscard'); if (d) d.onclick = async () => { if (!confirm('Forget every change since the last render?')) return; clearTimeout(workTimer); e.discarding = true; await api(`/stories/${e.id}/work`, { method: 'DELETE' }).catch(() => {}); const st = state.stories?.find((x) => x.id === e.id); if (st) st.work_at = null; render.editor(String(e.id)); };
   }
   async function workSave(e, now = false) {

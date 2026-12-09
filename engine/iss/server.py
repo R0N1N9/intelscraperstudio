@@ -1511,6 +1511,39 @@ def start_story(body: StartIn):
             "from": len(ids)}
 
 
+class RecommendIn(BaseModel):
+    key: str                        # the chapter, as /api/recommend gives it
+    track_id: int | None = None     # the song; left out, the one recommended
+    music: bool | None = None       # False: no music
+
+
+@app.get("/api/recommend")
+def recommended():
+    """The trips and chapters in the library, found from when and where the footage was shot, each with a song for
+    its time and the videos already laid out from it."""
+    from . import recommend
+    return {"chapters": recommend.chapters()}
+
+
+@app.post("/api/recommend/make")
+def make_recommended(body: RecommendIn):
+    """Lay out the video for a recommended chapter: every usable clip and photo of its days, cut to the song, saved
+    for the editor (not rendered). Returns {"id"} as Start does."""
+    from . import recommend
+    ch = next((c for c in recommend.chapters() if c["key"] == body.key), None)
+    if not ch:
+        raise HTTPException(404, "That chapter is no longer in the recommendations: the library changed")
+    tid = body.track_id if body.track_id is not None else (None if body.music is False else (ch.get("song") or {}).get("id"))
+    got = start_story(StartIn(since=ch["since"], until=ch["until"], photos=True, track_id=tid, music=False if body.music is False else None))
+    with db.session() as con:
+        st = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (got["id"],)).fetchone())
+        plan = (st or {}).get("plan") or {}
+        plan["recommended"] = body.key
+        plan["title"] = ch["title"]
+        con.execute("UPDATE stories SET title=?, plan=? WHERE id=?", (ch["title"], db.dumps(plan), got["id"]))
+    return {**got, "title": ch["title"]}
+
+
 @app.get("/api/calendar")
 def footage_calendar():
     """How much was shot on each day: videos, photos, seconds of film, and which camera each came from."""

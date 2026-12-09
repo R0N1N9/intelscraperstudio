@@ -855,3 +855,13 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .ed-bitem.air{border-color:rgba(120,190,255,.7)}
 .ed-bitem:hover,.ed-bitem:focus-visible{border-color:var(--accent,#e0a43a)}
 .ed-bday{flex:0 0 auto;writing-mode:vertical-rl;transform:rotate(180deg);font-size:10.5px;font-style:normal;color:var(--dim,#888);padding:0 2px;border-left:1px solid var(--line,#333)}
+
+/* Recommended videos */
+.rec-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.rec{padding:0;overflow:hidden;display:flex;flex-direction:column}
+.rec.done{opacity:.92}
+.rec-cover{aspect-ratio:16/9;background:#222 center/cover;position:relative}
+.rec-cover .chip{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.6)}
+.rec-body{padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.rec-made{display:flex;gap:8px;align-items:center;justify-content:space-between;font-size:12.5px}
+.rec-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
