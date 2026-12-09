@@ -340,32 +340,169 @@ export function install(ctx) {
   const ED_LEVELS = [['song', 'The song’s own'], ['calm', 'Calm'], ['balanced', 'Balanced'], ['lively', 'Lively'], ['', 'Closest to my cuts']];
   const edLevel = () => { const v = localStorage.getItem('iss.edLevel'); return ED_LEVELS.some(([k]) => k === v) ? v : 'song'; };
   // A photo intro: photos alone for the sixteen counts of the song before the video's first shot, cut to its beat.
-  async function photoIntro(e) {
+  async function photoIntro(e, kind = 'photo') {
+    const what = kind === 'photo' ? 'photo' : 'video clip';
     const had = e.segs.filter((s) => s.intro);
     if (had.length) {
       e.segs = e.segs.filter((s) => !s.intro); if (e.introWas) { e.lane = e.introWas.lane; e.sync = e.introWas.sync; } e.introWas = null; e.sel = 0; drawEditor();
-      toast('The photo intro is out, and the song starts where it did before.'); return;
+      toast('The intro is out, and the song starts where it did before.'); return;
     }
     if (!e.track_id) { toast('Choose a song first: the intro is cut to its beat.'); return; }
     const w = e.win, used = new Set(e.segs.map((s) => s.clip_id));
-    const ok = (c) => c.kind === 'photo' && c.usable && c.final !== 'reject' && !used.has(c.id);
+    const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id);
     let pool = winIn(e).filter(ok);
     if (pool.length < 5) pool = (w?.clips || []).filter(ok);
-    if (!pool.length) { toast('No photos from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.'); return; }
+    if (!pool.length) { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
     const offset = e.lane && e.lane.track_id === e.track_id ? e.lane.offset : e.track_id === e.track0 ? e.offset0 || 0 : 0;
     const r = await api(`/stories/${e.id}/intro`, { method: 'POST', body: { track_id: e.track_id, offset } });
     let lens = r.lengths.slice();
-    while (lens.length > pool.length) lens.splice(0, 2, lens[0] + lens[1]);       // fewer photos than cuts: the first holds run longer
+    while (lens.length > pool.length && lens.length > 1) { let k = 0; for (let j = 1; j < lens.length - 1; j += 1) if (lens[j] + lens[j + 1] < lens[k] + lens[k + 1] - 1e-6) k = j; lens.splice(k, 2, lens[k] + lens[k + 1]); }   // fewer than the cuts: the two shortest neighbours share one, so the holds stay even
     pool.sort((x, y) => tOf(x) - tOf(y));
     const n = lens.length;
     const got = Array.from({ length: n }, (_, k) => pool.slice(Math.floor((k * pool.length) / n), Math.floor(((k + 1) * pool.length) / n)).sort((x, y) => (y.score || 0) - (x.score || 0))[0]).filter(Boolean);
     for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
     const total = e.segs.reduce((a, s) => a + s.length, 0) + lens.reduce((a, x) => a + x, 0);
     e.introWas = { lane: e.lane, sync: e.sync };
-    e.segs.unshift(...got.map((c, k) => ({ clip_id: c.id, start: 0, length: +lens[k].toFixed(2), label: 'Intro', intro: true, fresh: true })));
+    e.segs.unshift(...got.map((c, k) => ({ clip_id: c.id, start: clipIn(c, lens[k]), length: +lens[k].toFixed(2), label: 'Intro', intro: true, fresh: true })));
     e.lane = { track_id: e.track_id, offset: r.offset, total }; e.sync = 'off'; e.cutFor = e.track_id; e.sel = 0;
     drawEditor();
-    toast(`${plural(got.length, 'photo')} open the video over sixteen counts at ${Math.round(r.bpm)} BPM: held at first, quicker toward the end. ${r.before ? 'The song now starts sixteen counts sooner, so every cut after it is where it was on the song.' : 'This song has no sixteen counts before where the video starts, so the rest moved back by exactly sixteen counts and stays on the beat.'} Press the button again to take it out.`);
+    toast(`${plural(got.length, what)} open the video over sixteen counts at ${Math.round(r.bpm)} BPM: held at first, quicker toward the end. ${r.before ? 'The song now starts sixteen counts sooner, so every cut after it is where it was on the song.' : 'This song has no sixteen counts before where the video starts, so the rest moved back by exactly sixteen counts and stays on the beat.'} Press the button again to take it out.`);
+  }
+  // ---- photos where they work best: before a drop, over a breakdown, at the end, at a new day, between the shots
+  const PH_WAYS = [['', '+ Add photos…'], ['intro', 'Intro: 16 counts before the first shot'], ['drops', 'A burst into each drop'], ['breaks', 'Held over each breakdown'], ['outro', 'Outro: after the last shot'], ['days', 'One at the start of each new day'], ['between', 'Between the shots, where they were taken'], ['sets', 'One moment, a frame on each beat']];
+  const phMoment = () => localStorage.getItem('iss.edPhMoment') !== '0';
+  // where a clip is entered for a shot of this length: its best moment, never past its end
+  const clipIn = (c, len) => (c.kind !== 'video' ? 0 : +Math.max(0, Math.min(+(c.best_start || 0), (c.duration || len) - len)).toFixed(2));
+  async function addPhotos(e, way, kind = 'photo') {
+    if (way === 'intro') return photoIntro(e, kind);
+    const what = kind === 'photo' ? 'photo' : 'video clip';
+    const w = e.win, used = new Set(e.segs.map((x) => x.clip_id));
+    const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c));
+    let pool = winIn(e).filter(ok);
+    if (pool.length < 4) pool = (w?.clips || []).filter(ok);
+    if (!pool.length) { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
+    const total0 = e.segs.reduce((x, y) => x + y.length, 0);
+    const offset = e.lane && e.lane.track_id === e.track_id ? e.lane.offset : e.track_id === e.track0 ? e.offset0 || 0 : 0;
+    let song = null;
+    if (e.track_id) song = await api(`/stories/${e.id}/song-parts`, { method: 'POST', body: { track_id: e.track_id, offset, total: total0 } }).catch(() => null);
+    if (!song && (way === 'drops' || way === 'breaks')) { toast('Choose a song first: these are placed on its drops and breakdowns.'); return; }
+    const beat = song ? song.period : 0.5;
+    const starts = () => { let t = 0; return e.segs.map((x) => { const at = t; t += x.length; return at; }); };
+    const timeAt = (i, dir) => { for (let k = i; k >= 0 && k < e.segs.length; k += dir) { const t = tOf(e.byId[e.segs[k].clip_id]); if (Number.isFinite(t)) return t; } return NaN; };
+    const take = (i, n, only) => {        // n photos for the place before shot i: from that moment, or the best there are
+      let from = only ? pool.filter(only) : pool;
+      if (!only && phMoment()) {
+        const lo = timeAt(i - 1, -1), hi = timeAt(i, 1), a = Number.isFinite(lo) ? lo : hi, z = Number.isFinite(hi) ? hi : lo;
+        const inside = pool.filter((c) => tOf(c) >= Math.min(a, z) && tOf(c) <= Math.max(a, z));
+        const mid = (a + z) / 2;
+        from = inside.length >= n ? inside : [...pool].sort((x, y) => Math.abs(tOf(x) - mid) - Math.abs(tOf(y) - mid)).slice(0, Math.max(n, inside.length));
+      }
+      const got = [...from].sort((x, y) => (y.score || 0) - (x.score || 0)).slice(0, n).sort((x, y) => tOf(x) - tOf(y));
+      pool = pool.filter((c) => !got.includes(c));
+      for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
+      return got;
+    };
+    const shot = (c, len) => ({ clip_id: c.id, start: clipIn(c, len), length: +len.toFixed(2), label: kind === 'photo' ? 'Photos' : 'Clips', added: way, fresh: true });
+    const carve = (a, b, news) => {       // photos take the place of the film from a to b: nothing after them moves
+      const st = starts(), ends = st.map((t, i) => t + e.segs[i].length);
+      for (const t of [...st, ...ends]) { if (Math.abs(t - a) < 0.3) a = t; if (Math.abs(t - b) < 0.3) b = t; }
+      if (e.segs.some((x, i) => x.pin && st[i] < b - 1e-3 && ends[i] > a + 1e-3)) return false;       // a pinned shot stays whole
+      const asked = news.reduce((t, x) => t + x.length, 0);
+      if (asked > 0 && Math.abs(asked - (b - a)) > 1e-3) news = news.map((x) => ({ ...x, length: +((x.length * (b - a)) / asked).toFixed(2) }));   // the place moved to a cut: they fill it exactly
+      const out = []; let placed = false;
+      e.segs.forEach((x, i) => {
+        const s0 = st[i], s1 = ends[i];
+        if (s1 <= a + 1e-3) { out.push(x); return; }
+        if (s0 >= b - 1e-3) { if (!placed) { out.push(...news); placed = true; } out.push(x); return; }
+        if (a - s0 > 1e-3) out.push({ ...x, length: +(a - s0).toFixed(2) });
+        if (!placed) { out.push(...news); placed = true; }
+        if (s1 - b > 1e-3) out.push({ ...x, start: e.byId[x.clip_id]?.kind === 'video' ? +((x.start || 0) + (b - s0) * (x.speed || 1)).toFixed(2) : 0, length: +(s1 - b).toFixed(2), words: a - s0 > 1e-3 ? [] : x.words });
+      });
+      if (!placed) out.push(...news);
+      e.segs = out; return true;
+    };
+    const at = (t) => { const st = starts(); let i = st.findIndex((x) => x > t + 1e-3); return i < 0 ? e.segs.length : i; };
+    let n = 0, places = 0;
+    if (way === 'drops') {
+      const per = beat < 0.42 ? 2 : 1, count = 4 / per;                       // four beats: a photo on each, or every two when the song is fast
+      for (const d of [...song.drops].reverse()) {
+        if (d - 4 * beat < 0.5 || pool.length < 2) continue;
+        const got = take(at(d - 2 * beat), count);
+        if (got.length < 2) continue;
+        const len = (4 * beat) / got.length;
+        if (carve(d - 4 * beat, d, got.map((c) => shot(c, len)))) { n += got.length; places += 1; }
+      }
+    } else if (way === 'breaks') {
+      for (const p of song.parts.filter((x) => x.kind === 'breakdown' && x.end - x.start >= 8 * beat).reverse()) {
+        if (!pool.length) break;
+        const got = take(at(p.start + beat), Math.min(3, Math.floor((p.end - p.start) / (4 * beat))));
+        if (!got.length) continue;
+        if (carve(p.start, p.start + got.length * 4 * beat, got.map((c) => shot(c, 4 * beat)))) { n += got.length; places += 1; }
+      }
+    } else if (way === 'outro') {
+      const got = take(e.segs.length, 4), len = song ? 4 * beat : 2.5;
+      e.segs.push(...got.map((c) => shot(c, len))); n = got.length; places = n ? 1 : 0;
+    } else if (way === 'days') {
+      const day = (i) => { const t = tOf(e.byId[e.segs[i].clip_id]); return Number.isFinite(t) ? ymd(t) : ''; };
+      const turns = e.segs.map((x, i) => i).filter((i) => i > 0 && day(i) && day(i - 1) && day(i) !== day(i - 1)).reverse();
+      for (const i of turns) {
+        const d = day(i), got = take(i, 1, (c) => ymd(tOf(c)) === d);
+        if (!got.length) continue;
+        const st = starts(), hold = 4 * beat;
+        if (e.segs[i].length >= hold + 1 && !e.segs[i].pin) carve(st[i], st[i] + hold, [shot(got[0], hold)]); else e.segs.splice(i, 0, shot(got[0], hold));
+        n += 1; places += 1;
+      }
+    } else if (way === 'sets') {
+      // one moment played a frame to the beat: a set of photos taken in a row, or one clip in jump cuts
+      const place = (t) => { const i = e.segs.findIndex((x) => tOf(e.byId[x.clip_id]) > t); return i < 0 ? e.segs.length : i; };
+      const runs = [];
+      if (kind === 'photo') {
+        const byTime = [...pool].sort((x, y) => tOf(x) - tOf(y));
+        let run = [];
+        for (const c of [...byTime, null]) {
+          if (c && run.length && tOf(c) - tOf(run[run.length - 1]) <= 2500 && (c.camera || '') === (run[0].camera || '')) { run.push(c); continue; }
+          if (run.length >= 4) runs.push(run);
+          run = c ? [c] : [];
+        }
+        runs.sort((x, y) => Math.min(8, y.length) - Math.min(8, x.length) || y.reduce((a, c) => a + (c.score || 0), 0) / y.length - x.reduce((a, c) => a + (c.score || 0), 0) / x.length);
+        for (const r of runs.slice(0, 3).sort((x, y) => place(tOf(y[0])) - place(tOf(x[0])))) {
+          const k = r.length >= 8 ? 8 : 4, got = Array.from({ length: k }, (_, j) => r[Math.round((j * (r.length - 1)) / (k - 1))]);     // spread through the set, in order
+          for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
+          e.segs.splice(place(tOf(r[0])), 0, ...got.map((c) => shot(c, beat)));
+          n += k; places += 1;
+        }
+      } else {
+        const skip = 0.6, need = 4 * beat + 3 * skip;
+        const got = pool.filter((c) => (c.duration || 0) >= need + 0.2).sort((x, y) => (y.score || 0) - (x.score || 0)).slice(0, 2).sort((x, y) => place(tOf(y)) - place(tOf(x)));
+        for (const c of got) {
+          e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c);
+          const s0 = Math.max(0, Math.min(+(c.best_start || 0), c.duration - need));
+          e.segs.splice(place(tOf(c)), 0, ...[0, 1, 2, 3].map((j) => ({ ...shot(c, beat), start: +(s0 + j * (beat + skip)).toFixed(2) })));
+          n += 4; places += 1;
+        }
+      }
+    } else if (way === 'between') {
+      const gaps = [];
+      for (let i = 1; i < e.segs.length; i += 1) {
+        const lo = tOf(e.byId[e.segs[i - 1].clip_id]), hi = tOf(e.byId[e.segs[i].clip_id]);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) continue;
+        const inside = pool.filter((c) => tOf(c) > lo && tOf(c) < hi).sort((x, y) => (y.score || 0) - (x.score || 0)).slice(0, 2);
+        if (inside.length) gaps.push({ i, inside, best: inside[0].score || 0 });
+      }
+      const keep = gaps.sort((x, y) => y.best - x.best).slice(0, Math.max(3, Math.ceil(e.segs.length / 4))).sort((x, y) => y.i - x.i);
+      for (const g of keep) {
+        const got = g.inside.sort((x, y) => tOf(x) - tOf(y));
+        for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
+        e.segs.splice(g.i, 0, ...got.map((c) => shot(c, (4 * beat) / got.length)));     // a bar in all, so what follows stays on the beat
+        n += got.length; places += 1;
+      }
+    }
+    const total = e.segs.reduce((x, y) => x + y.length, 0);
+    if (e.lane) e.lane = { ...e.lane, total };
+    e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
+    const where = { drops: 'in the four beats before a drop', breaks: 'held over a breakdown', outro: 'after the last shot', days: 'at the start of a new day', between: 'between the shots they were taken between', sets: kind === 'photo' ? 'a frame to the beat, each set where it was taken' : 'as four jump cuts a beat apart, each clip where it was filmed' }[way];
+    toast(n ? `${plural(n, way === 'sets' && kind === 'video' ? 'jump cut' : what)} put ${where}${places > 1 ? `, in ${places} places` : ''} (outlined on the strip). ${Math.abs(total - total0) > 0.05 ? `The video now runs ${fmtDur(total)}; each addition is a whole number of beats, so the cuts stay on the beat.` : 'They take the place of film there, so no cut moved.'} Undo takes them back.`
+      : { drops: `This stretch of the song has no drop with four beats before it, or there are too few ${what}s.`, breaks: 'This stretch of the song has no breakdown long enough to hold one.', days: `The video does not cross into a new day, or there is no unused ${what} from those days.`, between: `No unused ${what} was taken between two shots of this video.`, sets: kind === 'photo' ? 'No set of four or more unused photos taken within a couple of seconds of each other was found in the chosen time.' : 'No unused clip here is long enough for four jump cuts.' }[way] || `There were no ${what}s to add.`);
   }
   const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
   // Where More scenes looks: inside the chosen time unless told otherwise. The first and last shot are those of the video as it stands.
@@ -390,7 +527,7 @@ export function install(ctx) {
     return `<div class="panel ed-win" id="edWin">
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
         <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button><select class="input sm" id="edFrom" style="width:auto" aria-label="Where More scenes looks" title="Where More scenes looks for footage. Outside the chosen time it reaches as far as the bar shows: press Wider to see further.">${WIN_FROM.map(([k, n]) => `<option value="${k}" ${winFrom(e) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></span>
-        <button class="btn sm" id="edIntro" ${e.track_id ? '' : 'disabled'} title="${e.segs.some((s) => s.intro) ? 'Takes the photo intro out again.' : 'Opens the video with photos alone for sixteen counts of the song, cut to its beat: held at first, quicker toward the end. The photos come from the chosen time, the best spread through it.'}">${e.segs.some((s) => s.intro) ? '− Photo intro' : '+ Photo intro'}</button>
+        <select class="input sm" id="edPhotos" style="width:auto" aria-label="Add photos or clips at the right places" title="Puts photos, or quick cuts of more video clips, where they work best. Those placed on the song take the place of film there, so no cut moves; Undo takes them back."><option value="">+ Add at the right places…</option>${[['photo', 'Photos'], ['video', 'Video clips (quick cuts)']].map(([kd, nm]) => `<optgroup label="${nm}">${PH_WAYS.filter(([k]) => k && !(kd === 'video' && k === 'between')).map(([k, n]) => `<option value="${kd}:${k}">${k === 'intro' && e.segs.some((x) => x.intro) ? 'Take the intro out' : n}</option>`).join('')}</optgroup>`).join('')}</select><button class="chip ${phMoment() ? 'on' : ''}" id="edPhMoment" aria-pressed="${phMoment()}" title="On: each place gets photos taken at that point of the trip, between the shots either side of it. Off: the best photos of the chosen time, wherever they were taken.">From that moment</button>
         <button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
         ${(() => { const ph = e.segs.filter((s) => e.byId[s.clip_id]?.kind === 'photo').length, vd = e.segs.length - ph; return ph && vd ? `<button class="btn sm" data-allout="photo" title="Takes every photo out of the video and leaves the video clips. Undo brings them back.">− All photos (${ph})</button><button class="btn sm" data-allout="video" title="Takes every video clip out and leaves the photos. Undo brings them back.">− All videos (${vd})</button>` : ''; })()}
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
@@ -680,7 +817,8 @@ export function install(ctx) {
         e.segs = e.segs.filter((s) => !is(s)); pickOf(e); e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
         toast(`${plural(n, kind === 'photo' ? 'photo' : 'video clip')} taken out. Undo brings ${n === 1 ? 'it' : 'them'} back.${e.track_id ? ' Press Cut everything to the beat to fit what is left to the song.' : ''}`);
       }));
-      $('#edIntro').onclick = (ev) => { ev.target.disabled = true; photoIntro(e).catch((err) => { toast(err.message); drawEditor(); }); };
+      $('#edPhotos').onchange = (ev) => { const way = ev.target.value; ev.target.value = ''; if (way) addPhotos(e, way.split(':')[1], way.split(':')[0]).catch((err) => { toast(err.message); drawEditor(); }); };
+      $('#edPhMoment').onclick = () => { localStorage.setItem('iss.edPhMoment', phMoment() ? '0' : '1'); drawEditor(); };
       $('#edFrom').onchange = (ev) => { w.from = ev.target.value; drawEditor(); };
       $$('.ed-kinds [data-kind]').forEach((b) => (b.onclick = () => {
         const k = winKinds(), other = b.dataset.kind === 'video' ? 'photo' : 'video';

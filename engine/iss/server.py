@@ -2325,6 +2325,28 @@ def story_intro(story_id: int, body: IntroIn):
         raise HTTPException(400, str(e))
 
 
+class PartsIn(BaseModel):
+    track_id: int
+    offset: float = 0.0
+    total: float = 0.0
+
+
+@app.post("/api/stories/{story_id}/song-parts")
+def story_song_parts(story_id: int, body: PartsIn):
+    """The song under the video, in the video's own time: its parts, where it drops, and how long a beat is."""
+    t = story.pick_track(0, body.track_id)
+    if not t:
+        raise HTTPException(404, "No such song")
+    total = max(1.0, float(body.total or 0))
+    got = cuts_lib.generate(t, body.offset, body.offset + total, "balanced")
+    if not got.get("bpm"):
+        raise HTTPException(400, "This song has no beat to place photos on")
+    parts = [{"kind": p["kind"], "start": round(max(0.0, p["start"] - body.offset), 3), "end": round(min(total, p["end"] - body.offset), 3)}
+             for p in got["parts"] if p["end"] - body.offset > 0 and p["start"] - body.offset < total]
+    return {"period": round(60.0 / got["bpm"], 4), "bpm": got["bpm"], "parts": parts,
+            "drops": [p["start"] for p in parts if p["kind"] == "drop" and p["start"] > 0.5]}
+
+
 class SprinkleIn(BaseModel):
     segments: list[SegIn]
     fps: float | None = None
