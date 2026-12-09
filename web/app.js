@@ -481,6 +481,49 @@ async function startIndex(path) {
   try { await api('/index', { method: 'POST', body: { path, stories: ask.stories, steps: ask.steps, ...(ask.auto || {}), ...(ask.kinds ? { kinds: ask.kinds } : {}), ...(ask.range ? { since: ask.range.a, until: ask.range.b } : {}) } }); toast(ask.steps.length === 1 && ask.steps[0] === 'analyze' ? 'Analyzing what is indexed from here.' : ask.steps.length === 1 && ask.steps[0] === 'stories' ? 'Making videos from what is analyzed. They appear on the Videos screen.' : 'Indexing in place. The drive is only read, never changed.'); pollJobs(true); }
   catch (e) { toast(e.message); }
 }
+// Where a new video's footage comes from: a shoot, one day, the days around one, or between two dates. Remembered.
+const ASK_WHEN = [['shoot', 'A shoot'], ['day', 'One day'], ['around', 'Around a day'], ['range', 'Between two dates']];
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function askWhen() {
+  const w = (state.askWhen ||= JSON.parse(localStorage.getItem('iss.askWhen') || 'null') || {});
+  const last = state.shoots[0]?.started_at ? isoDay(new Date(state.shoots[0].started_at)) : isoDay(new Date());
+  w.how ||= 'shoot'; w.day ||= last; w.around ||= last; w.pm ||= 3; w.from ||= last; w.to ||= last;
+  if (!state.shoots.some((s) => s.id === w.shoot)) w.shoot = state.shoots[0]?.id;
+  return w;
+}
+function askWhenHtml() {
+  const w = askWhen();
+  const box = { shoot: `<select class="input sm" data-aw="shoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === w.shoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`,
+    day: `<input class="input sm" type="date" data-aw="day" value="${esc(w.day)}" aria-label="The day" style="width:auto">`,
+    around: `<input class="input sm" type="date" data-aw="around" value="${esc(w.around)}" aria-label="Around this day" style="width:auto"><select class="input sm" data-aw="pm" aria-label="Days either side" style="width:auto">${[1, 2, 3, 5, 7, 14, 30].map((n) => `<option value="${n}" ${+w.pm === n ? 'selected' : ''}>± ${plural(n, 'day')}</option>`).join('')}</select>`,
+    range: `<label class="dim" style="font-size:12.5px;display:inline-flex;gap:5px;align-items:center">From <input class="input sm" type="date" data-aw="from" value="${esc(w.from)}" aria-label="First day" style="width:auto"></label><label class="dim" style="font-size:12.5px;display:inline-flex;gap:5px;align-items:center">to <input class="input sm" type="date" data-aw="to" value="${esc(w.to)}" aria-label="Last day" style="width:auto"></label>` }[w.how];
+  return `<div class="row-sw" style="gap:8px;flex-wrap:wrap;justify-content:flex-start"><span class="dim" style="font-size:12.5px">Footage from</span><div class="seg" id="askHow">${ASK_WHEN.map(([k, n]) => `<button data-how="${k}" class="${w.how === k ? 'on' : ''}">${n}</button>`).join('')}</div>${box}<label class="dim" style="font-size:12.5px;display:inline-flex;gap:5px;align-items:center" title="Photos as well as video clips"><input type="checkbox" data-aw="photos" ${w.photos ? 'checked' : ''}> photos too</label><span class="dim" id="askSpan" style="font-size:12.5px">${askWhenSay()}</span></div>`;
+}
+function askWhenSpan() {
+  const w = askWhen();
+  if (w.how === 'day') return [w.day, w.day];
+  if (w.how === 'around') { const d = new Date(`${w.around}T12:00`), a = new Date(d), b = new Date(d); a.setDate(d.getDate() - +w.pm); b.setDate(d.getDate() + +w.pm); return [isoDay(a), isoDay(b)]; }
+  if (w.how === 'range') return [w.from, w.to].sort();
+  return null;
+}
+function askWhenSay() {
+  const sp = askWhenSpan();
+  if (!sp || !sp[0]) return '';
+  const f = (x) => new Date(`${x}T12:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  return sp[0] === sp[1] ? f(sp[0]) : `${f(sp[0])} to ${f(sp[1])}`;
+}
+function askWhenBody() {
+  const w = askWhen(), sp = askWhenSpan();
+  if (w.how === 'shoot') return w.shoot ? { shoot_id: w.shoot, photos: !!w.photos } : (toast('Choose a shoot'), null);
+  if (!sp || !sp[0] || !sp[1]) { toast('Choose the day or days first'); return null; }
+  return { since: sp[0], until: sp[1], photos: !!w.photos };
+}
+function askWhenWire(v) {
+  const w = askWhen(), keep = () => localStorage.setItem('iss.askWhen', JSON.stringify(w));
+  const redraw = () => { const old = $('#askHow', v)?.parentElement; if (old) { old.outerHTML = askWhenHtml(); askWhenWire(v); } };
+  $$('#askHow button', v).forEach((b) => (b.onclick = () => { w.how = b.dataset.how; keep(); redraw(); }));
+  $$('[data-aw]', v).forEach((el) => (el.onchange = () => { const k = el.dataset.aw; w[k] = k === 'photos' ? el.checked : k === 'shoot' || k === 'pm' ? +el.value : el.value; keep(); const s = $('#askSpan', v); if (s) s.textContent = askWhenSay(); }));
+}
 async function startStory(shootId, prompt = '', use = '') {
   try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: { ...(prompt.trim() ? { prompt } : {}), ...(use ? { use } : {}) } }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
   catch (e) { toast(e.message); }
@@ -1541,7 +1584,7 @@ function lengthDialog(id, now, title, onDraft) {   // onDraft: the editor takes 
     go.disabled = Math.abs(v - now) < 1;
     $('[data-longer]', bg).hidden = v <= now + 1;
     go.textContent = v > now ? 'Extend to ' + fmt(v) : v < now ? 'Shorten to ' + fmt(v) : 'Make this version';
-    if (onDraft && !go.disabled) { $('[data-what]', bg).textContent = (v > now ? 'Longer: the best unused footage from that time (shot the same way, vertical or horizontal) comes onto the timeline where it belongs, then other good moments of the clips already in it.' : 'Shorter: the weakest shots leave the timeline (never the first or the last), then the rest are trimmed.') + ' It happens here in the editor; nothing is written until you press Render new version.'; return; }
+    if (onDraft && !go.disabled) { $('[data-what]', bg).textContent = (v > now ? 'Longer: the best unused footage from that time (shot the same way, vertical or horizontal) comes onto the timeline where it belongs, then other good moments of the clips already in it.' : 'Shorter: the weakest shots leave the timeline (never the first or the last), then the rest are trimmed.') + ' It happens here in the editor; nothing is written until you press Render.'; return; }
     $('[data-what]', bg).textContent = go.disabled ? 'Drag to the length you want.' : v > now
       ? 'Longer: the best unused footage from that time is added, each shot where it belongs, then other good moments of the clips already in it. Only if that is still not enough do the shots run longer; the new version says what it found. This one stays.'
       : 'Shorter: the weakest shots are left out (never the first or the last), then the rest are trimmed. A new version is made; this one stays.';
@@ -1565,7 +1608,7 @@ function freshDialog(id, title, onDraft) {   // onDraft: the editor takes the ne
   bg.className = 'modal-bg';
   bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Regenerate" style="max-width:560px">
     <div class="head"><div class="t"><h2>Regenerate</h2><span class="dim" style="font-size:12.5px">${esc(title || '')}</span></div></div>
-    <span class="dim" style="font-size:12.5px">${onDraft ? 'Reworks the timeline here in the editor; nothing is written until you press Render new version.' : 'Makes a new version beside this one.'} The song, the shape and the look stay. Shots are put in the order they were filmed, earliest first.</span>
+    <span class="dim" style="font-size:12.5px">${onDraft ? 'Reworks the timeline here in the editor; nothing is written until you press Render.' : 'Makes a new version beside this one.'} The song, the shape and the look stay. Shots are put in the order they were filmed, earliest first.</span>
     <div class="stack" style="gap:6px">
       <label class="kind-row"><input type="radio" name="fr" value="cuts" checked><span><b>Freshen the cuts</b><small>The same footage. Strong, steady shots run a little longer, weaker ones shorter, and some clips show another good moment. The length stays what it is.</small></span></label>
       <label class="kind-row"><input type="radio" name="fr" value="more"><span><b>Bring in more from around that time</b><small>Adds the best unused footage shot near it, each where it belongs in time. The video gets longer.</small></span></label>
@@ -1752,7 +1795,7 @@ async function recutPanel(v, id) {
       ${photos ? `<label class="fd-check"><input type="checkbox" data-rh ${t.shutter ? 'checked' : ''}> Camera shutter sound as each photo comes in</label>` : ''}
     </div>
     ${track || songs.length ? '' : '<span class="dim" style="font-size:12.5px">The music library is empty, so there is no beat to follow. Add songs on the Music screen first.</span>'}
-    <div class="row-sw"><span>${track ? '<button class="btn sm" data-rt>Tap the cuts on this song…</button>' : ''}</span><span style="display:flex;gap:6px"><button class="btn sm ghost" data-rx>Close</button><button class="btn sm primary" data-rg>Render new version</button></span></div>
+    <div class="row-sw"><span>${track ? '<button class="btn sm" data-rt>Tap the cuts on this song…</button>' : ''}</span><span style="display:flex;gap:6px"><button class="btn sm ghost" data-rx>Close</button><button class="btn sm primary" data-rg>Render</button></span></div>
     <span class="dim" style="font-size:12px">Same clips, order and song. The new version is saved as a new video; this one is kept.</span>`;
   $('[data-rs]', box).onchange = (ev) => (t.sync = ev.target.value);
   if (songs.length) songFinder($('[data-rk]', box));
@@ -1802,7 +1845,7 @@ render.stories = () => {
   for (const id of [...state.smarked]) if (!made.some((s) => s.id === id)) state.smarked.delete(id);
   const cards = made.map((s) => `
     <div class="panel story ${state.smarked.has(s.id) ? 'marked' : ''}" data-scard="${s.id}">
-      <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
+      <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : s.unrendered ? `<a class="ph" href="#editor/${s.id}" style="text-decoration:none">Laid out, not rendered yet. Open it in the editor and press Render.</a>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
       <div class="body">
         <div class="row-sw"><b>${esc(s.title)}</b><span style="display:flex;gap:8px;align-items:center"><span class="chip info" title="${s.made_of === 'both' ? `${plural(s.videos, 'clip')} and ${plural(s.photos, 'photo')}` : ''}">${KINDS[s.made_of] || ''}</span><span class="chip ${s.mode === 'mine' ? 'amber' : ''}">${s.mode === 'mine' ? 'My style' : 'Recommended'}</span><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></span></div>
         <div class="dim" style="font-size:12px">${plural(s.clips, 'clip')} · ${plural(s.scenes.length, 'scene')}${s.track ? ` · ♪ ${esc(s.track)}` : ''}</div>
@@ -1837,10 +1880,11 @@ render.stories = () => {
     <div class="head"><div class="t"><span class="eyebrow">${state.skind || state.ssong != null ? `${made.length} of ` : ''}${plural(every.length, 'video', 'videos')}</span><h1>Videos</h1></div>
       <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${state.smarked.size ? `<span class="bulk" style="margin:0"><b>${state.smarked.size} selected</b><button class="btn sm primary" id="selResolve">Export these to Resolve</button><button class="btn sm" id="selForget" title="Removes them from this list. The video files are kept.">Remove from the list</button><button class="btn sm ghost" id="selClear">Clear</button></span>` : made.length > 1 ? '<span class="dim" style="font-size:12px">Ctrl-click a card to select it, Shift-click for everything in between</span>' : ''}${made.length ? `<button class="btn" id="allResolve" title="One project file with a timeline for each of the ${plural(made.length, 'video', 'videos')} listed here, all pointing at your original clips. Opens in DaVinci Resolve and Premiere Pro.">Export all to Resolve</button>` : ''}<button class="btn" id="photoReels" hidden title="Indexing makes videos from film first. This makes a compilation for each shoot that holds only photos."></button><span class="muted" style="font-size:13px">Saved to <span class="mono">${esc(state.status?.config?.stories_root || '')}</span></span></span></div>
     ${state.shoots.length ? `<div class="panel pad stack ask">
-      <div class="head"><h2>Describe the edit</h2><select class="input" id="askShoot" aria-label="Shoot" style="width:auto;max-width:320px">${state.shoots.map((s) => `<option value="${s.id}" ${s.id === state.askShoot ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+      <div class="head"><h2>Describe the edit</h2></div>
+      ${askWhenHtml()}
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
       <div class="scenes">${PRESETS.map(([n, t]) => `<button class="chip" data-preset="${esc(t)}">+ ${n}</button>`).join('')}</div>
-      <div class="row-sw"><div class="scenes" id="askRead"></div><button class="btn primary" id="askGo" style="flex:none">Build this edit</button></div>
+      <div class="row-sw"><div class="scenes" id="askRead"></div><span style="display:flex;gap:8px;flex:none;flex-wrap:wrap"><button class="btn" id="askNow" title="One tap: cuts the video and renders it now, without opening the editor. It appears here when it is done.">Build and render now</button><button class="btn primary" id="askGo" title="Lays the best and good clips of that time on a timeline in the video editor, cut to a song. Nothing is rendered until you press Render there.">Build this edit</button></span></div>
       <div class="dim stack" style="font-size:12px;gap:4px">${helpers}</div>
     </div>` : ''}
     ${stylePanel()}
@@ -1861,9 +1905,21 @@ render.stories = () => {
     };
     text.oninput = () => { clearTimeout(readTimer); readTimer = setTimeout(read, state.promptStatus?.model ? 900 : 250); };
     read();
-    $('#askShoot', v).onchange = (e) => (state.askShoot = +e.target.value);
+    askWhenWire(v);
     $$('[data-preset]', v).forEach((b) => (b.onclick = () => { text.value = [text.value.trim().replace(/[,.]$/, ''), b.dataset.preset].filter(Boolean).join(', '); read(); text.focus(); }));
-    $('#askGo', v).onclick = () => startStory(+$('#askShoot', v).value, text.value);
+    const go = async (ev, render) => {
+      const body = askWhenBody();
+      if (!body) return;
+      const b = ev.currentTarget; b.disabled = true; const was = b.textContent; b.textContent = render ? 'Starting…' : 'Laying out the clips…';
+      try {
+        const r = await api('/stories/start', { method: 'POST', body: { ...body, prompt: text.value, render } });
+        if (render) { toast('Cutting the video. It appears here when it is done.'); pollJobs(true); }
+        else { await refreshStories(); location.hash = `#editor/${r.id}`; toast(`${plural(r.clips, 'clip')} of the ${r.from} usable from ${r.title} are on the timeline, ${fmtDur(r.duration)}. Change anything, then press Render.`); }
+      } catch (err) { toast(err.message); }
+      b.disabled = false; b.textContent = was;
+    };
+    $('#askGo', v).onclick = (ev) => go(ev, false);
+    $('#askNow', v).onclick = (ev) => go(ev, true);
     if ($('#visionOn', v)) $('#visionOn', v).onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); toast('Downloading the image model. This happens once.'); pollJobs(true); } catch (err) { toast(err.message); } };
   }
   $$('#modeSeg button', v).forEach((b) => (b.onclick = async () => { await api('/config', { method: 'PUT', body: { story_mode: b.dataset.m } }); state.style.mode = b.dataset.m; render.stories(); toast(b.dataset.m === 'mine' ? 'New videos will follow your style' : 'New videos will use the recommended cut'); }));

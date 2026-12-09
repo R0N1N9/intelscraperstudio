@@ -1415,6 +1415,72 @@ def shoots_story(body: ShootsStoryIn):
     return find_story(FindStoryIn(ids=use, title=title[:120], seconds=body.seconds))
 
 
+class StartIn(BaseModel):
+    shoot_id: int | None = None     # a shoot; or a time:
+    since: str | None = None        # the first day, YYYY-MM-DD (one day: the same as until)
+    until: str | None = None        # the last day, YYYY-MM-DD
+    prompt: str = ""                # the edit described in words
+    photos: bool = False            # photos too, not only film
+    render: bool = False            # one tap: cut and render it now, instead of opening it in the editor
+
+
+def _start_clips(body: StartIn) -> tuple[list[int], str, tuple[str, str] | None]:
+    """The usable clips of a shoot or of a span of days (by the day they were shot here), a title for them, and the days."""
+    from datetime import date, timedelta
+    only = "" if body.photos else "AND kind='video'"
+    if body.shoot_id:
+        with db.session() as con:
+            s = db.row(con.execute("SELECT id, name FROM shoots WHERE id=?", (body.shoot_id,)).fetchone())
+            if not s:
+                raise HTTPException(404, "That shoot is no longer in the library")
+            clips = db.rows(con.execute(f"SELECT * FROM clips WHERE shoot_id=? {only} ORDER BY recorded_at, id", (body.shoot_id,)))
+        return [c["id"] for c in clips if story._usable(c)], s["name"], None
+    try:
+        a = date.fromisoformat(str(body.since or body.until or ""))
+        b = date.fromisoformat(str(body.until or body.since or ""))
+    except ValueError:
+        raise HTTPException(400, "Choose a shoot, a day, or a first and a last day")
+    a, b = min(a, b), max(a, b)
+    if (b - a).days > 3660:
+        raise HTTPException(400, "Choose ten years or less")
+    with db.session() as con:      # a day either side, then by the day it was shot where you are
+        clips = db.rows(con.execute(f"SELECT * FROM clips WHERE recorded_at >= ? AND recorded_at < ? {only} ORDER BY recorded_at, id",
+                                    ((a - timedelta(days=1)).isoformat(), (b + timedelta(days=2)).isoformat())))
+    keep = [c["id"] for c in clips if c.get("recorded_at") and a <= ingest.to_dt(c["recorded_at"]).astimezone().date() <= b and story._usable(c)]
+    say = lambda d: f"{d:%b} {d.day}, {d.year}"  # noqa: E731
+    title = say(a) if a == b else f"{a:%b} {a.day} – {say(b)}" if a.year == b.year else f"{say(a)} – {say(b)}"
+    return keep, title, (a.isoformat(), b.isoformat())
+
+
+@app.post("/api/stories/start")
+def start_story(body: StartIn):
+    """A new video from a shoot or a span of days. By default the best and good clips of that time are laid on a
+    timeline and saved as a video not rendered yet, for the editor ({"id"}); with render, it is cut and rendered now."""
+    ids, title, days = _start_clips(body)
+    if len(ids) < 2:
+        raise HTTPException(400, f"{title}: fewer than two usable {'clips and photos' if body.photos else 'video clips'} were shot then"
+                            + ("" if body.photos else ". Tick photos too to use photos as well"))
+    if body.render:
+        return find_story(FindStoryIn(ids=ids, title=title, prompt=body.prompt or None))
+    request = None
+    if body.prompt.strip():
+        request = prompt.interpret(body.prompt)
+    try:
+        plan = story.plan_story(None, None, None, None, request, clip_ids=ids, title=title)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    plan["unrendered"] = True               # laid out for the editor; Render writes the video
+    if days:
+        plan["window"] = list(days)        # the time the footage comes from, for the editor's time bar
+    if body.prompt.strip():
+        plan["prompt"] = body.prompt.strip()
+    with db.session() as con:
+        sid = con.execute("INSERT INTO stories(shoot_id, title, path, duration, track_id, plan) VALUES (?,?,?,?,?,?)",
+                          (body.shoot_id, plan["title"], "", plan.get("duration"), (plan.get("track") or {}).get("id"), db.dumps(plan))).lastrowid
+    return {"id": sid, "title": plan["title"], "clips": sum(len(sc["segments"]) for sc in plan["scenes"]), "duration": plan.get("duration"),
+            "from": len(ids)}
+
+
 @app.get("/api/calendar")
 def footage_calendar():
     """How much was shot on each day: videos, photos, seconds of film, and which camera each came from."""
@@ -1660,8 +1726,9 @@ def list_stories():
     with db.session() as con:
         out = db.rows(con.execute("SELECT * FROM stories ORDER BY id DESC"))
     for s in out:
-        s["exists"] = Path(s["path"]).exists()
+        s["exists"] = bool(s["path"]) and Path(s["path"]).exists()
         plan = s.pop("plan") or {}
+        s["unrendered"] = bool(plan.get("unrendered"))
         s["track"] = " → ".join(x["title"] for x in plan.get("tracks") or []) or (plan.get("track") or {}).get("title")
         s["songs"] = list(dict.fromkeys(x["title"] for x in plan.get("tracks") or [])) or [t for t in [(plan.get("track") or {}).get("title")] if t]
         s["sfx"] = len(plan.get("sfx") or [])
@@ -1680,7 +1747,7 @@ def list_stories():
 def _story_file(story_id: int) -> Path:
     with db.session() as con:
         r = con.execute("SELECT path FROM stories WHERE id=?", (story_id,)).fetchone()
-    if not r or not Path(r[0]).exists():
+    if not r or not r[0] or not Path(r[0]).exists():
         raise HTTPException(404, "Video file not found")
     return Path(r[0])
 
@@ -2537,7 +2604,18 @@ def edit_story(story_id: int, body: StoryEditIn):
         plan = story.plan_from_edit(story_id, body.model_dump())
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return jobs.submit("story", f"Video · {plan['title']} (edited)", lambda p: story.render_story(plan, p))
+    with db.session() as con:
+        src = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
+    laid = bool(((src or {}).get("plan") or {}).get("unrendered"))
+    plan.pop("unrendered", None)
+
+    def work(p):
+        res = story.render_story(plan, p)
+        if laid:        # it was only laid out: the rendered video takes its place in the list
+            with db.session() as con:
+                con.execute("DELETE FROM stories WHERE id=? AND (path IS NULL OR path='')", (story_id,))
+        return res
+    return jobs.submit("story", f"Video · {plan['title']}" + ("" if laid else " (edited)"), work)
 
 
 class PreviewIn(StoryEditIn):

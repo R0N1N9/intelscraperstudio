@@ -531,6 +531,25 @@ def test_cuts_follow_the_instruments_and_phrases_of_a_song(monkeypatch):
     assert abs(r["total"] - 100.0) < 0.3 and "instruments and phrases" in r["notes"][0]
 
 
+def test_a_new_video_laid_out_for_the_editor_from_a_span_of_days(journey):  # noqa: F811
+    c = TestClient(server.app)
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, recorded_at FROM clips WHERE kind='video' AND recorded_at IS NOT NULL ORDER BY recorded_at"))
+    from iss import ingest
+    days = sorted({ingest.to_dt(r["recorded_at"]).astimezone().date().isoformat() for r in rows})
+    r = c.post("/api/stories/start", json={"since": days[0], "until": days[-1]})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["clips"] >= 2 and got["from"] >= got["clips"]
+    plan = c.get(f"/api/stories/{got['id']}/plan").json()
+    assert plan["plan"]["unrendered"] and plan["plan"]["window"] == [days[0], days[-1]]
+    listed = next(s for s in c.get("/api/stories").json() if s["id"] == got["id"])
+    assert listed["unrendered"] and not listed["exists"]
+    assert c.get(f"/api/stories/{got['id']}/video").status_code == 404
+    assert c.post("/api/stories/start", json={"since": "1990-01-01"}).status_code == 400            # nothing shot then
+    assert c.post("/api/stories/start", json={}).status_code == 400
+
+
 def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811
     import numpy as np
     from iss import trip

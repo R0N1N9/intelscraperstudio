@@ -114,6 +114,7 @@ export function install(ctx) {
     state.ed = {
       id: +arg, clips: d.clips, byId,
       segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(2), length: +(s.length || 3).toFixed(2), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin, mute: !!s.mute, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }))),
+      span: Array.isArray(plan.window) ? plan.window : null, unrendered: !!plan.unrendered,
       track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       fps: plan.render?.fps || null, aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
@@ -216,7 +217,7 @@ export function install(ctx) {
       <div class="st-tl" id="ecTl" tabindex="0" title="Click to move the playhead. Click a cut to remove it."><div id="ecCuts"></div><div class="st-ph" id="ecHead"></div></div>
       <div class="row-sw" style="flex-wrap:wrap;gap:8px"><span class="mono dim" id="ecSay" style="font-size:12px"></span>
         <span style="display:flex;gap:8px;align-items:center"><span class="dim" style="font-size:12px">Uses this video’s clips at their good moments; brings in more from around that time if there are more shots than clips.</span><button class="btn primary" id="ecFill">Fill the cuts with footage</button></span></div>
-      ${c.notes?.length ? `<div class="dim" style="font-size:12.5px">${c.notes.map(esc).join(' · ')}. Check the list below, then <b>Render new version</b>.</div>` : ''}` : ''}</div>`;
+      ${c.notes?.length ? `<div class="dim" style="font-size:12.5px">${c.notes.map(esc).join(' · ')}. Check the list below, then <b>Render</b>.</div>` : ''}` : ''}</div>`;
   }
   function cutWire(e) {
     if ($('#ecOpen')) $('#ecOpen').onclick = async () => { e.cut = e.cut || { cuts: [], total: Math.max(5, Math.round(e.segs.reduce((a, s) => a + s.length, 0))), at: 0 }; e.cut.open = true; await cutSong(e); drawEditor(); };
@@ -276,7 +277,7 @@ export function install(ctx) {
   addEventListener('hashchange', () => { if (!location.hash.startsWith('#editor/')) cutStop(); });
 
   // A new cut from Extend / shorten or Regenerate comes onto the timeline shot by shot, so you see it being made.
-  // Nothing is written: Render new version does that.
+  // Nothing is written: Render does that.
   const takeDraft = async (e, d) => {
     const plan = d.plan || {};
     for (const c of d.clips || []) if (!e.byId[c.id]) { e.byId[c.id] = c; e.clips.push(c); }
@@ -298,7 +299,7 @@ export function install(ctx) {
     }
     e.segs = next; e.sel = 0; e.noHist = false; drawEditor();
     const secs = next.reduce((a, s) => a + s.length, 0);
-    toast(`The timeline now runs ${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, '0')} with ${plural(next.length, 'shot')}${fresh ? `, ${fresh} of them new or moved` : ''}. Play it, change it, then press Render new version.`);
+    toast(`The timeline now runs ${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, '0')} with ${plural(next.length, 'shot')}${fresh ? `, ${fresh} of them new or moved` : ''}. Play it, change it, then press Render.`);
   };
 
   // Cut the shots to the song. With `use` ({a, b} seconds of the song) the video is fitted to that stretch: more scenes
@@ -369,6 +370,7 @@ export function install(ctx) {
   }
   function winStart(e) {
     const ts = e.segs.map((s) => tOf(e.byId[s.clip_id])).filter(Number.isFinite);
+    if (e.span) { const a = +new Date(`${e.span[0]}T00:00`), b = +new Date(`${e.span[1]}T23:59:59`); if (b > a) { e.win = { sel: [a, b], view: winView(a, b), clips: [] }; winLoad(e); return; } }      // the days the video was asked for
     if (!ts.length) { e.win = { none: true }; return; }
     const a = Math.min(...ts) - 36e5, b = Math.max(...ts) + 36e5;
     e.win = { sel: [a, b], view: winView(a, b), clips: [] };
@@ -995,11 +997,11 @@ export function install(ctx) {
     const sc = sel && e.byId[sel.clip_id];
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
-        <span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="#stories">Cancel</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''}</button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render new version</button></span></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="#stories">Cancel</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''}</button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
-        <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render new version.">Regenerate…</button>
-        <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. The timeline here changes as you watch; nothing is written until you press Render new version. It starts from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
+        <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render.">Regenerate…</button>
+        <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. The timeline here changes as you watch; nothing is written until you press Render. It starts from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
         <button class="btn sm primary" data-recut ${e.track_id && e.segs.length ? '' : 'disabled'} title="Keeps your shots in their order and moves every cut onto the beat of the song chosen beside this button: long shots where it is calm, quick cuts where it builds, a held shot after them. The part of the song that suits this length is chosen for you. Undo puts the old cuts back.">♪ ${e.track_id && e.track_id !== (e.cutFor ?? e.track0) ? 'Cut everything to the new song' : 'Cut everything to the beat'}</button>
         <button class="btn sm" id="edSprinkle" ${e.segs.some((s) => s.sprinkle || slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="${e.segs.some((s) => s.sprinkle) ? 'Puts the sprinkled shots back to the speed they were filmed at.' : 'Plays a few of the shots marked ◐ (filmed at 60 frames a second or more) in smooth slow motion: the ones with the most movement first, never two in a row. The cuts stay where they are.'}">◐ ${e.segs.some((s) => s.sprinkle) ? 'Slow motion off' : 'Sprinkle slow motion'}</button>
         <button class="btn sm" id="edCutFiner" ${e.segs.length ? '' : 'disabled'} title="Cuts the chosen shots, or all of them, again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. The cuts between the shots move onto the pattern and video shots with film to spare are cut again inside. Opens a list to choose from.">✂ Cut finer ▾</button>
