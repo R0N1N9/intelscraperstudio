@@ -160,7 +160,7 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Cut finer.** *✂ Cut finer ▾*, at the top of the editor and beside the chosen shots, cuts the chosen shots (or every shot when none is chosen) again on a tighter pattern of the song: *Syncopated* (a cut after a beat and a half, another a beat and a half on, then the bar: 3-3-2), *On every beat*, or *On every half-beat*. The cuts between the shots move onto the pattern, and a video shot with film to spare is cut again inside, jumping forward each time. Photos are re-timed but never cut in two. The stretch stays as long as it was; pinned shots are left alone.
 
-**On the strip.** A click highlights a shot, a double click takes you to it in the list below, and a right-click opens everything that can be done to it or to the chosen shots: slow motion, speed, cut finer, mute, pin, remove.
+**On the strip.** A click highlights a shot, a double click takes you to it in the list below, and a right-click opens everything that can be done to it or to the chosen shots: slow motion, speed, cut finer, mute, pin, remove. *Mute* is also a button beside the chosen shots, and the **M** key mutes or unmutes the highlighted shots.
 
 **Big title at count 32.** Sets the video's title large in the middle of the picture, coming in after 32 counts of the song as the video plays it and staying for 8, across the cuts. Press again to take it off. Its font and colour are the ones in Settings.
 

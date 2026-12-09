@@ -747,6 +747,15 @@ export function install(ctx) {
     else { p.clear(); p.add(s); return false; }      // a plain click highlights that shot alone
     return true;
   }
+  // Mute or unmute the chosen video shots (or the one you are on): all muted already means sound back on.
+  function muteShots(e, list) {
+    const vids = list.filter((q) => e.byId[q.clip_id]?.kind === 'video');
+    if (!vids.length) { toast('Only video shots have a camera sound to mute.'); return; }
+    const on = !vids.every((q) => q.mute);
+    for (const q of vids) { if (on) q.mute = true; else delete q.mute; }
+    drawEditor();
+    toast(`${plural(vids.length, 'shot')} ${on ? 'muted: no camera sound, the music carries on' : 'with the camera’s sound again'}.`);
+  }
   function pickRemove(e) {
     const p = pickOf(e);
     if (!p.size) return;
@@ -756,6 +765,9 @@ export function install(ctx) {
   }
   addEventListener('keydown', (ev) => {
     const e = state.ed;
+    if ((ev.key === 'm' || ev.key === 'M') && !ev.ctrlKey && !ev.metaKey && !ev.altKey && e && location.hash.startsWith('#editor/') && $('#edStrip') && !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && !ev.target.isContentEditable) {
+      const p = pickOf(e); muteShots(e, p.size ? [...p] : e.segs[e.sel] ? [e.segs[e.sel]] : []); return;
+    }
     if ((ev.key !== 'Delete' && ev.key !== 'Backspace' && ev.key !== 'Escape') || !e || !location.hash.startsWith('#editor/') || !$('#edStrip') || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) || ev.target.isContentEditable) return;
     if (!pickOf(e).size) {
       if (ev.key === 'Escape' || !e.segs[e.sel] || $('#edMenu') || $('#ecBox')?.contains(ev.target) || ev.target.closest('.modal')) return;
@@ -803,7 +815,7 @@ export function install(ctx) {
     m.innerHTML = `<b>${list.length > 1 ? plural(list.length, 'shot') : `Shot ${i + 1}`}</b>
       ${vids.length ? `${it('slow', '◐ Smooth slow motion', smooth.length ? `${speedSay(Math.min(...smooth))}${smooth.length < vids.length ? `, ${smooth.length} of ${vids.length}` : ''}` : 'not at this frame rate', !smooth.length)}
       ${[[0.5, '2× slower'], [0.25, '4× slower'], [0.125, '8× slower'], [1, 'As filmed'], [2, '2× faster'], [4, '4× faster']].map(([v, l]) => it('sp' + v, l, v < 1 && !smooth.some((q) => q <= v + 0.001) ? 'frames blended' : '')).join('')}<hr>` : ''}
-      ${vids.length ? it('mute', vids.every((q) => q.mute) ? 'Sound on: the camera’s own' : 'Mute: no camera sound', vids.every((q) => q.mute) ? '' : 'the music carries it') : ''}
+      ${vids.length ? it('mute', vids.every((q) => q.mute) ? 'Sound on: the camera’s own' : 'Mute: no camera sound', 'M') : ''}
       ${FINER.map(([k, name, say]) => it('fine-' + k, `✂ Cut finer: ${name.toLowerCase()}`, say)).join('')}<hr>
       ${it('pin', list.every((q) => q.pin) ? 'Unpin' : 'Pin: keep when the cut is reworked')}
       ${it('dup', 'Use again right after', '', list.length > 1)}
@@ -815,7 +827,7 @@ export function install(ctx) {
       const k = b.dataset.m; menuOff();
       if (k === 'slow') setSpeed(e, list, 'slow');
       else if (k.startsWith('sp')) setSpeed(e, list, +k.slice(2));
-      else if (k === 'mute') { const on = !vids.every((q) => q.mute); for (const q of vids) { if (on) q.mute = true; else delete q.mute; } drawEditor(); toast(`${plural(vids.length, 'shot')} ${on ? 'muted: no camera sound, the music carries on' : 'with the camera’s sound again'}.`); }
+      else if (k === 'mute') muteShots(e, list);
       else if (k.startsWith('fine-')) { e.pick = new Set(list); cutFiner(e, k.slice(5)).catch((err) => { toast(err.message); drawEditor(); }); }
       else if (k === 'pin') { const on = !list.every((q) => q.pin); for (const q of list) q.pin = on; drawEditor(); }
       else if (k === 'dup') { e.segs.splice(i + 1, 0, JSON.parse(JSON.stringify({ ...s, pin: false }))); e.sel = i + 1; drawEditor(); }
@@ -861,7 +873,7 @@ export function install(ctx) {
       <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to highlight it; double-click to go to it in the list below; right-click for slow motion, cut finer, mute and more; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}${s.mute ? ' · muted' : ''}</span>${slowTo(e, e.byId[s.clip_id]) < 1 ? `<i class="slo ${s.speed && s.speed < 1 ? 'on' : ''}" title="Filmed at ${Math.round(e.byId[s.clip_id].fps)} frames a second: plays smoothly up to ${speedSay(slowTo(e, e.byId[s.clip_id]))}. Right-click to slow it.">◐</i>` : ''}</button>`).join('')}</div>
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}</div>
-      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Drag to reorder (all chosen move together). Right-click for speed. <kbd>⌫</kbd> removes. ◐ can play in slow motion.</span>'}<span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Drag to reorder (all chosen move together). Right-click for speed. <kbd>⌫</kbd> removes. ◐ can play in slow motion.</span>'}<span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
@@ -1123,6 +1135,7 @@ export function install(ctx) {
     window.songFinder($('#edSong'));
     $('#edSongTop').onchange = (ev) => { $('#edSong').value = ev.target.value; $('#edSong').onchange({ target: $('#edSong') }); };
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); if (e.track_id && e.track_id !== (e.cutFor ?? e.track0)) toast('New song chosen. Press “Cut to the new song” to move the cuts onto its beat.'); };
+    if ($('#edPickMute')) $('#edPickMute').onclick = () => muteShots(e, [...e.pick]);
     if ($('#edPickFiner')) $('#edPickFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };
     if ($('#edFiner')) $('#edFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };
     if ($('#edTitle32')) $('#edTitle32').onclick = () => titleAt32(e).catch((err) => { toast(err.message); drawEditor(); });
