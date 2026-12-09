@@ -164,7 +164,7 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **New video from shoots.** The list of shoots on the Video editor screen can be searched by name or date (*june 2025*, *saturday*, *2025-06-14*) and narrowed with a From and a to date; *Choose all shown* takes every shoot left.
 
-**On the strip.** A click highlights a shot, a double click plays the video from it, and a right-click opens everything that can be done to it or to the chosen shots: slow motion, speed, cut finer, mute, pin, remove. *Mute* is also a button beside the chosen shots, and the **M** key mutes or unmutes the highlighted shots.
+**On the strip.** Hold the mouse over a shot to see what it is beside the directions: photo or video, when and where it was shot, where it sits in the video and which part of the clip it uses, its speed, frame rate, size, camera, score and file name. A click highlights a shot, a double click plays the video from it, and a right-click opens everything that can be done to it or to the chosen shots: slow motion, speed, cut finer, mute, pin, remove. *Mute* is also a button beside the chosen shots, and the **M** key mutes or unmutes the highlighted shots.
 
 **Big title at count 32.** Sets the video's title large in the middle of the picture, coming in after 32 counts of the song as the video plays it and staying for 8, across the cuts. Press again to take it off. Its font and colour are the ones in Settings.
 

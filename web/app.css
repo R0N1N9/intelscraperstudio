@@ -670,6 +670,8 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .fd-out{display:flex;gap:6px;flex-wrap:wrap}
 .ed-pickbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin:6px 2px 10px}
 .ed-pickbar #edPickAll{margin-left:auto}
+.ed-hover{flex:1 1 100%;min-height:1.5em;padding:6px 10px;border-radius:6px;background:var(--raise);line-height:1.5}
+.ed-hover.on{color:var(--text,#e8e8ea)}.ed-hover b{font-weight:600}
 .ed-win{padding:8px 10px;margin-bottom:8px}
 .ed-win-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;font-size:13px;margin-bottom:6px}
 .ed-win-bar{position:relative;height:46px;background:var(--raise);border-radius:5px;overflow:hidden;touch-action:none}

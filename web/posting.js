@@ -854,6 +854,30 @@ export function install(ctx) {
     if (o === 24 && f >= 29 && f <= 31) return 0.8;         // 30 in 24
     return 1;
   };
+  // What a shot is, in one line: shown beside the directions while the mouse is over it on the strip.
+  function shotFacts(e, i) {
+    const s = e.segs[i], c = e.byId[s?.clip_id];
+    if (!s) return '';
+    const at = e.segs.slice(0, i).reduce((a, x) => a + x.length, 0), sp = s.speed || 1;
+    const sec = (x) => `${(+x).toFixed(1)} s`;
+    const d = c?.recorded_at ? new Date(c.recorded_at) : null;
+    const when = d && !Number.isNaN(+d) ? `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'date unknown';
+    const bits = [
+      `<b>${i + 1}. ${c?.kind === 'photo' ? 'Photo' : 'Video'}</b>`,
+      when,
+      c?.place ? esc(String(c.place).split(',').slice(0, 2).join(',')) : '',
+      `in the video ${fmtDur(at)}–${fmtDur(at + s.length)} (${sec(s.length)})`,
+      c?.kind === 'video' ? `of the clip ${sec(s.start || 0)}–${sec((s.start || 0) + s.length * sp)} of ${sec(c.duration || 0)}` : '',
+      sp !== 1 ? speedSay(sp) : '',
+      c?.kind === 'video' && c.fps ? `${Math.round(c.fps)} fps${slowTo(e, c) < 1 ? ' ◐' : ''}` : '',
+      c?.width && c?.height ? `${c.width}×${c.height}` : '',
+      c?.camera && !/^unknown/i.test(c.camera) ? esc(c.camera) : '',
+      c?.score != null ? `score ${Math.round(c.score <= 1 ? c.score * 100 : c.score)} of 100` : '',
+      s.mute ? 'muted' : '', s.pin ? 'pinned' : '', s.intro ? 'intro' : '',
+      c?.src_name ? `<span class="mono">${esc(c.src_name)}</span>` : '',
+    ];
+    return bits.filter(Boolean).join(' · ');
+  }
   const speedSay = (v) => (v === 1 ? 'as filmed' : v < 1 ? `${+(1 / v).toFixed(2)}× slower` : `${v}× faster`);
   function setSpeed(e, list, v) {       // v: a number, or 'slow' for each shot's own smoothest slow motion
     let n = 0;
@@ -942,7 +966,7 @@ export function install(ctx) {
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}
       ${songLane(e, total)}</div>
-      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Drag to reorder (all chosen move together). Right-click for speed. <kbd>⌫</kbd> removes. ◐ can play in slow motion.</span>'}<span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute and cut finer. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
@@ -1110,6 +1134,11 @@ export function install(ctx) {
           settle(was); $(`#edWinSel .h.${k ? 'r' : 'l'}`)?.focus();
         };
       });
+    }
+    if ($('#edHover')) {
+      const hv = $('#edHover');
+      $$('[data-blk]', v).forEach((b) => (b.onmouseenter = () => { hv.innerHTML = shotFacts(e, +b.dataset.blk); hv.classList.add('on'); }));
+      $('#edStrip').onmouseleave = () => { hv.textContent = 'Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.'; hv.classList.remove('on'); };
     }
     $$('[data-blk]', v).forEach((b) => (b.onclick = (ev) => { if (e.justSwept) return; if (pickClick(e, +b.dataset.blk, ev)) { drawEditor(); return; } e.sel = +b.dataset.blk; drawEditor(); if (ev.detail >= 2) playAll(e, e.sel); }));      // a double click plays the video from that shot
     $('#edFresh').onclick = async () => { try { const s = (await api('/stories')).find((x) => x.id === e.id); if (!s) throw new Error('Render this video first: a fresh version is made from the saved one'); window.freshDialog(s.id, s.title, (d) => takeDraft(e, d)); } catch (err) { toast(err.message); } };
