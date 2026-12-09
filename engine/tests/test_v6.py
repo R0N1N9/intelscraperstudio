@@ -461,3 +461,26 @@ def test_a_photo_intro_takes_sixteen_counts_before_the_video(journey):  # noqa: 
     c = TestClient(server.app)
     assert c.post("/api/stories/1/intro", json={"track_id": 1, "offset": 20}).json()["before"] is True
     assert c.post("/api/stories/1/intro", json={"track_id": 999}).status_code == 404
+
+
+def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811
+    import numpy as np
+    from iss import trip
+
+    def frame(x=None, w=6, tall=30):
+        f = np.full((60, 160), 120.0) + np.random.default_rng(3).normal(0, 2, (60, 160))
+        if x is not None:
+            f[max(0, 56 - tall):56, max(0, x):x + w] = 20.0
+            f[max(0, 56 - tall):56, max(0, x):x + w:2] = 40.0
+        return f
+    with db.session() as con:
+        ids = [r["id"] for r in db.rows(con.execute("SELECT id FROM clips WHERE kind='photo' ORDER BY id LIMIT 6"))]
+    assert len(ids) == 6
+    seen = dict(zip(ids, [frame(), frame(77), frame(100), frame(120), frame(140), frame()]))   # out from the middle to the right
+    with db.session() as con:
+        paths = {r["path"]: r["id"] for r in db.rows(con.execute(f"SELECT id, path FROM clips WHERE id IN ({','.join('?' * 6)})", ids))}
+    monkeypatch.setattr(trip, "_small", lambda path: seen.get(paths.get(path)))
+    c = TestClient(server.app)
+    got = c.post("/api/photos/walk", json={"sets": [ids, ids[:2], [ids[0], ids[5], ids[0]]]}).json()["sets"]
+    assert got[0] == {"walk": ids[1:5], "hero": ids[1], "way": "out"}        # only the frames the person is whole in, in order
+    assert got[1] is None and got[2] is None                                 # too few frames; nobody in them

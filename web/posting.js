@@ -369,7 +369,10 @@ export function install(ctx) {
     toast(`${plural(got.length, what)} open the video over sixteen counts at ${Math.round(r.bpm)} BPM: held at first, quicker toward the end. ${r.before ? 'The song now starts sixteen counts sooner, so every cut after it is where it was on the song.' : 'This song has no sixteen counts before where the video starts, so the rest moved back by exactly sixteen counts and stays on the beat.'} Press the button again to take it out.`);
   }
   // ---- photos where they work best: before a drop, over a breakdown, at the end, at a new day, between the shots
-  const PH_WAYS = [['', '+ Add photos…'], ['intro', 'Intro: 16 counts before the first shot'], ['drops', 'A burst into each drop'], ['breaks', 'Held over each breakdown'], ['outro', 'Outro: after the last shot'], ['days', 'One at the start of each new day'], ['between', 'Between the shots, where they were taken'], ['sets', 'One moment, a frame on each beat']];
+  const PH_WAYS = [['', '+ Add photos…'], ['intro', 'Intro: 16 counts before the first shot'], ['drops', 'A burst into each drop'], ['breaks', 'Held over each breakdown'], ['outro', 'Outro: after the last shot'], ['days', 'One at the start of each new day'], ['between', 'Between the shots, where they were taken'], ['places', 'One at the start of each new place'], ['sets', 'One moment, a frame on each beat'], ['walk', 'Someone walking into frame, whole body, a frame on each beat'], ['steps', 'One shot cut in steps into each drop']];
+  const PH_ONLY = { photo: ['between', 'walk'], video: ['steps'] };       // ways that exist for one kind alone
+  const farKm = (a, b) => { const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r; return Math.hypot(x, y) * 6371; };
+  const NEW_PLACE_KM = 20;
   const phMoment = () => localStorage.getItem('iss.edPhMoment') !== '0';
   // where a clip is entered for a shot of this length: its best moment, never past its end
   const clipIn = (c, len) => (c.kind !== 'video' ? 0 : +Math.max(0, Math.min(+(c.best_start || 0), (c.duration || len) - len)).toFixed(2));
@@ -380,12 +383,12 @@ export function install(ctx) {
     const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c));
     let pool = winIn(e).filter(ok);
     if (pool.length < 4) pool = (w?.clips || []).filter(ok);
-    if (!pool.length) { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
+    if (!pool.length && way !== 'steps') { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
     const total0 = e.segs.reduce((x, y) => x + y.length, 0);
     const offset = e.lane && e.lane.track_id === e.track_id ? e.lane.offset : e.track_id === e.track0 ? e.offset0 || 0 : 0;
     let song = null;
     if (e.track_id) song = await api(`/stories/${e.id}/song-parts`, { method: 'POST', body: { track_id: e.track_id, offset, total: total0 } }).catch(() => null);
-    if (!song && (way === 'drops' || way === 'breaks')) { toast('Choose a song first: these are placed on its drops and breakdowns.'); return; }
+    if (!song && (way === 'drops' || way === 'breaks' || way === 'steps')) { toast('Choose a song first: these are placed on its drops and breakdowns.'); return; }
     const beat = song ? song.period : 0.5;
     const starts = () => { let t = 0; return e.segs.map((x) => { const at = t; t += x.length; return at; }); };
     const timeAt = (i, dir) => { for (let k = i; k >= 0 && k < e.segs.length; k += dir) { const t = tOf(e.byId[e.segs[k].clip_id]); if (Number.isFinite(t)) return t; } return NaN; };
@@ -423,14 +426,28 @@ export function install(ctx) {
     };
     const at = (t) => { const st = starts(); let i = st.findIndex((x) => x > t + 1e-3); return i < 0 ? e.segs.length : i; };
     let n = 0, places = 0;
-    if (way === 'drops') {
-      const per = beat < 0.42 ? 2 : 1, count = 4 / per;                       // four beats: a photo on each, or every two when the song is fast
+    // the shot playing before a drop, cut in steps: the same clip jumping forward on each beat, up to the drop
+    const stepsAt = (d) => {
+      const st = starts(), a = d - 4 * beat, i = e.segs.findIndex((x, k) => st[k] <= a + 1e-3 && st[k] + x.length > a + 1e-3);
+      const x = e.segs[i], c = x && e.byId[x.clip_id];
+      if (!c || c.kind !== 'video' || x.pin) return 0;
+      const count = beat < 0.42 ? 2 : 4, len = (4 * beat) / count, sp = x.speed || 1;
+      const film = count * len * sp, most = ((c.duration || 0) - film) / (count - 1);
+      if (most < 0.15) return 0;                    // too little film in the clip to see it jump
+      const skip = Math.min(0.6, most);
+      const base = Math.max(0, Math.min((x.start || 0) + (a - st[i]) * sp, (c.duration || 0) - film - skip * (count - 1)));    // from where it was playing, or earlier when the clip ends too soon
+      return carve(a, d, Array.from({ length: count }, (_, j) => ({ clip_id: c.id, start: +(base + j * (len * sp + skip)).toFixed(2), length: +len.toFixed(2), ...(sp !== 1 ? { speed: sp } : {}), label: x.label || '', added: way, fresh: true }))) ? count : 0;
+    };
+    let stepped = 0;
+    if (way === 'steps') {
+      for (const d of [...song.drops].reverse()) { if (d - 4 * beat < 0.5) continue; const k = stepsAt(d); if (k) { n += k; places += 1; stepped += k; } }
+    } else if (way === 'drops') {
+      const per = beat < 0.42 ? 2 : 1, count = 4 / per;                       // four beats: one on each, or every two when the song is fast
       for (const d of [...song.drops].reverse()) {
-        if (d - 4 * beat < 0.5 || pool.length < 2) continue;
-        const got = take(at(d - 2 * beat), count);
-        if (got.length < 2) continue;
-        const len = (4 * beat) / got.length;
-        if (carve(d - 4 * beat, d, got.map((c) => shot(c, len)))) { n += got.length; places += 1; }
+        if (d - 4 * beat < 0.5) continue;
+        const got = pool.length >= 2 ? take(at(d - 2 * beat), count) : [];
+        if (got.length >= 2) { const len = (4 * beat) / got.length; if (carve(d - 4 * beat, d, got.map((c) => shot(c, len)))) { n += got.length; places += 1; } continue; }
+        if (kind === 'video') { const k = stepsAt(d); if (k) { n += k; places += 1; stepped += k; } }     // too few fresh clips: the shot that is there, in steps
       }
     } else if (way === 'breaks') {
       for (const p of song.parts.filter((x) => x.kind === 'breakdown' && x.end - x.start >= 8 * beat).reverse()) {
@@ -442,15 +459,41 @@ export function install(ctx) {
     } else if (way === 'outro') {
       const got = take(e.segs.length, 4), len = song ? 4 * beat : 2.5;
       e.segs.push(...got.map((c) => shot(c, len))); n = got.length; places = n ? 1 : 0;
-    } else if (way === 'days') {
+    } else if (way === 'days' || way === 'places') {
       const day = (i) => { const t = tOf(e.byId[e.segs[i].clip_id]); return Number.isFinite(t) ? ymd(t) : ''; };
-      const turns = e.segs.map((x, i) => i).filter((i) => i > 0 && day(i) && day(i - 1) && day(i) !== day(i - 1)).reverse();
+      const spot = (c) => (c && c.lat != null && c.lon != null ? c : null), named = (c) => (c?.place || '').trim();
+      const sameSpot = (x, y) => (named(x) && named(y) ? named(x) === named(y) : spot(x) && spot(y) ? farKm(x, y) < NEW_PLACE_KM : null);   // null: not known
+      const last = (i) => { for (let k = i - 1; k >= 0; k -= 1) { const c = e.byId[e.segs[k].clip_id]; if (named(c) || spot(c)) return c; } return null; };
+      const turns = e.segs.map((x, i) => i).filter((i) => i > 0 && (way === 'days' ? day(i) && day(i - 1) && day(i) !== day(i - 1) : sameSpot(e.byId[e.segs[i].clip_id], last(i)) === false)).reverse();
       for (const i of turns) {
-        const d = day(i), got = take(i, 1, (c) => ymd(tOf(c)) === d);
+        const d = day(i), here = e.byId[e.segs[i].clip_id], got = take(i, 1, way === 'days' ? (c) => ymd(tOf(c)) === d : (c) => sameSpot(c, here) === true);
         if (!got.length) continue;
         const st = starts(), hold = 4 * beat;
         if (e.segs[i].length >= hold + 1 && !e.segs[i].pin) carve(st[i], st[i] + hold, [shot(got[0], hold)]); else e.segs.splice(i, 0, shot(got[0], hold));
         n += 1; places += 1;
+      }
+    } else if (way === 'walk') {
+      // sets of photos taken in a row, kept only where a person is whole in the frame as they walk in or out
+      const place = (t) => { const i = e.segs.findIndex((x) => tOf(e.byId[x.clip_id]) > t); return i < 0 ? e.segs.length : i; };
+      const byTime = [...pool].sort((x, y) => tOf(x) - tOf(y)), runs = [];
+      let run = [];
+      for (const c of [...byTime, null]) {
+        if (c && run.length && tOf(c) - tOf(run[run.length - 1]) <= 2500 && (c.camera || '') === (run[0].camera || '')) { run.push(c); continue; }
+        if (run.length >= 3) runs.push(run);
+        run = c ? [c] : [];
+      }
+      if (runs.length) {
+        const tried = runs.sort((x, y) => y.length - x.length).slice(0, 12);
+        const r = await api('/photos/walk', { method: 'POST', body: { sets: tried.map((x) => x.map((c) => c.id)) } });
+        const walks = tried.map((x, k) => (r.sets[k] ? r.sets[k].walk.map((id) => x.find((c) => c.id === id)).filter(Boolean) : null)).filter((x) => x && x.length >= 2)
+          .sort((x, y) => y.length - x.length).slice(0, 3).sort((x, y) => place(tOf(y[0])) - place(tOf(x[0])));
+        for (const wk of walks) {
+          const k = wk.length >= 8 ? 8 : wk.length >= 4 ? 4 : wk.length, got = Array.from({ length: k }, (_, j) => wk[Math.round((j * (wk.length - 1)) / Math.max(1, k - 1))]);
+          for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
+          const bar = Math.ceil(k / 4) * 4;            // a whole bar in all: the last frame holds what is left
+          e.segs.splice(place(tOf(wk[0])), 0, ...got.map((c, j) => shot(c, j === k - 1 ? beat * (bar - (k - 1)) : beat)));
+          n += k; places += 1;
+        }
       }
     } else if (way === 'sets') {
       // one moment played a frame to the beat: a set of photos taken in a row, or one clip in jump cuts
@@ -500,9 +543,9 @@ export function install(ctx) {
     const total = e.segs.reduce((x, y) => x + y.length, 0);
     if (e.lane) e.lane = { ...e.lane, total };
     e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
-    const where = { drops: 'in the four beats before a drop', breaks: 'held over a breakdown', outro: 'after the last shot', days: 'at the start of a new day', between: 'between the shots they were taken between', sets: kind === 'photo' ? 'a frame to the beat, each set where it was taken' : 'as four jump cuts a beat apart, each clip where it was filmed' }[way];
-    toast(n ? `${plural(n, way === 'sets' && kind === 'video' ? 'jump cut' : what)} put ${where}${places > 1 ? `, in ${places} places` : ''} (outlined on the strip). ${Math.abs(total - total0) > 0.05 ? `The video now runs ${fmtDur(total)}; each addition is a whole number of beats, so the cuts stay on the beat.` : 'They take the place of film there, so no cut moved.'} Undo takes them back.`
-      : { drops: `This stretch of the song has no drop with four beats before it, or there are too few ${what}s.`, breaks: 'This stretch of the song has no breakdown long enough to hold one.', days: `The video does not cross into a new day, or there is no unused ${what} from those days.`, between: `No unused ${what} was taken between two shots of this video.`, sets: kind === 'photo' ? 'No set of four or more unused photos taken within a couple of seconds of each other was found in the chosen time.' : 'No unused clip here is long enough for four jump cuts.' }[way] || `There were no ${what}s to add.`);
+    const where = { steps: 'on the four beats before a drop, the shot there cut in steps', places: 'at the start of a new place', walk: 'a frame to the beat, the person whole in every one', drops: stepped && stepped === n ? 'on the four beats before a drop, the shot there cut in steps (too few fresh clips for quick cuts)' : 'in the four beats before a drop', breaks: 'held over a breakdown', outro: 'after the last shot', days: 'at the start of a new day', between: 'between the shots they were taken between', sets: kind === 'photo' ? 'a frame to the beat, each set where it was taken' : 'as four jump cuts a beat apart, each clip where it was filmed' }[way];
+    toast(n ? `${plural(n, (way === 'sets' && kind === 'video') || stepped === n ? 'jump cut' : what)} put ${where}${places > 1 ? `, in ${places} places` : ''} (outlined on the strip). ${Math.abs(total - total0) > 0.05 ? `The video now runs ${fmtDur(total)}; each addition is a whole number of beats, so the cuts stay on the beat.` : 'They take the place of film there, so no cut moved.'} Undo takes them back.`
+      : { drops: `This stretch of the song has no drop with four beats before it, or there are too few ${what}s.`, breaks: 'This stretch of the song has no breakdown long enough to hold one.', steps: 'No drop in this stretch of the song has a video shot before it with enough film left to cut in steps.', places: `The video does not move to a new place (by its name, or ${NEW_PLACE_KM} km or more), or there is no unused ${what} from there. Footage without a location is not counted.`, walk: 'No set of photos here shows a person whole in the frame walking in or out.', days: `The video does not cross into a new day, or there is no unused ${what} from those days.`, between: `No unused ${what} was taken between two shots of this video.`, sets: kind === 'photo' ? 'No set of four or more unused photos taken within a couple of seconds of each other was found in the chosen time.' : 'No unused clip here is long enough for four jump cuts.' }[way] || `There were no ${what}s to add.`);
   }
   const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
   // Where More scenes looks: inside the chosen time unless told otherwise. The first and last shot are those of the video as it stands.
@@ -527,7 +570,7 @@ export function install(ctx) {
     return `<div class="panel ed-win" id="edWin">
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
         <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button><select class="input sm" id="edFrom" style="width:auto" aria-label="Where More scenes looks" title="Where More scenes looks for footage. Outside the chosen time it reaches as far as the bar shows: press Wider to see further.">${WIN_FROM.map(([k, n]) => `<option value="${k}" ${winFrom(e) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></span>
-        <select class="input sm" id="edPhotos" style="width:auto" aria-label="Add photos or clips at the right places" title="Puts photos, or quick cuts of more video clips, where they work best. Those placed on the song take the place of film there, so no cut moves; Undo takes them back."><option value="">+ Add at the right places…</option>${[['photo', 'Photos'], ['video', 'Video clips (quick cuts)']].map(([kd, nm]) => `<optgroup label="${nm}">${PH_WAYS.filter(([k]) => k && !(kd === 'video' && k === 'between')).map(([k, n]) => `<option value="${kd}:${k}">${k === 'intro' && e.segs.some((x) => x.intro) ? 'Take the intro out' : n}</option>`).join('')}</optgroup>`).join('')}</select><button class="chip ${phMoment() ? 'on' : ''}" id="edPhMoment" aria-pressed="${phMoment()}" title="On: each place gets photos taken at that point of the trip, between the shots either side of it. Off: the best photos of the chosen time, wherever they were taken.">From that moment</button>
+        <select class="input sm" id="edPhotos" style="width:auto" aria-label="Add photos or clips at the right places" title="Puts photos, or quick cuts of more video clips, where they work best. Those placed on the song take the place of film there, so no cut moves; Undo takes them back."><option value="">+ Add at the right places…</option>${[['photo', 'Photos'], ['video', 'Video clips (quick cuts)']].map(([kd, nm]) => `<optgroup label="${nm}">${PH_WAYS.filter(([k]) => k && !Object.entries(PH_ONLY).some(([only, ks]) => only !== kd && ks.includes(k))).map(([k, n]) => `<option value="${kd}:${k}">${k === 'intro' && e.segs.some((x) => x.intro) ? 'Take the intro out' : n}</option>`).join('')}</optgroup>`).join('')}</select><button class="chip ${phMoment() ? 'on' : ''}" id="edPhMoment" aria-pressed="${phMoment()}" title="On: each place gets photos taken at that point of the trip, between the shots either side of it. Off: the best photos of the chosen time, wherever they were taken.">From that moment</button>
         <button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
         ${(() => { const ph = e.segs.filter((s) => e.byId[s.clip_id]?.kind === 'photo').length, vd = e.segs.length - ph; return ph && vd ? `<button class="btn sm" data-allout="photo" title="Takes every photo out of the video and leaves the video clips. Undo brings them back.">− All photos (${ph})</button><button class="btn sm" data-allout="video" title="Takes every video clip out and leaves the photos. Undo brings them back.">− All videos (${vd})</button>` : ''; })()}
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
