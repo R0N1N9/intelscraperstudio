@@ -365,6 +365,111 @@ REFIT_SKIP = 0.6        # a quick cut jumps this far forward inside its shot
 REFIT_MIN = 0.4         # no shot is made shorter than this when one is split to make room
 SHORT_CLIP = 4.0        # seconds: a clip no longer than this, filmed at 50 frames a second or more, plays in slow motion
 SLOW_FLOOR = 0.25       # and never slower than a quarter speed
+MAX_PIECES = 3          # by the song's musicality, one shot is never chopped into more quick cuts than this
+PAIR_REACH = 4          # a photo moves at most this many shots to join a burst into a drop
+STEADY = 2.0            # seconds: a shot held this long or longer counts as a steady one
+PHOTO_SHARE = 0.35      # a photo is given about this much of the time a video shot is
+HOLD_MAX = 10.0         # seconds: a steady shot longer than this keeps one of the song's cuts near its middle
+BURST_PIECE = 1.5       # seconds: quick cuts no longer than this can be handed to photos as a burst
+
+
+def _lay(cells: list[tuple[float, float, bool]], segs: list[dict], clips: dict[int, dict]) -> list[dict]:
+    """Every cut of the song shared out over the shots in order: a video about three times the time of a photo,
+    each shot ending on one of the song's cuts. A shot that takes several cuts holds them as its pieces."""
+    w = [1.0 if (clips.get(s.get("clip_id")) or {}).get("kind") == "video" else PHOTO_SHARE for s in segs]
+    t0, total, all_w = cells[0][0], cells[-1][1] - cells[0][0], sum(w)
+    out, ci, cum = [], 0, 0.0
+    for i in range(len(segs)):
+        cum += w[i]
+        end = t0 + total * cum / all_w
+        left = len(segs) - i - 1
+        took = [cells[ci]]
+        ci += 1
+        while ci < len(cells) - left and (left == 0 or (cells[ci][0] + cells[ci][1]) / 2 <= end):
+            took.append(cells[ci])
+            ci += 1
+        out.append({"pieces": [(a, b) for a, b, _ in took], "hold": False, "burst": any(j for _, _, j in took), "merged": len(took) > 1})
+    return out
+
+
+def _balance(arr: list[dict], clips: dict[int, dict], fps: float = 30.0) -> dict:
+    """The shots laid on the song's cuts, evened out: photos near a run of quick cuts take that run between them,
+    one each, as a burst; no video shot is chopped into more than MAX_PIECES; and of two chopped shots in a row
+    that the song did not ask for as a burst, the second plays through as one steady shot."""
+    photo = lambda e: (clips.get(e["seg"].get("clip_id")) or {}).get("kind") != "video"  # noqa: E731
+    span = lambda p: p[1] - p[0]  # noqa: E731
+    paired = bursts = 0
+    for e in list(arr):
+        k = len(e["pieces"])
+        if photo(e) or k < 3 or not any(y is e for y in arr) or span(e["pieces"][-1]) > BURST_PIECE or span(e["pieces"][-2]) > BURST_PIECE:
+            continue
+        i = next(n for n, y in enumerate(arr) if y is e)
+        near = [(abs(n - i), n, x) for n, x in enumerate(arr) if x is not e and abs(n - i) <= PAIR_REACH and photo(x)
+                and not x.get("burst_photo") and not x["seg"].get("words")]
+        quick = 0
+        for p in reversed(e["pieces"][1:]):
+            if span(p) > BURST_PIECE:
+                break
+            quick += 1
+        near = sorted(sorted(near, key=lambda t: t[:2])[:min(quick, 4)], key=lambda t: t[1])
+        if len(near) < 2:
+            continue
+        moved = []
+        for _, _, x in near:
+            j = next(n for n, y in enumerate(arr) if y is x)
+            a, b = x["pieces"][0][0], x["pieces"][-1][1]
+            prev = arr[j - 1] if j and arr[j - 1] is not e else None
+            nxt = arr[j + 1] if j + 1 < len(arr) and arr[j + 1] is not e else None
+            if prev is not None and (not photo(prev) or nxt is None or photo(nxt)):
+                prev["pieces"][-1] = (prev["pieces"][-1][0], b)       # its time goes to the shot beside it, which holds longer
+            elif nxt is not None:
+                nxt["pieces"][0] = (a, nxt["pieces"][0][1])
+            else:
+                continue
+            del arr[j]
+            moved.append(x)
+        if not moved:
+            continue
+        tail = e["pieces"][-len(moved):]
+        e["pieces"] = e["pieces"][:-len(moved)]
+        i = next(n for n, y in enumerate(arr) if y is e)
+        arr[i + 1:i + 1] = [{**x, "pieces": [p], "hold": False, "burst_photo": True} for x, p in zip(moved, tail)]
+        paired += len(moved)
+        bursts += 1
+    calmed = turn = 0
+    before = None       # the video shot before this one: "steady" or "chopped"
+    for e in arr:
+        p = e["pieces"]
+        if photo(e):
+            e["pieces"] = [(p[0][0], p[-1][1])]
+            continue
+        c = clips.get(e["seg"].get("clip_id")) or {}
+        spare = float(c.get("fps") or 0) / fps >= 1.95
+        # slow and steady, then quick: a shot the song did not ask to be a burst plays through when the one before
+        # was chopped, and so does one filmed with frames to spare (it can be slowed) unless the one before was steady
+        if len(p) > 1 and not e.get("burst") and (before == "chopped" or (spare and before != "steady")):
+            a, b = p[0][0], p[-1][1]
+            mid = min((x[1] for x in p[:-1]), key=lambda t: abs(t - (a + b) / 2))
+            new = [(a, mid), (mid, b)] if b - a > HOLD_MAX else [(a, b)]
+            calmed += len(p) - len(new)
+            e["pieces"] = p = new
+            before = "steady"
+            continue
+        if len(p) > MAX_PIECES:
+            k = min(range(1, len(p) - 1), key=lambda n: (span(p[n]), -n))      # the quickest cut the song has inside this shot
+            if span(p[k]) <= BURST_PIECE:
+                turn += 1
+                if turn % 2:      # syncopated: held, one quick cut of the song's, held again; the next such shot is paced instead
+                    calmed += len(p) - MAX_PIECES
+                    e["pieces"] = p = [(p[0][0], p[k - 1][1]), p[k], (p[k + 1][0], p[-1][1])]
+        while len(p) > MAX_PIECES:      # or paced: its shortest pieces joined until three are left
+            k = min(range(len(p)), key=lambda n: span(p[n]))
+            j = k - 1 if k and (k == len(p) - 1 or span(p[k - 1]) <= span(p[k + 1])) else k + 1
+            x, y = sorted((k, j))
+            p[x:y + 1] = [(p[x][0], p[y][1])]
+            calmed += 1
+        before = "chopped" if len(p) > 1 else "steady"
+    return {"paired": paired, "bursts": bursts, "calmed": calmed}
 
 
 def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None,
@@ -386,6 +491,20 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
     segs = [dict(s) for s in segments if s.get("clip_id") in clips]
     if not segs:
         raise ValueError("There are no shots to cut to the song")
+    whole = level in (SONG, LAYERS)     # by the song's musicality everything is laid out again, photos and video
+    rejoined = 0
+    if whole:       # quick cuts left inside a clip by an earlier cut are one shot again
+        kept: list[dict] = []
+        for s in segs:
+            p = kept[-1] if kept else None
+            if p and p["clip_id"] == s["clip_id"] and clips[s["clip_id"]].get("kind") == "video" and not s.get("words") \
+                    and float(s.get("start") or 0) >= float(p.get("start") or 0):
+                p["length"] = float(p.get("length") or 0) + float(s.get("length") or 0)
+                p["pin"] = p.get("pin") or s.get("pin")
+                rejoined += 1
+            else:
+                kept.append(s)
+        segs = kept
     total = sum(float(s.get("length") or 0) for s in segs)
     dur = float(track.get("duration") or 0)
     if length is not None and float(length) >= 2:      # a stretch of the song of this length, whatever the shots add up to
@@ -409,6 +528,7 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         for (a, kind), (b, _) in zip(edges, edges[1:]):
             if kind == "jump" and out:
                 out[-1]["pieces"].append((a, b))
+                out[-1]["burst"] = True
             else:
                 out.append({"pieces": [(a, b)], "hold": kind == "hold"})
         return out
@@ -423,12 +543,18 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         units = tried[level]
     span = lambda u: u["pieces"][-1][1] - u["pieces"][0][0]  # noqa: E731
     merged = split = 0
+    if whole:
+        cells = [(a, b, k > 0) for u in units for k, (a, b) in enumerate(u["pieces"])]
+        if len(cells) >= n:
+            merged = len(units) - n if len(units) > n else 0
+            units = _lay(cells, segs, clips)
     while len(units) > n and len(units) > 1:        # the song asks for fewer shots than there are cuts: short neighbours share
         k = min(range(len(units)), key=lambda i: (units[i]["hold"], span(units[i])))
         j = k - 1 if k and (k == len(units) - 1 or span(units[k - 1]) <= span(units[k + 1])) else k + 1
         a, b = sorted((k, j))
         if chosen:      # the cut stays, as a quick cut inside the one shot
-            units[a] = {"pieces": units[a]["pieces"] + units[b]["pieces"], "hold": units[a]["hold"] or units[b]["hold"]}
+            units[a] = {"pieces": units[a]["pieces"] + units[b]["pieces"], "hold": units[a]["hold"] or units[b]["hold"],
+                        "burst": bool(units[a].get("burst") and units[b].get("burst")), "merged": True}
         else:
             units[a] = {"pieces": [(units[a]["pieces"][0][0], units[b]["pieces"][-1][1])], "hold": units[a]["hold"] or units[b]["hold"]}
         del units[b]
@@ -448,8 +574,11 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         del segs[min(can, key=lambda i: (clips[segs[i]["clip_id"]].get("score") or 0, -i))]
         dropped += 1
 
+    arr = [{"seg": s, "pieces": list(u["pieces"]), "hold": u["hold"], "burst": u.get("burst"), "merged": u.get("merged")} for s, u in zip(segs, units)]
+    even = _balance(arr, clips, fps) if whole else {}
     out, slowed, jumps, smooth = [], 0, 0, 0
-    for s, u in zip(segs, units):
+    for u in arr:
+        s = u["seg"]
         c = clips[s["clip_id"]]
         a, b = u["pieces"][0][0], u["pieces"][-1][1]
         base = {k: s.get(k) for k in ("clip_id", "words", "pin", "mute", "dip", "rise", "tone", "label") if s.get(k) not in (None, False)}
@@ -481,15 +610,40 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
                 jumps += 1
             out.append(seg)
             at += (y - x) * sp + REFIT_SKIP
+    slowmo = 0
+    if whole:       # some of the held shots filmed with frames to spare play in slow motion, never two in a row
+        free = [i for i, x in enumerate(out) if not x.get("jump") and not (i + 1 < len(out) and out[i + 1].get("jump"))]
+        had = {i for i in free if float(out[i].get("speed") or 1) < 1}
+        for got in sprinkle([out[i] for i in free], clips, fps):
+            i = free[got["i"]]
+            if i - 1 in had or i + 1 in had:
+                continue
+            out[i]["speed"] = got["speed"]
+            had.add(i)
+            slowmo += 1
     words = (f"the song's own musicality: {reads.get(SONG) or 'cut by how full each eight beats are'}" if level == SONG
              else f"by its instruments and phrases: {reads.get(LAYERS) or 'cut by which instruments play in each eight beats'}" if level == LAYERS
              else f"{level}: {LEVEL_WORDS[level]}")
     notes = [f"Cut to “{track.get('title') or 'the song'}” at {round(float(track.get('bpm') or 0))} BPM, {words}"]
+    if whole:
+        quick = sum(1 for x in out if x["length"] < 1.0)
+        steady = sum(1 for x in out if x["length"] >= STEADY)
+        slow_all = sum(1 for x in out if float(x.get("speed") or 1) < 1)
+        notes.append(f"The balance: {steady} steady shots of two seconds or more, {slow_all} in slow motion, {quick} quick cuts under a second, "
+                     f"of {len(out)}")
+        if even.get("paired"):
+            notes.append(f"{even['paired']} photos brought together in {even['bursts']} burst{'s' if even['bursts'] != 1 else ''}, one a cut, "
+                         f"on the quick cuts into a drop (none moved more than {PAIR_REACH} shots)")
+        if even.get("calmed") or rejoined:
+            notes.append(f"No clip is chopped into more than {MAX_PIECES}, and a chopped shot is followed by one that plays through: "
+                         f"{even.get('calmed', 0) + rejoined} of the song's cuts were left out for that")
+        if slowmo:
+            notes.append(f"{slowmo} held shots filmed with frames to spare now play in smooth slow motion")
     if jumps:
         notes.append(f"{jumps} quick cuts jump forward inside their shot, where the song builds")
-    if merged and chosen:
+    if merged and chosen and not whole:
         notes.append(f"The song has {merged} more cuts than you have shots: those became quick cuts inside a shot")
-    elif merged:
+    elif merged and not whole:
         notes.append(f"{merged} places where the song wants one longer shot: two short cuts became one")
     if split and chosen:
         notes.append(f"You have {split} more shots than the song has cuts at this length, so its long holds were split to give each "

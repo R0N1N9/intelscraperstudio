@@ -529,6 +529,31 @@ def test_cuts_follow_the_instruments_and_phrases_of_a_song(monkeypatch):
     clips = {i: {"id": i, "kind": "video", "duration": 30.0, "score": 0.5, "fps": 30.0} for i in range(1, 21)}
     r = cuts.refit([{"clip_id": i, "start": 0.0, "length": 5.0, "speed": 1} for i in range(1, 21)], clips, song, offset=0.0, level="layers")
     assert abs(r["total"] - 100.0) < 0.3 and "instruments and phrases" in r["notes"][0]
+    # the balance: eight clips and six photos on a song that asks for far more cuts
+    mix = {**{i: {"id": i, "kind": "video", "duration": 40.0, "score": 0.5, "fps": 60.0 if i % 2 else 30.0, "metrics": {"movement_px": 5.0 * i}} for i in range(1, 9)},
+           **{i: {"id": i, "kind": "photo", "duration": 0, "score": 0.5} for i in range(9, 15)}}
+    order = [1, 2, 3, 9, 4, 10, 5, 11, 12, 6, 13, 7, 14, 8]
+    segs = [{"clip_id": i, "start": 0.0, "length": 100.0 / len(order), "speed": 1} for i in order]
+    b = cuts.refit(segs, mix, song, offset=0.0, level="layers")
+    out = b["segments"]
+    assert abs(b["total"] - 100.0) < 0.3 and sorted({s["clip_id"] for s in out}) == sorted(order)
+    runs, last = [], None
+    for s in out:
+        if s["clip_id"] == last:
+            runs[-1] += 1
+        else:
+            runs.append(1)
+        last = s["clip_id"]
+    assert max(runs) <= cuts.MAX_PIECES                                  # no clip chopped into micro segments
+    assert sum(1 for s in out if s["length"] >= cuts.STEADY) >= 4        # steady shots stay
+    slow = [i for i, s in enumerate(out) if s["speed"] < 1]
+    assert slow and all(mix[out[i]["clip_id"]]["fps"] == 60.0 for i in slow) and not any(y - x == 1 for x, y in zip(slow, slow[1:]))
+    kinds = "".join("p" if mix[s["clip_id"]]["kind"] == "photo" else "v" for s in out)
+    assert "pp" in kinds and max(s["length"] for s in out) <= cuts.HOLD_MAX + 0.01 and any(n.startswith("The balance:") for n in b["notes"])
+    ph = [s for s in out if mix[s["clip_id"]]["kind"] == "photo"]
+    assert [s["clip_id"] for s in ph] == sorted(s["clip_id"] for s in ph)       # photos stay in the order taken
+    again = cuts.refit(out, mix, song, offset=0.0, level="layers")              # pressed again on its own result: nothing piles up
+    assert len(again["segments"]) <= len(out) + 2 and abs(again["total"] - 100.0) < 0.3
 
 
 def test_a_new_video_laid_out_for_the_editor_from_a_span_of_days(journey):  # noqa: F811

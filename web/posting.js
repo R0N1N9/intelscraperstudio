@@ -316,7 +316,8 @@ export function install(ctx) {
       drawEditor();
       const tight = r.notes.find((x) => x.startsWith('You have'));
       const thin = use && n0 && (use.b - use.a) / Math.max(1, n0 + grew) > (cur / n0) * 1.6;
-      toast(`${r.notes[0]}. ${use ? `The video now takes ${fmtDur(r.offset)} to ${fmtDur(r.offset + r.total)} of the song. ` : ''}${grew ? `${plural(grew, 'more scene')} brought in to fill it. ` : ''}${plural(e.segs.length, 'shot')}, ${fmtDur(r.total)}. ${thin ? 'There was not enough unused footage to fill that much song, so shots are held longer or repeat as quick cuts: drag the song bar shorter, or reach further on the time bar and try again.' : tight ? tight + '.' : 'Play the whole edit to hear it, then render.'} Undo puts the old cuts back.`);
+      const bal = r.notes.filter((x) => /^(The balance|No clip is chopped|\d+ photos brought|\d+ held shots)/.test(x)).join('. ');
+      toast(`${r.notes[0]}. ${bal ? `${bal}. ` : ''}${use ? `The video now takes ${fmtDur(r.offset)} to ${fmtDur(r.offset + r.total)} of the song. ` : ''}${grew ? `${plural(grew, 'more scene')} brought in to fill it. ` : ''}${plural(e.segs.length, 'shot')}, ${fmtDur(r.total)}. ${thin ? 'There was not enough unused footage to fill that much song, so shots are held longer or repeat as quick cuts: drag the song bar shorter, or reach further on the time bar and try again.' : tight ? tight + '.' : 'Play the whole edit to hear it, then render.'} Undo puts the old cuts back.`);
     } catch (err) { toast(err.message); drawEditor(); }
   }
   // The whole song as a bar, with a box over the part the video takes: drag the box to start elsewhere, an end to take more or less.
@@ -1021,7 +1022,7 @@ export function install(ctx) {
         <button class="btn sm" id="edTitle32" ${e.segs.length ? '' : 'disabled'} aria-pressed="${e.segs.some((s) => (s.words || []).some(isBigTitle))}" title="Sets the video’s title large in the middle of the picture, coming in after 32 counts of the song and staying for 8. Press again to take it off.">${e.segs.some((s) => (s.words || []).some(isBigTitle)) ? 'Big title off' : 'Big title at count 32'}</button>
         <select class="input sm" id="edSongTop" style="width:auto;max-width:230px" aria-label="Song" title="The song under this video. Choose another, then press Cut everything to the beat."><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select>
         <select class="input sm" id="edLevel" style="width:auto" aria-label="Musicality" title="How the cuts follow the song. Instruments and phrases: the app listens for the kick, the snare and hats, the bass, and the voice and melody, phrase by phrase (eight counts), and cuts long and steady while a voice or melody is alone, quicker as the drums come in, with a cut wherever one of them comes in or drops out. The song’s loudness: every eight beats are measured against the rest of the song. Changing this cuts the same shots again.">${ED_LEVELS.map(([k, n]) => `<option value="${k}" ${edLevel() === k ? 'selected' : ''}>Musicality: ${n}</option>`).join('')}</select>
-        <button class="btn sm key" id="edVary" ${e.track_id && e.segs.length ? '' : 'disabled'} title="Cuts the same shots again by the song’s instruments and phrases: slow, steady shots while a voice or melody plays alone, fast cuts where the drums are in, a cut wherever an instrument comes in or drops out, and a change of pace at least every three phrases. Press again for another take. The first time on a song it listens for a few seconds.">♪ Vary the cuts by the instruments</button>
+        <button class="btn sm key" id="edVary" ${e.track_id && e.segs.length ? '' : 'disabled'} title="Lays every photo and video out again on the song (or only the shots you have chosen, first to last), by its instruments and phrases: slow, steady shots while a voice or melody plays alone, quicker where the drums are in. Kept in balance: no clip is chopped into more than three, a chopped shot is followed by one that plays through, some held shots filmed at 60 frames a second go to slow motion, and photos near a run of quick cuts come together there as a burst, one a cut. Photos elsewhere are paced by the song. Press again for another take. The first time on a song it listens for a few seconds.">♪ Vary the cuts by the instruments</button>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
         <button class="btn sm" id="edResolve" title="Saves a folder beside the saved video that opens in DaVinci Resolve (the free version too): the cut with your original files, slow motion and the song, and a script that sorts every file of the trip into bins by day and place. It exports the saved video, so render your changes first.">Export for Resolve</button>
         <button class="btn sm" id="edTimeline" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Timeline file (Resolve, Premiere)</button>
@@ -1320,6 +1321,22 @@ export function install(ctx) {
       e.varied = true;
       localStorage.setItem('iss.edLevel', 'layers');
       ev.currentTarget.disabled = true; ev.currentTarget.textContent = 'Listening to the instruments…';
+      const picked = [...pickOf(e)].map((q) => e.segs.indexOf(q)).sort((x, y) => x - y);
+      if (picked.length >= 2 && e.cutFor === e.track_id && !(e.songUse && e.songUse.track_id === e.track_id)) {      // only the chosen stretch, first chosen shot to last
+        try {
+          const i0 = picked[0], i1 = picked[picked.length - 1], part = e.segs.slice(i0, i1 + 1);
+          const t0 = e.segs.slice(0, i0).reduce((x, q) => x + q.length, 0), len = part.reduce((x, q) => x + q.length, 0);
+          const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody({ ...e, segs: part }).segments, track_id: e.track_id, level: 'layers', fps: outFps(e), variation: e.vary || 0, offset: songAt(e) + t0, total: len } });
+          const labels = Object.fromEntries(part.map((q) => [q.clip_id, q.label]));
+          const fresh = r.segments.map((q) => ({ clip_id: q.clip_id, start: +(+q.start).toFixed(2), length: +(+q.length).toFixed(2), speed: q.speed || 1, label: labels[q.clip_id] || '', words: q.words || [], pin: !!q.pin, ...(q.mute ? { mute: true } : {}), dip: q.dip || 0, rise: q.rise || 0, tone: q.tone || null }));
+          const drift = len - fresh.reduce((x, q) => x + q.length, 0);
+          if (Math.abs(drift) > 0.005 && fresh.length && fresh[fresh.length - 1].length + drift > 0.3) fresh[fresh.length - 1].length = +(fresh[fresh.length - 1].length + drift).toFixed(2);      // the shots after it stay where they were
+          e.segs.splice(i0, part.length, ...fresh); e.pick = new Set(fresh); e.sel = i0; e.draft = r.notes;
+          drawEditor();
+          toast(`Shots ${i0 + 1} to ${i1 + 1} laid out again on their stretch of the song (${plural(fresh.length, 'shot')} now, still chosen); the rest did not move. ${r.notes.slice(1, 4).join('. ')}. Press again for another take, or choose nothing to do the whole video. Undo takes it back.`);
+        } catch (err) { toast(err.message); drawEditor(); }
+        return;
+      }
       await recut(e, e.songUse && e.songUse.track_id === e.track_id ? e.songUse : null);
     };
     if ($('#edLevel')) $('#edLevel').onchange = (ev) => {       // a new musicality: the same shots are cut again straight away
