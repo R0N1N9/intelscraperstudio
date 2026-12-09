@@ -1743,8 +1743,14 @@ def story_plan(sid: int):
 def list_stories():
     with db.session() as con:
         out = db.rows(con.execute("SELECT * FROM stories ORDER BY id DESC"))
+    from . import storage
+    save_root = config.load().get("save_root") or ""
     for s in out:
         s["exists"] = bool(s["path"]) and Path(s["path"]).exists()
+        if s["path"] and not s["exists"] and save_root:     # cleaned off this computer after it was saved to the drive
+            there = Path(save_root) / storage.SAVE_DIR / "Videos" / Path(s["path"]).name
+            s["on_drive"] = str(there)
+            s["drive_here"] = there.is_file()
         plan = s.pop("plan") or {}
         s["unrendered"] = bool(plan.get("unrendered"))
         s["work_at"] = (plan.get("work") or {}).get("saved_at")      # changes saved in the editor, not rendered yet
@@ -2051,6 +2057,52 @@ def export_clip(cid: int, body: ClipExportIn | None = None):
 
 class PathIn(BaseModel):
     path: str
+
+
+
+@app.get("/api/storage")
+def storage_usage():
+    """How much room what the app made takes on this computer, by kind, and how much of it is saved to the drive."""
+    from . import storage
+    return storage.usage()
+
+
+@app.get("/api/storage/drives")
+def storage_drives():
+    """Connected drives a save could go to, each with whether it can (never a drive footage was indexed from)."""
+    from . import storage
+    return {"drives": storage.drives()}
+
+
+class SaveAllIn(BaseModel):
+    folder: str
+
+
+@app.post("/api/storage/save")
+def storage_save(body: SaveAllIn):
+    """Copy everything the app made, and a copy of the library, onto a drive, sorted into folders."""
+    from . import storage
+    try:
+        storage.check_dest(body.folder)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return jobs.submit("zip", "Saving everything to the drive", lambda p: storage.save_all(body.folder, p))
+
+
+class CleanIn(BaseModel):
+    keys: list[str]
+    only_saved: bool = True
+
+
+@app.post("/api/storage/clean")
+def storage_clean(body: CleanIn):
+    """Delete what the app made, by kind, from this computer. Outputs only when saved to the drive, unless only_saved
+    is off. Original footage and footage drives are never touched."""
+    from . import storage
+    try:
+        return storage.clean(body.keys, body.only_saved)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/exports/reveal")

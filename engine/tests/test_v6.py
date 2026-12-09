@@ -556,6 +556,53 @@ def test_cuts_follow_the_instruments_and_phrases_of_a_song(monkeypatch):
     assert len(again["segments"]) <= len(out) + 2 and abs(again["total"] - 100.0) < 0.3
 
 
+def test_storage_saved_to_a_drive_and_cleaned(journey, tmp_path):  # noqa: F811
+    from iss import config, storage
+    cfg = config.load()
+    stories, photos = tmp_path / "Stories", tmp_path / "Photos"
+    for d in (stories / "Trip - Resolve", stories / "Rough cuts", stories / "Ready to upload" / "Trip (3)", photos):
+        d.mkdir(parents=True)
+    (stories / "Trip.mp4").write_bytes(b"v" * 1000)
+    (stories / "Trip.jpg").write_bytes(b"j" * 10)
+    (stories / "Trip - Resolve" / "Trip.fcpxml").write_text("<x/>")
+    (stories / "Rough cuts" / "Trip.xml").write_text("<x/>")
+    (stories / "Ready to upload" / "Trip (3)" / "caption.txt").write_text("hi")
+    (photos / "IMG_1.jpg").write_bytes(b"p" * 50)
+    config.save({"stories_root": str(stories), "photos_root": str(photos)})
+    try:
+        c = TestClient(server.app)
+        u = c.get("/api/storage").json()
+        by = {g["key"]: g for g in u["groups"]}
+        assert by["videos"]["bytes"] == 1010 and by["resolve"]["items"] == 1 and by["timelines"]["items"] == 1 and by["photos"]["bytes"] == 50
+        assert by["library"]["kind"] == "kept" and by["preview"]["kind"] == "cache"
+        drive = tmp_path / "Drive"
+        drive.mkdir()
+        assert c.post("/api/storage/save", json={"folder": str(stories)}).status_code == 400       # never into its own folders
+        assert c.post("/api/storage/save", json={"folder": str(tmp_path / "nope")}).status_code == 400
+        with db.session() as con:
+            src = con.execute("SELECT source_root FROM clips WHERE source_root IS NOT NULL LIMIT 1").fetchone()
+        if src:
+            assert c.post("/api/storage/save", json={"folder": src[0]}).status_code == 400          # never onto a footage drive
+        got = storage.save_all(str(drive))
+        top = drive / storage.SAVE_DIR
+        assert (top / "Videos" / "Trip.mp4").stat().st_size == 1000 and (top / "Resolve" / "Trip - Resolve" / "Trip.fcpxml").exists()
+        assert (top / "Timelines" / "Rough cuts" / "Trip.xml").exists() and (top / "Ready to upload" / "Trip (3)" / "caption.txt").exists()
+        assert (top / "Photos" / "IMG_1.jpg").exists() and list((top / "Library").glob("library *.db")) and got["copied"] == 6
+        assert storage.save_all(str(drive))["copied"] == 0                                         # again: nothing new
+        (stories / "New.mp4").write_bytes(b"n" * 5)                                                 # made after the save
+        by = {g["key"]: g for g in c.get("/api/storage").json()["groups"]}
+        assert by["videos"]["saved_items"] == 2 and by["videos"]["items"] == 3
+        r = c.post("/api/storage/clean", json={"keys": ["videos", "resolve"]}).json()
+        assert r["removed"] == 3 and r["kept"] == 1 and (stories / "New.mp4").exists() and not (stories / "Trip.mp4").exists()
+        assert (top / "Videos" / "Trip.mp4").exists()                                               # the drive keeps its copy
+        assert c.post("/api/storage/clean", json={"keys": ["library"]}).status_code == 400
+        pv = config.cache_dir("preview") / "x.mp4"
+        pv.write_bytes(b"x" * 10)
+        assert c.post("/api/storage/clean", json={"keys": ["preview"]}).json()["freed"] >= 10 and not pv.exists()
+    finally:
+        config.save({"stories_root": cfg["stories_root"], "photos_root": cfg["photos_root"], "save_root": cfg.get("save_root", "")})
+
+
 def test_sound_effects_after_the_end_are_left_out():
     from iss import sfx
     key = sfx.library()[0]["key"]

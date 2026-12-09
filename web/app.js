@@ -1961,7 +1961,7 @@ render.stories = () => {
   for (const id of [...state.smarked]) if (!made.some((s) => s.id === id)) state.smarked.delete(id);
   const cards = made.map((s) => `
     <div class="panel story ${state.smarked.has(s.id) ? 'marked' : ''}" data-scard="${s.id}">
-      <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.work_at && s.exists ? `<a class="work-badge" href="#editor/${s.id}" title="Changes saved in the editor ${new Date(s.work_at).toLocaleString()}, not rendered yet: open it to carry on, or Render">✎ Changes not rendered</a>` : ''}${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : s.unrendered ? `<a class="ph" href="#editor/${s.id}" style="text-decoration:none">Laid out, not rendered yet. Open it in the editor and press Render.</a>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
+      <div class="frame r${(s.aspect || '16:9').replace(':', 'x')}">${s.work_at && s.exists ? `<a class="work-badge" href="#editor/${s.id}" title="Changes saved in the editor ${new Date(s.work_at).toLocaleString()}, not rendered yet: open it to carry on, or Render">✎ Changes not rendered</a>` : ''}${s.exists ? `<video preload="metadata" playsinline controls src="/api/stories/${s.id}/video#t=0.5" data-vid="${s.id}"></video>` : s.unrendered ? `<a class="ph" href="#editor/${s.id}" style="text-decoration:none">Laid out, not rendered yet. Open it in the editor and press Render.</a>` : s.on_drive ? `<div class="ph">${s.drive_here ? 'Saved on your drive and cleaned off this computer' : 'Saved on your drive, which is not connected'}: <span class="mono" style="font-size:11px;word-break:break-all">${esc(s.on_drive)}</span></div>` : '<div class="ph">The video file was moved or deleted</div>'}</div>
       <div class="body">
         <div class="row-sw"><b>${esc(s.title)}</b><span style="display:flex;gap:8px;align-items:center"><span class="chip info" title="${s.made_of === 'both' ? `${plural(s.videos, 'clip')} and ${plural(s.photos, 'photo')}` : ''}">${KINDS[s.made_of] || ''}</span><span class="chip ${s.mode === 'mine' ? 'amber' : ''}">${s.mode === 'mine' ? 'My style' : 'Recommended'}</span><span class="mono dim" style="font-size:12px">${fmtDur(s.duration)}</span></span></div>
         <div class="dim" style="font-size:12px">${plural(s.clips, 'clip')} · ${plural(s.scenes.length, 'scene')}${s.track ? ` · ♪ ${esc(s.track)}` : ''}</div>
@@ -2664,6 +2664,7 @@ render.settings = () => {
       </div>
       <div><button class="btn primary" id="saveSettings">Save settings</button></div>
     </div>
+    <div class="panel pad stack" style="max-width:760px" id="stoBox"><h2>Save and clean up what the app made</h2><div id="stoBody" class="stack dim">Measuring…</div></div>
     <div class="panel pad stack" style="max-width:760px"><h2>System</h2>
       <dl class="kv"><dt>FFmpeg</dt><dd>${state.status?.ffmpeg ? 'Installed' : 'Missing. Install with: winget install Gyan.FFmpeg'}</dd>
       <dt>GPU</dt><dd>${esc(state.status?.gpu?.name || 'No NVIDIA GPU detected')}</dd>
@@ -2675,6 +2676,7 @@ render.settings = () => {
       <dt>Version</dt><dd>${esc(state.status?.version || '')}</dd></dl></div>`;
   $$('.switch', v).forEach((s) => (s.onclick = () => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true')));
   mixWire('stMix');
+  drawStorage();
   $$('[data-browse]', v).forEach((b) => (b.onclick = async () => { const p = await pickFolder('Choose a folder'); if (p) $('#' + b.dataset.browse).value = p; }));
   api('/moves').then((m) => {
     const el = $('#movesWait'); if (!el || !m.waiting) return;
@@ -2689,6 +2691,70 @@ render.settings = () => {
     } catch (e) { toast(e.message); }
   };
 };
+
+// ------------------------------------------------------------ settings: save what the app made to a drive, see the room it takes, clean up
+async function drawStorage() {
+  const box = $('#stoBody');
+  if (!box) return;
+  let u, dr;
+  try { [u, dr] = await Promise.all([api('/storage'), api('/storage/drives')]); } catch (e) { box.textContent = e.message; return; }
+  if (!$('#stoBody')) return;
+  const st = (state.sto ||= { pick: new Set(['preview', 'render', 'sfx', 'dropped']), only: true, dest: '' });
+  const drives = dr.drives;
+  if (!st.dest) st.dest = u.save_root || drives.find((d) => d.ok)?.path || '';
+  const outs = u.groups.filter((g) => g.kind === 'output'), caches = u.groups.filter((g) => g.kind === 'cache'), kept = u.groups.filter((g) => g.kind === 'kept');
+  const sum = (gs) => gs.reduce((a, g) => a + g.bytes, 0);
+  const unsaved = outs.reduce((a, g) => a + g.bytes - g.saved_bytes, 0);
+  const savedSay = (g) => !g.items ? '<span class="dim">nothing</span>' : !u.save_ok ? '<span class="dim">not saved to a drive</span>' : g.saved_items === g.items ? '<span class="sto-ok">✓ all on the drive</span>' : `${g.saved_items} of ${g.items} on the drive`;
+  const row = (g, can) => `<tr class="${can ? '' : 'dim'}"><td>${can ? `<input type="checkbox" data-sto="${g.key}" ${st.pick.has(g.key) && g.bytes ? 'checked' : ''} ${g.bytes ? '' : 'disabled'} aria-label="${esc(g.name)}">` : ''}</td><td>${esc(g.name)}${g.note ? `<br><span class="dim" style="font-size:11.5px">${esc(g.note)}</span>` : ''}</td><td class="mono" style="text-align:right">${g.bytes ? fmtBytes(g.bytes) : '<span class="dim">empty</span>'}</td><td style="font-size:12px">${g.kind === 'output' ? savedSay(g) : g.kind === 'cache' ? 'made again' : 'kept'}</td></tr>`;
+  const chosen = u.groups.filter((g) => st.pick.has(g.key));
+  const freeable = chosen.reduce((a, g) => a + (g.kind === 'output' && st.only ? g.saved_bytes : g.bytes), 0);
+  const destOk = drives.find((d) => d.path === st.dest);
+  box.innerHTML = `
+    <div class="stack" style="gap:8px">
+      <b style="font-size:13.5px">Save everything to a drive</b>
+      <span class="dim" style="font-size:12.5px">Copies the finished videos, Resolve folders, timeline files, upload kits, exports, exported photos, and a copy of the library (every edit, rendered or not) into one folder, <span class="mono">${esc(u.save_root ? u.save_root.replace(/[\\/]+$/, '') : '…')}/IntelScraperStudio</span>, sorted by kind. Nothing here is moved or deleted; saving again copies only what is new. A drive footage was indexed from is never written to.</span>
+      <div class="row-in" style="flex-wrap:wrap;gap:6px"><select class="input" id="stoDest" style="max-width:420px" aria-label="Drive to save to">
+        ${drives.map((d) => `<option value="${esc(d.path)}" ${d.path === st.dest ? 'selected' : ''} ${d.ok ? '' : 'disabled'}>${esc(d.label || d.path)} (${esc(d.path)}) · ${fmtBytes(d.free)} free${d.ok ? '' : ' · footage is indexed from it'}</option>`).join('')}
+        ${st.dest && !destOk ? `<option value="${esc(st.dest)}" selected>${esc(st.dest)}</option>` : ''}
+        ${!drives.length && !st.dest ? '<option value="">No drive is connected</option>' : ''}</select>
+        <button class="btn" id="stoBrowse">Other folder…</button>
+        <button class="btn primary" id="stoSave" ${st.dest ? '' : 'disabled'}>Save everything to this drive</button></div>
+      <span class="dim" style="font-size:12px">${u.save_ok ? (unsaved ? `${fmtBytes(unsaved)} made here is not on the drive yet.` : 'Everything made here is on the drive.') : u.save_root ? 'The drive saved to last is not connected.' : 'Nothing saved to a drive yet.'}${drives.some((d) => !d.ok) ? ' Drives footage was indexed from are listed but cannot be chosen.' : ''}</span>
+    </div>
+    <div class="sep"></div>
+    <div class="row-sw"><b style="font-size:13.5px">On this computer: ${fmtBytes(u.total)}</b><span class="dim" style="font-size:12.5px">${u.disk ? `${fmtBytes(u.disk.free)} free of ${fmtBytes(u.disk.total)} on this drive` : ''}</span></div>
+    <table class="sto-tab"><thead><tr><th></th><th>What</th><th style="text-align:right">Size</th><th>On the drive</th></tr></thead><tbody>
+      <tr class="sto-h"><td colspan="4">Made by the app (${fmtBytes(sum(outs))})</td></tr>${outs.map((g) => row(g, true)).join('')}
+      <tr class="sto-h"><td colspan="4">Made again when needed (${fmtBytes(sum(caches))})</td></tr>${caches.map((g) => row(g, true)).join('')}
+      <tr class="sto-h"><td colspan="4">Kept: the app needs these (${fmtBytes(sum(kept))})</td></tr>${kept.map((g) => row(g, false)).join('')}
+    </tbody></table>
+    <div class="row-in" style="flex-wrap:wrap;gap:10px;align-items:center">
+      <label class="fd-check" title="Finished videos, Resolve folders and the rest are deleted here only when the same file is on the drive, the same size"><input type="checkbox" id="stoOnly" ${st.only ? 'checked' : ''}> Only what is saved to the drive</label>
+      <button class="btn danger" id="stoClean" ${freeable ? '' : 'disabled'}>Delete the ticked ones here (${fmtBytes(freeable)})</button>
+      <button class="btn ghost sm" id="stoAgain">Measure again</button></div>
+    <span class="dim" style="font-size:12px">Your original footage is never in these folders and is never deleted. A video cleaned off this computer stays on the drive; its card says where.</span>`;
+  $$('[data-sto]', box).forEach((c) => (c.onchange = () => { c.checked ? st.pick.add(c.dataset.sto) : st.pick.delete(c.dataset.sto); drawStorage(); }));
+  $('#stoOnly').onchange = (ev) => { st.only = ev.target.checked; drawStorage(); };
+  $('#stoDest').onchange = (ev) => { st.dest = ev.target.value; drawStorage(); };
+  $('#stoAgain').onclick = () => { box.innerHTML = 'Measuring…'; drawStorage(); };
+  $('#stoBrowse').onclick = async () => { const p = await pickFolder('Save everything to', 'Choose a drive or folder. Not one footage was indexed from.'); if (p) { st.dest = p; drawStorage(); } };
+  $('#stoSave').onclick = async (ev) => {
+    ev.target.disabled = true;
+    try { await api('/storage/save', { method: 'POST', body: { folder: st.dest } }); toast('Saving everything to the drive. Only what is new is copied.'); pollJobs(true); }
+    catch (e) { toast(e.message); ev.target.disabled = false; }
+  };
+  $('#stoClean').onclick = async () => {
+    const what = chosen.filter((g) => g.bytes).map((g) => `• ${g.name}: ${fmtBytes(g.kind === 'output' && st.only ? g.saved_bytes : g.bytes)}`).join('\n');
+    if (!confirm(`Delete these from this computer?\n\n${what}\n\n${st.only ? 'Only files that are on the drive are deleted.' : 'Files that are not on the drive are deleted too and cannot be brought back.'}`)) return;
+    try {
+      const r = await api('/storage/clean', { method: 'POST', body: { keys: [...st.pick], only_saved: st.only } });
+      toast(`${fmtBytes(r.freed)} freed (${plural(r.removed, 'item')} deleted)${r.kept ? `; ${plural(r.kept, 'item')} kept${st.only ? ' because not on the drive yet' : ''}` : ''}.${r.notes.length ? ' ' + r.notes.join('. ') + '.' : ''}`);
+      await refreshStories().catch(() => {});
+      drawStorage();
+    } catch (e) { toast(e.message); }
+  };
+}
 
 // ------------------------------------------------------------ quit and restart
 function curtain(html) {

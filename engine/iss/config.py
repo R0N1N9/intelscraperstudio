@@ -103,6 +103,7 @@ def _defaults() -> dict:
         "story_sfx": False,
         "story_speed": False,   # slow motion and speed-ups where a shot suits them, in automatic cuts
         "sfx_root": "",
+        "save_root": "",            # the drive or folder "Save everything to a drive" copies into; empty = not chosen yet
         "soundify_folder": "",  # the Soundify folder last read, so the list of doubled songs can be written there
         # Within a shoot, a break this long (minutes) or a move of ~500 m starts a new scene.
         "scene_gap_minutes": 20,

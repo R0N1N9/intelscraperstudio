@@ -831,3 +831,13 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .ed-fx.late{opacity:.5}
 .ed-fx-late{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:6px 8px;border:1px solid var(--accent);border-radius:8px;margin-bottom:6px}
 .ed-fx-late span{flex:1}
+
+/* settings: what the app made */
+.sto-tab{width:100%;border-collapse:collapse;font-size:13px}
+.sto-tab td,.sto-tab th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.sto-tab th{font-weight:500;color:var(--mute);font-size:12px}
+.sto-tab .sto-h td{color:var(--mute);font-size:12px;padding-top:12px;border-bottom:0}
+.sto-ok{color:#46a758}
+#stoBody{color:var(--fg)}
+.sto-tab td.mono{white-space:nowrap}
+.sto-tab td:last-child{white-space:nowrap}
