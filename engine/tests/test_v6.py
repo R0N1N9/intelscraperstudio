@@ -491,6 +491,19 @@ def test_the_same_shots_fitted_to_a_chosen_stretch_of_the_song():
     assert abs(whole["total"] - 100.0) < 0.3                                # never past the end of the song
 
 
+def test_the_finest_points_of_a_song_are_its_builds_and_its_top(monkeypatch):
+    from iss import shape
+    song = _song()
+    monkeypatch.setattr(shape, "parts", lambda s, n=None: [{"kind": "intro", "a": 0, "b": 48}, {"kind": "drop", "a": 48, "b": 96}, {"kind": "breakdown", "a": 96, "b": 128}, {"kind": "drop", "a": 128, "b": 200}])
+    got = cuts.peaks(song, 0.0, 100.0)
+    builds = [s for s in got["spans"] if s["kind"] == "build"]
+    assert [round(s["start"], 1) for s in builds] == [22.0, 62.0] and all(abs(s["end"] - s["start"] - 2.0) < 0.05 for s in builds)
+    assert any(s["kind"] == "peak" and abs(s["start"] - 24.0) < 0.05 for s in got["spans"])     # the top of the first drop
+    assert not any(s["start"] >= 48.0 and s["end"] <= 62.0 for s in got["spans"])               # never the breakdown
+    late = cuts.peaks(song, 20.0, 10.0)                                                        # in the video's time
+    assert all(0 <= s["start"] < s["end"] <= 10.0 for s in late["spans"]) and late["spans"][0]["kind"] == "build" and abs(late["spans"][0]["start"] - 2.0) < 0.05
+
+
 def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811
     import numpy as np
     from iss import trip

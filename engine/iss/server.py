@@ -2355,6 +2355,19 @@ def story_song_parts(story_id: int, body: PartsIn):
             "drops": [p["start"] for p in parts if p["kind"] == "drop" and p["start"] > 0.5]}
 
 
+@app.post("/api/stories/{story_id}/peaks")
+def story_peaks(story_id: int, body: PartsIn):
+    """Where the song under the video is at its finest, in the video's own time: the builds into its drops and the
+    top of the song, for cutting finer there and nowhere else."""
+    t = story.pick_track(0, body.track_id)
+    if not t:
+        raise HTTPException(404, "No such song")
+    try:
+        return cuts_lib.peaks(t, body.offset, body.total)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class WalkIn(BaseModel):
     sets: list[list[int]]       # photos taken in a row, each set in the order taken
 

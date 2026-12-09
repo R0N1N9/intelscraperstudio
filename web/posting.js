@@ -667,14 +667,15 @@ export function install(ctx) {
     toast(n ? `“${e.title.trim()}” comes in large in the middle of the picture after 32 counts${songAt(e) > 0.5 ? ' of the song as this video plays it' : ' of the song'}, and stays for 8${n > 1 ? `, across ${plural(n, 'shot')}` : ''}. Its font and colour are the ones in Settings. Press the button again to take it off.` : 'There was no room for the title on the shots there.');
   }
   // ---- cut finer: the chosen shots (or all of them) cut again on a tighter pattern of the song
-  const FINER = [['sync', 'Syncopated: off the beat', 'a cut after a beat and a half, another a beat and a half on, then the bar (3-3-2)'], ['beat', 'On every beat', 'a cut on each beat'], ['half', 'On every half-beat', 'two cuts a beat: very quick']];
+  const FINER = [['peaks', 'At the song’s high points', 'only where it builds into a drop (half-beats) and at its top (every beat)'], ['peaks-photo', 'At the high points, with photos', 'the quick cuts there are photos from around that moment'], ['peaks-video', 'At the high points, with video', 'the quick cuts there are other video clips from around that moment, muted'],
+    ['sync', 'Syncopated: off the beat', 'a cut after a beat and a half, another a beat and a half on, then the bar (3-3-2)'], ['beat', 'On every beat', 'a cut on each beat'], ['half', 'On every half-beat', 'two cuts a beat: very quick']];
   const FINER_MIN = 0.2;      // seconds: no piece shorter
   function finerMenu(e, x, y) {
     menuOff();
     const m = document.createElement('div');
     m.id = 'edMenu'; m.className = 'ed-menu panel'; m.setAttribute('role', 'menu');
     const n = pickOf(e).size;
-    m.innerHTML = `<b>Cut finer · ${n ? `the ${plural(n, 'chosen shot')}` : 'every shot (choose some on the strip to cut only those)'}</b>` + FINER.map(([k, name, say]) => `<button role="menuitem" data-finer="${k}"><span>${name}</span><small class="dim">${say}</small></button>`).join('');
+    m.innerHTML = `<b>Cut finer · ${n ? `the ${plural(n, 'chosen shot')}` : 'every shot (choose some on the strip to cut only those)'}</b>` + FINER.map(([k, name, say]) => `${k === 'sync' ? '<hr>' : ''}<button role="menuitem" data-finer="${k}"><span>${name}</span><small class="dim">${say}</small></button>`).join('');
     document.body.append(m);
     const r = m.getBoundingClientRect();
     m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`; m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
@@ -687,8 +688,14 @@ export function install(ctx) {
     const bt = song.beats || [];
     if (bt.length < 4) { toast('This stretch of the song has too few beats to cut on.'); return; }
     const at = (p) => { const i = Math.min(Math.floor(p), bt.length - 1); return i + 1 < bt.length ? bt[i] + (bt[i + 1] - bt[i]) * (p - i) : bt[i] + (p - i) * song.period; };
-    let grid = [];
-    if (way === 'sync') { for (let b = ((4 - (song.first % 4)) % 4) - 4; b < bt.length; b += 4) for (const o of [0, 1.5, 3]) if (b + o >= 0 && b + o <= bt.length - 1) grid.push(at(b + o)); }      // bars counted on the song itself
+    const [base, fill] = way.split('-');      // fill: the quick cuts are other photos, or other video clips
+    let grid = [], peaks = null;
+    if (base === 'peaks') {
+      peaks = await api(`/stories/${e.id}/peaks`, { method: 'POST', body: { track_id: e.track_id, offset: songAt(e), total } });
+      if (!peaks.spans.length) { toast('This stretch of the song has no build into a drop and no high point to cut finer at. Try On every beat, or take more of the song on the song bar.'); return; }
+      for (const sp of peaks.spans) for (let p = 0; p <= bt.length - 1; p += sp.kind === 'build' ? 0.5 : 1) { const g = at(p); if (g >= sp.start - 0.02 && g < sp.end - 0.02) grid.push(g); }
+      grid.sort((x, y) => x - y);
+    } else if (way === 'sync') { for (let b = ((4 - (song.first % 4)) % 4) - 4; b < bt.length; b += 4) for (const o of [0, 1.5, 3]) if (b + o >= 0 && b + o <= bt.length - 1) grid.push(at(b + o)); }      // bars counted on the song itself
     else if (way === 'half') for (let p = 0; p <= bt.length - 1; p += 0.5) grid.push(at(p));
     else grid = bt.slice();
     grid = grid.filter((g, k) => !k || g - grid[k - 1] >= FINER_MIN);
@@ -697,15 +704,18 @@ export function install(ctx) {
     const r2 = (x) => Math.round(x * 100) / 100;
     const out = [], pick = new Set();
     const taken = new Set(e.segs.map((s) => s.clip_id));
-    let nearPool = null;
-    const photoNear = (c) => {      // the unused photo taken closest in time to this one, no more than 1 to 3 of a cluster
-      nearPool ||= thinPhotos(e, (e.win?.clips || []).filter((x) => x.kind === 'photo' && x.usable && x.final !== 'reject' && !taken.has(x.id)));
+    const nearPool = {};
+    const photoNear = (c, kind = 'photo') => {      // the unused photo (or video clip) taken closest in time to this one; no more than 1 to 3 photos of a cluster
+      const all = (e.win?.clips || []).filter((x) => x.kind === kind && x.usable && x.final !== 'reject' && !taken.has(x.id) && (kind !== 'video' || (x.duration || 0) >= 0.8));
+      nearPool[kind] ||= kind === 'photo' ? thinPhotos(e, all) : all;
+      const tc = tOf(c), d = (x) => (Number.isFinite(tc) && Number.isFinite(tOf(x)) ? Math.abs(tOf(x) - tc) : 1e15 - (x.score || 0));
       let best = null;
-      for (const x of nearPool) if (!taken.has(x.id) && (!best || Math.abs(tOf(x) - tOf(c)) < Math.abs(tOf(best) - tOf(c)))) best = x;
+      for (const x of nearPool[kind]) if (!taken.has(x.id) && (!best || d(x) < d(best))) best = x;
       if (best) { taken.add(best.id); e.byId[best.id] = e.byId[best.id] || best; if (!e.clips.some((x) => x.id === best.id)) e.clips.push(best); }
       return best;
     };
     let t = 0, i = 0, moved = 0, added = 0, stuck = 0, photos = 0, noPhoto = 0;
+    let fills = 0;
     while (i < e.segs.length) {
       if (!want(e.segs[i])) { t += e.segs[i].length; out.push(e.segs[i]); i += 1; continue; }
       let j = i; while (j + 1 < e.segs.length && want(e.segs[j + 1])) j += 1;
@@ -714,7 +724,7 @@ export function install(ctx) {
       const t0 = old[0], t1 = old[old.length - 1];
       const inside = grid.filter((g) => g > t0 + FINER_MIN && g < t1 - FINER_MIN);
       // 1. the cuts between the shots move onto the pattern, in order, none sharing a place
-      let edges = old.slice(), ok = true, last = -1;
+      let edges = old.slice(), ok = !peaks, last = -1;      // at the high points only the cuts there change: the others stay
       for (let k = 1; k < run.length && ok; k += 1) {
         const hi = inside.length - (run.length - 1 - k) - 1;
         let best = -1;
@@ -728,17 +738,20 @@ export function install(ctx) {
       run.forEach((s, k) => {
         const c = e.byId[s.clip_id], sp = s.speed || 1, a = edges[k], b = edges[k + 1], len = b - a;
         let start = c?.kind === 'video' ? Math.max(0, Math.min(s.start || 0, (c.duration || 0) - len * sp)) : s.start || 0;
-        if (c?.kind === 'photo') {      // a photo cannot be cut in two: the pieces after the first are other photos from around then
+        if (c?.kind === 'photo' || fill) {      // a photo cannot be cut in two, and with photos or video asked for: the pieces after the first are other files from around then
+          const kindOf = fill || 'photo';
           const pts = [a];
           const more = [];
-          for (const g of inside.filter((q) => q > a + FINER_MIN && q < b - FINER_MIN)) { const x = photoNear(c); if (!x) { noPhoto += 1; break; } more.push(x); pts.push(g); }
+          for (const g of inside.filter((q) => q > a + FINER_MIN && q < b - FINER_MIN)) { const x = photoNear(c, kindOf); if (!x) { noPhoto += 1; break; } more.push(x); pts.push(g); }
           pts.push(b);
-          const shown = [c, ...more].sort((x, y) => tOf(x) - tOf(y));
+          const shown = c?.kind === kindOf ? [c, ...more].sort((x, y) => tOf(x) - tOf(y)) : [c, ...more.sort((x, y) => tOf(x) - tOf(y))];
           for (let q = 0; q + 1 < pts.length; q += 1) {
-            const x = { ...s, clip_id: shown[q].id, start: 0, length: +(r2(pts[q + 1] - t0) - r2(pts[q] - t0)).toFixed(2), words: q ? [] : s.words, ...(shown[q] === c ? {} : { fresh: true }) };
+            const f = shown[q], len2 = +(r2(pts[q + 1] - t0) - r2(pts[q] - t0)).toFixed(2);
+            const x = f === c ? { ...s, start: c.kind === 'video' ? +start.toFixed(2) : 0, length: len2, words: q ? [] : s.words }
+              : { clip_id: f.id, start: clipIn(f, len2), length: len2, speed: 1, label: s.label, fresh: true, ...(f.kind === 'video' ? { mute: true } : {}) };
             out.push(x); if (picked.has(s)) pick.add(x);
           }
-          photos += more.length;
+          if (kindOf === 'photo') photos += more.length; else fills += more.length;
           return;
         }
         const cutsIn = c?.kind === 'video' ? inside.filter((g) => g > a + FINER_MIN && g < b - FINER_MIN) : [];
@@ -762,12 +775,13 @@ export function install(ctx) {
       });
       t = t1; i = j + 1;
     }
-    if (!moved && !added && !photos) { toast(`Nothing to cut finer here${stuck ? ': the video shots have no film left to jump forward in' : noPhoto ? ': there is no unused photo from around this time to cut to. Drag an end of the time bar, or press Wider, to reach more' : ': the cuts are already on this pattern'}. Choose a longer stretch, or shots with more film.`); return; }
+    if (!moved && !added && !photos && !fills) { toast(`Nothing to cut finer here${stuck ? ': the video shots have no film left to jump forward in' : noPhoto ? `: there is no unused ${fill === 'video' ? 'video clip' : 'photo'} from around this time to cut to. Drag an end of the time bar, or press Wider, to reach more` : ': the cuts are already on this pattern'}. Choose a longer stretch, or shots with more film.`); return; }
     const selWas = e.segs[e.sel];
     e.segs = out; e.pick = pick; e.sel = Math.max(0, out.findIndex((x) => x.clip_id === selWas?.clip_id));
     drawEditor();
-    const name = { sync: 'the syncopated pattern (a beat and a half, a beat and a half, a beat)', beat: 'every beat', half: 'every half-beat' }[way];
-    toast(`${[added ? `${plural(added, 'new cut')} inside the video shots` : '', photos ? `${plural(photos, 'more photo')} from around the same time cut in` : '', moved ? `${plural(moved, 'cut')} moved` : ''].filter(Boolean).join(', ')} onto ${name} at ${Math.round(song.bpm)} BPM. The stretch is as long as it was.${stuck ? ` ${plural(stuck, 'shot')} had no film left to jump forward in and stayed whole.` : ''}${noPhoto ? ' There were not enough unused photos from around this time for every cut: reach further on the time bar for more.' : ''} Undo takes it back.`);
+    const nb = peaks ? peaks.spans.filter((x) => x.kind === 'build').length : 0, np = peaks ? peaks.spans.length - nb : 0;
+    const name = peaks ? `the song’s high points (${[nb ? `${plural(nb, 'build')} into a drop, on the half-beat` : '', np ? `${plural(np, 'peak')}, on every beat` : ''].filter(Boolean).join('; ')})` : { sync: 'the syncopated pattern (a beat and a half, a beat and a half, a beat)', beat: 'every beat', half: 'every half-beat' }[way];
+    toast(`${[added ? `${plural(added, 'new cut')} inside the video shots` : '', photos ? `${plural(photos, 'more photo')} from around the same time cut in` : '', fills ? `${plural(fills, 'more video clip')} from around the same time cut in (muted)` : '', moved ? `${plural(moved, 'cut')} moved` : ''].filter(Boolean).join(', ')} onto ${name} at ${Math.round(song.bpm)} BPM.${peaks ? ' Everywhere else the cuts are as they were.' : ''} The stretch is as long as it was.${stuck ? ` ${plural(stuck, 'shot')} had no film left to jump forward in and stayed whole.` : ''}${noPhoto ? ` There were not enough unused ${fill === 'video' ? 'video clips' : 'photos'} from around this time for every cut: reach further on the time bar for more.` : ''} Undo takes it back.`);
   }
   const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
   // Where More scenes looks: inside the chosen time unless told otherwise. The first and last shot are those of the video as it stands.

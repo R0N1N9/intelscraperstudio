@@ -211,6 +211,42 @@ def intro(track: dict, offset: float = 0.0, counts: int = INTRO_COUNTS, to_drop:
             "bpm": round(60.0 / period, 1), "counts": counts, "to": "start"}
 
 
+# ---------------------------------------------------------------- the song at its finest
+
+def peaks(track: dict, offset: float = 0.0, total: float = 0.0) -> dict:
+    """Where the song is at its finest, in the video's own time: the four beats that build into each drop ("build",
+    cut on the half-beat) and the eight-beat phrases at the top of the song ("peak", cut on every beat). A song with
+    no such top is read by its fullest phrases instead. {"spans": [{"start", "end", "kind"}], "bpm", "period"}."""
+    song = shape.of_track(track)
+    beats = song["beats"]
+    n = len(beats)
+    if n < 8:
+        raise ValueError("This song has no beat to find its high points by")
+    period = (beats[-1] - beats[0]) / (n - 1)
+    parts = shape.parts(song, n)
+    tiers, _ = _phrases(song, parts, period)
+    cells = [(p["a"] + 8 * k, min(p["b"], p["a"] + 8 * k + 8), t) for pi, p in enumerate(parts) for k, t in enumerate(tiers.get(pi, []))]
+    top = max((t for _, _, t in cells), default=0)
+    raw = [(a, b, "peak") for a, b, t in cells if t == top and top >= 2]
+    raw += [(p["a"] - 4, p["a"], "build") for p in parts if p["kind"] == "drop" and p["a"] >= 4]
+    lo, hi = float(offset or 0), float(offset or 0) + max(0.0, float(total or 0)) if total else float(beats[-1])
+    spans: list[dict] = []
+    for a, b, kind in sorted(raw):
+        x, y = max(_time(beats, a), lo), min(_time(beats, b), hi)
+        if y - x < period * 0.9:
+            continue
+        x, y = round(x - lo, 3), round(y - lo, 3)
+        if spans and spans[-1]["kind"] == kind and x <= spans[-1]["end"] + 0.05:
+            spans[-1]["end"] = max(spans[-1]["end"], y)
+        elif spans and x < spans[-1]["end"]:        # a build overlapping a peak: the build keeps its four beats
+            spans[-1]["end"] = x if kind == "build" else spans[-1]["end"]
+            spans.append({"start": x if kind == "build" else spans[-1]["end"], "end": y, "kind": kind})
+        else:
+            spans.append({"start": x, "end": y, "kind": kind})
+    spans = [s for s in spans if s["end"] - s["start"] >= period * 0.9]
+    return {"spans": spans, "bpm": round(60.0 / period, 1), "period": round(period, 4)}
+
+
 # ---------------------------------------------------------------- slow motion, sprinkled
 
 SPRINKLE_SHARE = 3      # about one in this many of the shots that can be slowed smoothly is
