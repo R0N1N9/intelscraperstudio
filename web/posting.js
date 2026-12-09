@@ -957,6 +957,101 @@ export function install(ctx) {
     drawEditor();
     toast(n ? `${plural(n, 'shot')} now ${v === 'slow' ? 'in smooth slow motion' : speedSay(v)}. Slowed shots play without the camera's sound.` : 'None of those can be slowed smoothly: they were filmed at the video’s own frame rate. Right-click for 2× slower with blended frames.');
   }
+  // ---- how many counts (beats of the song) a shot lasts
+  const COUNTS = [1, 2, 4, 8, 16];
+  const beatOf = (e) => { const t = state.tracks.find((x) => x.id === e.track_id); return t && t.bpm > 30 ? { sec: 60 / t.bpm, bpm: Math.round(t.bpm) } : { sec: 0.5, bpm: 0 }; };
+  // Each chosen shot lasts `each` counts, or `together` counts are shared out over them (in whole counts where they can be).
+  // The shots after move with them by whole counts, so cuts that were on the beat stay on it.
+  function setCounts(e, list, each, together) {
+    const b = beatOf(e), shots = e.segs.filter((q) => list.includes(q));
+    if (!shots.length) return;
+    let per = shots.map(() => each);
+    if (together) {
+      const base = Math.floor(together / shots.length), rest = together - base * shots.length;
+      per = base >= 1 ? shots.map((_, k) => base + (k < rest ? 1 : 0)) : shots.map(() => together / shots.length);      // fewer counts than shots: half-counts
+    }
+    let slowed = 0, short = 0;
+    shots.forEach((s, k) => {
+      const len = +(per[k] * b.sec).toFixed(3), c = e.byId[s.clip_id];
+      if (c?.kind === 'video' && c.duration > 0) {
+        let sp = s.speed || 1;
+        if (len * sp > c.duration) {            // the clip is too short at this speed: slowed to fill, never below a quarter
+          const want = Math.max(0.25, +(c.duration / len).toFixed(3));
+          if (want < sp) { sp = want; slowed += 1; }
+        }
+        if (len * sp > c.duration) short += 1;
+        s.speed = sp;
+        s.start = +Math.max(0, Math.min(s.start || 0, c.duration - len * sp)).toFixed(2);
+        s.length = +Math.min(len, c.duration / sp).toFixed(3);
+      } else s.length = len;
+    });
+    const say = together ? `${plural(shots.length, 'shot')} now share ${plural(together, 'count')} (${per.every((x) => x === per[0]) ? `${+per[0].toFixed(2)} each` : per.map((x) => +x.toFixed(2)).join(', ')})` : shots.length > 1 ? `${plural(shots.length, 'shot')} now last ${plural(each, 'count')} each` : `The shot now lasts ${plural(each, 'count')}`;
+    drawEditor();
+    toast(`${say}, ${fmtDur(shots.reduce((a, s) => a + s.length, 0))}${b.bpm ? ` at ${b.bpm} BPM` : ' (no song under the video, so a count is half a second)'}. The shots after them moved by whole counts, so they stay on the beat.${slowed ? ` ${plural(slowed, 'clip')} too short for that slowed to fill it.` : ''}${short ? ` ${plural(short, 'clip')} too short even slowed: ${short === 1 ? 'it ends' : 'they end'} early.` : ''} Undo takes it back.`);
+  }
+  function countsMenu(e, list, x, y) {
+    menuOff();
+    const b = beatOf(e), m = document.createElement('div');
+    m.id = 'edMenu'; m.className = 'ed-menu panel'; m.setAttribute('role', 'menu');
+    const it = (k, label, note = '') => `<button role="menuitem" data-c="${k}"><span>${label}</span>${note ? `<small class="dim">${note}</small>` : ''}</button>`;
+    const n = list.length;
+    m.innerHTML = `<b>${n > 1 ? `${plural(n, 'shot')}: how many counts` : 'How many counts'}</b>
+      ${COUNTS.map((c) => it('e' + c, n > 1 ? `Each ${plural(c, 'count')}` : plural(c, 'count'), fmtDur(c * b.sec * n))).join('')}
+      ${n > 1 ? `<hr>${[4, 8, 16, 32, 64, 128].filter((c) => c >= n / 2).slice(0, 4).map((c) => it('t' + c, `${c} counts between them`, `about ${+(c / n).toFixed(1)} each, ${fmtDur(c * b.sec)}`)).join('')}` : ''}
+      <hr><label class="ed-menu-own"><span>Or</span><input class="input sm" type="number" min="0.5" max="64" step="0.5" id="edCountsOwn" value="${n > 1 ? 2 : 4}" aria-label="Counts"><span>counts ${n > 1 ? '<select class="input sm" id="edCountsHow" aria-label="Each or between them"><option value="e">each</option><option value="t">between them</option></select>' : ''}</span><button class="btn sm" id="edCountsGo">Set</button></label>
+      <small class="dim" style="padding:2px 8px 4px">${b.bpm ? `${b.bpm} BPM: a count is ${b.sec.toFixed(2)} s` : 'No song yet: a count is half a second'}</small>`;
+    document.body.append(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`; m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+    $$('[data-c]', m).forEach((btn) => (btn.onclick = () => { const k = btn.dataset.c; menuOff(); k[0] === 'e' ? setCounts(e, list, +k.slice(1)) : setCounts(e, list, 0, +k.slice(1)); }));
+    const own = () => { const v = +$('#edCountsOwn').value, how = $('#edCountsHow')?.value || 'e'; if (!(v >= 0.5 && v <= 64)) { toast('Between half a count and 64 counts'); return; } menuOff(); how === 'e' ? setCounts(e, list, v) : setCounts(e, list, 0, v); };
+    $('#edCountsGo').onclick = own;
+    $('#edCountsOwn').onkeydown = (ev) => { if (ev.key === 'Enter') own(); };
+    m.querySelector('button')?.focus();
+  }
+  // The shots around this one that were taken together: next to each other on the strip, of one set, or shot within two minutes of the one beside
+  function clusterOf(e, i) {
+    const t = (q) => tOf(e.byId[q.clip_id] || {}), same = (a, b) => { const x = e.byId[a.clip_id] || {}, y = e.byId[b.clip_id] || {}; return (x.set_id && x.set_id === y.set_id) || (Number.isFinite(t(a)) && Number.isFinite(t(b)) && Math.abs(t(a) - t(b)) <= CLUSTER_GAP); };
+    let a = i, z = i;
+    while (a > 0 && same(e.segs[a - 1], e.segs[a])) a -= 1;
+    while (z < e.segs.length - 1 && same(e.segs[z], e.segs[z + 1])) z += 1;
+    return e.segs.slice(a, z + 1);
+  }
+  // ---- shots by their quality rating: not rated yet, rejected, a close call, a keeper; or under a score
+  const RATES = [['none', 'Not rated yet'], ['reject', 'Rated poorly (rejected)'], ['review', 'Just good (a close call)'], ['keep', 'Keepers']];
+  const rateOf = (e, s) => { const c = e.byId[s.clip_id] || {}, f = c.final || c.user_verdict || c.verdict; return f === 'keep' || f === 'review' || f === 'reject' ? f : 'none'; };
+  function rateMenu(e, x, y) {
+    menuOff();
+    const k = (state.edRate ||= { kind: 'all', want: new Set(['none', 'reject']), under: 0 });
+    const m = document.createElement('div');
+    m.id = 'edMenu'; m.className = 'ed-menu panel ed-rate'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-label', 'Choose or remove shots by their rating');
+    const kindOk = (s) => k.kind === 'all' || (e.byId[s.clip_id]?.kind === 'photo') === (k.kind === 'photo');
+    const hits = () => e.segs.filter((s) => kindOk(s) && (k.want.has(rateOf(e, s)) || (k.under && (e.byId[s.clip_id]?.score ?? 101) < k.under)));
+    const draw = () => {
+      const n = (r) => e.segs.filter((s) => kindOk(s) && rateOf(e, s) === r).length, h = hits(), pinned = h.filter((s) => s.pin).length;
+      m.innerHTML = `<b>Shots by their rating</b>
+        <div class="seg" style="margin:4px 8px">${[['all', 'Photos and videos'], ['photo', 'Photos'], ['video', 'Videos']].map(([v, l]) => `<button data-rk="${v}" class="${k.kind === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        ${RATES.map(([r, l]) => `<label class="ed-rate-row"><input type="checkbox" data-rr="${r}" ${k.want.has(r) ? 'checked' : ''}><span>${l}</span><small class="dim">${n(r)}</small></label>`).join('')}
+        <label class="ed-rate-row"><span>and any with a score under</span><select class="input sm" id="edRateUnder" aria-label="Score under">${[0, 30, 40, 50, 60, 70].map((v) => `<option value="${v}" ${k.under === v ? 'selected' : ''}>${v ? v : 'no limit'}</option>`).join('')}</select></label>
+        <div class="ed-rate-go"><span class="dim">${plural(h.length, 'shot')}${pinned ? `, ${pinned} pinned (kept)` : ''}</span><button class="btn sm" id="edRatePick" ${h.length ? '' : 'disabled'}>Choose them</button><button class="btn sm danger" id="edRateRm" ${h.length - pinned ? '' : 'disabled'}>Remove ${plural(h.length - pinned, 'shot')}</button></div>`;
+      $$('[data-rk]', m).forEach((b) => (b.onclick = () => { k.kind = b.dataset.rk; draw(); }));
+      $$('[data-rr]', m).forEach((b) => (b.onchange = () => { b.checked ? k.want.add(b.dataset.rr) : k.want.delete(b.dataset.rr); draw(); }));
+      $('#edRateUnder', m).onchange = (ev) => { k.under = +ev.target.value; draw(); };
+      $('#edRatePick', m).onclick = () => { e.pick = new Set(h); menuOff(); drawEditor(); toast(`${plural(h.length, 'shot')} chosen, outlined on the strip. Press Delete to take them out, or look them over first.`); };
+      $('#edRateRm', m).onclick = () => {
+        const go = h.filter((s) => !s.pin);
+        if (go.length >= e.segs.length) { toast('That would take out every shot. Leave something in.'); return; }
+        const secs = go.reduce((a, s) => a + s.length, 0);
+        e.segs = e.segs.filter((s) => !go.includes(s)); e.pick = new Set(); e.sel = Math.min(e.sel, e.segs.length - 1);
+        menuOff(); drawEditor();
+        toast(`${plural(go.length, 'shot')} taken out (${fmtDur(secs)})${pinned ? `; ${pinned} pinned kept` : ''}. The video is now ${fmtDur(e.segs.reduce((a, s) => a + s.length, 0))}: press ♪ Vary the cuts to lay the rest on the song again, or + More scenes to fill. Undo takes it back.`);
+      };
+    };
+    draw();
+    document.body.append(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`; m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+  }
   const menuOff = () => { const m = $('#edMenu'); if (m) m.remove(); };
   addEventListener('pointerdown', (ev) => { if (!ev.target.closest?.('#edMenu')) menuOff(); });
   addEventListener('keydown', (ev) => { if (ev.key === 'Escape') menuOff(); });
@@ -974,6 +1069,9 @@ export function install(ctx) {
       ${[[0.5, '2× slower'], [0.25, '4× slower'], [0.125, '8× slower'], [1, 'As filmed'], [2, '2× faster'], [4, '4× faster']].map(([v, l]) => it('sp' + v, l, v < 1 && !smooth.some((q) => q <= v + 0.001) ? 'frames blended' : '')).join('')}<hr>` : ''}
       ${vids.length ? it('mute', vids.every((q) => q.mute) ? 'Sound on: the camera’s own' : 'Mute: no camera sound', 'M') : ''}
       ${FINER.map(([k, name, say]) => it('fine-' + k, `✂ Cut finer: ${name.toLowerCase()}`, say)).join('')}<hr>
+      ${it('vary', list.length > 1 ? '♪ Cut these by the instruments' : '♪ Cut its cluster by the instruments', e.track_id ? (list.length > 1 ? 'only these, on their stretch of the song' : clusterOf(e, i).length > 1 ? `the ${clusterOf(e, i).length} shots taken together` : 'none: taken on its own') : 'needs a song', !e.track_id || (list.length < 2 && clusterOf(e, i).length < 2))}
+      ${it('counts', '♩ How many counts…', list.length > 1 ? 'each, or shared between them' : `now ${+(s.length / beatOf(e).sec).toFixed(1)}`)}
+      ${it('cluster', '⊞ Choose its cluster', (() => { const c = clusterOf(e, i).length; return c > 1 ? `${c} shots taken together` : 'none: taken on its own'; })(), clusterOf(e, i).length < 2)}<hr>
       ${it('pin', list.every((q) => q.pin) ? 'Unpin' : 'Pin: keep when the cut is reworked')}
       ${it('dup', 'Use again right after', '', list.length > 1)}
       ${it('rm', list.length > 1 ? `Remove these ${list.length}` : 'Remove', 'Backspace')}`;
@@ -989,6 +1087,9 @@ export function install(ctx) {
       else if (k === 'pin') { const on = !list.every((q) => q.pin); for (const q of list) q.pin = on; drawEditor(); }
       else if (k === 'dup') { e.segs.splice(i + 1, 0, JSON.parse(JSON.stringify({ ...s, pin: false }))); e.sel = i + 1; drawEditor(); }
       else if (k === 'rm') { e.pick = new Set(list); pickRemove(e); }
+      else if (k === 'counts') countsMenu(e, list, x, y);
+      else if (k === 'vary') { e.pick = new Set(list.length > 1 ? list : clusterOf(e, i)); drawEditor(); $('#edVary')?.click(); }
+      else if (k === 'cluster') { const c = clusterOf(e, i); e.pick = new Set(c); drawEditor(); toast(`${plural(c.length, 'shot')} taken together chosen (shots ${e.segs.indexOf(c[0]) + 1} to ${e.segs.indexOf(c[c.length - 1]) + 1}). Press ♪ Vary the cuts by the instruments to cut only these by the song, set how many counts they last with ♩ Counts, or drag, slow or remove them together.`); }
     }));
     m.querySelector('button:not([disabled])')?.focus();
   }
@@ -1033,7 +1134,7 @@ export function install(ctx) {
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}
       ${songLane(e, total)}</div>
-      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute and cut finer. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickCounts" title="How many counts (beats of the song) the chosen shots last: each the same, or a number of counts shared between them. The shots after them move by whole counts, so they stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute, cut finer, how many counts, and to choose a whole cluster. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by their quality rating: not rated yet, rated poorly, just good, keepers, or under a score; photos, videos or both. Pinned shots are kept.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
@@ -1153,6 +1254,7 @@ export function install(ctx) {
     if ($('#edPickSlow')) { $('#edPickSlow').onclick = () => setSpeed(e, [...e.pick], 'slow'); $('#edPickFast').onclick = () => setSpeed(e, [...e.pick], 1); }
     if ($('#edPickRm')) { $('#edPickRm').onclick = () => pickRemove(e); $('#edPickNone').onclick = () => { e.pick.clear(); drawEditor(); }; }
     $('#edPickAll').onclick = () => { e.pick = new Set(e.segs); drawEditor(); };
+    $('#edPickRate').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); rateMenu(e, r.left, r.bottom + 4); };
     $$('[data-pickkind]', v).forEach((b) => (b.onclick = () => { e.pick = new Set(e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (b.dataset.pickkind === 'photo'))); drawEditor(); toast(`${plural(e.pick.size, b.dataset.pickkind === 'photo' ? 'photo' : 'video clip')} chosen. Press Delete to take them out.`); }));
     // the time the footage comes from
     if ($('#edWin')) {
@@ -1302,6 +1404,7 @@ export function install(ctx) {
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); const nt = state.tracks.find((x) => x.id === e.track_id); e.songUse = nt && nt.duration > 10 && e.track_id !== (e.cutFor ?? e.track0) ? { track_id: e.track_id, a: 0, b: nt.duration } : null; drawEditor(); if (e.track_id && e.track_id !== (e.cutFor ?? e.track0)) toast(e.songUse ? `New song chosen: all of it, ${fmtDur(nt.duration)}. Press “Cut to the new song” to fit the video to the whole song (more scenes are brought in to fill it), or first drag the box on the song bar under the timeline to take only part.` : 'New song chosen. Press “Cut to the new song” to move the cuts onto its beat.'); };
     if ($('#edPickMute')) $('#edPickMute').onclick = () => muteShots(e, [...e.pick]);
     if ($('#edBursts')) $('#edBursts').onclick = (ev) => { ev.currentTarget.disabled = true; addPhotos(e, 'sprinkle', 'photo').catch((err) => toast(err.message)).finally(() => drawEditor()); };
+    if ($('#edPickCounts')) $('#edPickCounts').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); countsMenu(e, [...pickOf(e)], r.left, r.bottom + 4); };
     if ($('#edPickFiner')) $('#edPickFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };
     if ($('#edCutFiner')) $('#edCutFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };
     if ($('#edTitle32')) $('#edTitle32').onclick = () => titleAt32(e).catch((err) => { toast(err.message); drawEditor(); });
@@ -1322,7 +1425,7 @@ export function install(ctx) {
       localStorage.setItem('iss.edLevel', 'layers');
       ev.currentTarget.disabled = true; ev.currentTarget.textContent = 'Listening to the instruments…';
       const picked = [...pickOf(e)].map((q) => e.segs.indexOf(q)).sort((x, y) => x - y);
-      if (picked.length >= 2 && e.cutFor === e.track_id && !(e.songUse && e.songUse.track_id === e.track_id)) {      // only the chosen stretch, first chosen shot to last
+      if (picked.length >= 2 && !(e.songUse && e.songUse.track_id === e.track_id)) {      // only the chosen stretch, first chosen shot to last
         try {
           const i0 = picked[0], i1 = picked[picked.length - 1], part = e.segs.slice(i0, i1 + 1);
           const t0 = e.segs.slice(0, i0).reduce((x, q) => x + q.length, 0), len = part.reduce((x, q) => x + q.length, 0);

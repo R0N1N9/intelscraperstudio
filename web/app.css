@@ -799,3 +799,14 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .foot-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-left:6px}
 .foot-say{font-size:12px;min-height:16px}
 .foot-map canvas{display:block;width:100%;height:230px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px}
+
+.ed-menu-own{display:flex;gap:6px;align-items:center;padding:4px 8px;font-size:12.5px}
+.ed-menu-own input{width:64px}
+.ed-menu-own select{width:auto}
+
+.ed-rate{min-width:300px}
+.ed-rate-row{display:flex;gap:8px;align-items:center;padding:4px 10px;font-size:13px;cursor:pointer}
+.ed-rate-row span{flex:1}
+.ed-rate-row select{width:auto}
+.ed-rate-go{display:flex;gap:6px;align-items:center;padding:8px 10px 6px;border-top:1px solid var(--line);margin-top:4px}
+.ed-rate-go .dim{flex:1;font-size:12px}
