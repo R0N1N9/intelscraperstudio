@@ -533,6 +533,7 @@ function footSpan() {
   if (sp && sp[0] && sp[1]) return { a: sp[0], b: sp[1], q: `start=${sp[0]}&end=${sp[1]}` };
   return w.shoot ? { shoot: w.shoot, q: `shoot_id=${w.shoot}` } : null;
 }
+const askSong = () => localStorage.getItem('iss.askSong') || '';
 async function drawFoot(v) {
   const box = $('#askFoot', v);
   if (!box) return;
@@ -1997,6 +1998,7 @@ render.stories = () => {
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2></div>
       ${askWhenHtml()}
+      <div class="row-sw" id="askSongBox" style="gap:8px;flex-wrap:wrap;justify-content:flex-start"></div>
       <div class="foot stack" id="askFoot" hidden></div>
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
       <div class="scenes">${PRESETS.map(([n, t]) => `<button class="chip" data-preset="${esc(t)}">+ ${n}</button>`).join('')}</div>
@@ -2029,12 +2031,32 @@ render.stories = () => {
       if (!body) return;
       const b = ev.currentTarget; b.disabled = true; const was = b.textContent; b.textContent = render ? 'Starting…' : 'Laying out the clips…';
       try {
-        const r = await api('/stories/start', { method: 'POST', body: { ...body, prompt: text.value, render } });
+        const song = askSong();
+        const r = await api('/stories/start', { method: 'POST', body: { ...body, prompt: text.value, render, ...(song === 'none' ? { music: false } : song ? { track_id: +song } : {}) } });
         if (render) { toast('Cutting the video. It appears here when it is done.'); pollJobs(true); }
         else { await refreshStories(); location.hash = `#editor/${r.id}`; toast(`${plural(r.clips, 'clip')} of the ${r.from} usable from ${r.title} are on the timeline, ${fmtDur(r.duration)}. Change anything, then press Render.`); }
       } catch (err) { toast(err.message); }
       b.disabled = false; b.textContent = was;
     };
+    const songBox = async () => {      // the song: picked for the footage, none, or one from the library
+      const el = $('#askSongBox', v);
+      if (!el) return;
+      if (!state.tracks.length) { try { state.tracks = await api('/music'); } catch { /* the list stays empty */ } }
+      const songs = state.tracks.filter((x) => x.status === 'analyzed' && !x.dup_of && !x.missing).sort((a, b) => String(a.title).localeCompare(String(b.title)));
+      let cur = askSong();
+      if (cur && cur !== 'none' && !songs.some((x) => String(x.id) === cur)) { cur = ''; localStorage.removeItem('iss.askSong'); }
+      el.innerHTML = `<label class="dim" style="font-size:12.5px;display:inline-flex;gap:6px;align-items:center">Song<select class="input sm" id="askSong" aria-label="Song" style="width:auto;max-width:340px">
+        <option value="">One that suits the footage</option><option value="none" ${cur === 'none' ? 'selected' : ''}>No music: the camera’s own sound</option>
+        ${songs.length ? `<optgroup label="Your music">${songs.map((x) => `<option value="${x.id}" ${String(x.id) === cur ? 'selected' : ''}>${esc(x.title)}${x.artist ? ` · ${esc(x.artist)}` : ''} · ${fmtDur(x.duration || 0)}${x.bpm ? ` · ${Math.round(x.bpm)} BPM` : ''}</option>`).join('')}</optgroup>` : ''}</select></label>
+        <span class="dim" style="font-size:12px" id="askSongSay"></span>`;
+      const tell = () => {
+        const s = askSong(), t = songs.find((x) => String(x.id) === s);
+        $('#askSongSay', v).textContent = t ? `The whole song, ${fmtDur(t.duration || 0)}, as far as the footage reaches. Change how much of it on the song bar in the editor.` : s === 'none' ? '' : songs.length ? '' : 'Your music library is empty: add songs on the Music screen.';
+      };
+      $('#askSong', v).onchange = (ev) => { if (ev.target.value) localStorage.setItem('iss.askSong', ev.target.value); else localStorage.removeItem('iss.askSong'); tell(); };
+      tell();
+    };
+    songBox();
     $('#askGo', v).onclick = (ev) => go(ev, false);
     $('#askNow', v).onclick = (ev) => go(ev, true);
     if ($('#visionOn', v)) $('#visionOn', v).onclick = async (e) => { e.target.disabled = true; try { await api('/vision/install', { method: 'POST' }); toast('Downloading the image model. This happens once.'); pollJobs(true); } catch (err) { toast(err.message); } };

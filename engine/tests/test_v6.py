@@ -566,6 +566,7 @@ def test_a_new_video_laid_out_for_the_editor_from_a_span_of_days(journey):  # no
     none = c.get("/api/find/map", params={"start": "1999-01-01", "end": "1999-01-02"}).json()
     assert none["placed"] == 0 and none["unplaced"] == 0 and every["placed"] + every["unplaced"] > 0
     assert c.get("/api/find/map", params={"start": "soon"}).status_code == 400
+    assert c.post("/api/stories/start", json={"since": "2000-01-01", "until": "2030-01-01", "track_id": 99999}).status_code in (400, 404)
     with db.session() as con:
         rows = db.rows(con.execute("SELECT id, recorded_at FROM clips WHERE kind='video' AND recorded_at IS NOT NULL ORDER BY recorded_at"))
     from iss import ingest

@@ -1430,6 +1430,8 @@ class StartIn(BaseModel):
     prompt: str = ""                # the edit described in words
     photos: bool = False            # photos too, not only film
     render: bool = False            # one tap: cut and render it now, instead of opening it in the editor
+    track_id: int | None = None     # the song; left out, one that suits the footage is picked
+    music: bool | None = None       # False: no music, the camera's own sound
 
 
 def _start_clips(body: StartIn) -> tuple[list[int], str, tuple[str, str] | None]:
@@ -1468,13 +1470,21 @@ def start_story(body: StartIn):
     if len(ids) < 2:
         raise HTTPException(400, f"{title}: fewer than two usable {'clips and photos' if body.photos else 'video clips'} were shot then"
                             + ("" if body.photos else ". Tick photos too to use photos as well"))
+    music, seconds = body.music, None
+    if body.track_id is not None:
+        with db.session() as con:
+            t = db.row(con.execute("SELECT id, duration FROM tracks WHERE id=?", (body.track_id,)).fetchone())
+        if not t:
+            raise HTTPException(404, "That song is not in the music library")
+        music = True
+        seconds = float(t["duration"] or 0) or None     # a chosen song is used whole, as far as the footage reaches
     if body.render:
-        return find_story(FindStoryIn(ids=ids, title=title, prompt=body.prompt or None))
+        return find_story(FindStoryIn(ids=ids, title=title, prompt=body.prompt or None, music=music, track_id=body.track_id, seconds=seconds))
     request = None
     if body.prompt.strip():
         request = prompt.interpret(body.prompt)
     try:
-        plan = story.plan_story(None, None, None, None, request, clip_ids=ids, title=title)
+        plan = story.plan_story(None, seconds, music, body.track_id, request, clip_ids=ids, title=title)
     except ValueError as e:
         raise HTTPException(400, str(e))
     plan["unrendered"] = True               # laid out for the editor; Render writes the video
