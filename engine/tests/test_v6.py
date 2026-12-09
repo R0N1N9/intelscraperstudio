@@ -582,6 +582,17 @@ def test_a_new_video_laid_out_for_the_editor_from_a_span_of_days(journey):  # no
     assert c.get(f"/api/stories/{got['id']}/video").status_code == 404
     assert c.post("/api/stories/start", json={"since": "1990-01-01"}).status_code == 400            # nothing shot then
     assert c.post("/api/stories/start", json={}).status_code == 400
+    # the editor's changes are saved as they are made, and come back
+    with db.session() as con:
+        sid = con.execute("SELECT id FROM stories ORDER BY id DESC LIMIT 1").fetchone()[0]
+    st = {"segs": [{"clip_id": 1, "start": 1.5, "length": 2.0, "speed": 1}], "title": "Kept"}
+    assert c.put(f"/api/stories/{sid}/work", json={"state": st}).json()["saved_at"]
+    assert c.get(f"/api/stories/{sid}/plan").json()["plan"]["work"]["state"] == st
+    assert [s for s in c.get("/api/stories").json() if s["id"] == sid][0]["work_at"]
+    assert c.put(f"/api/stories/{sid}/work", json={"state": {"segs": "x"}}).status_code == 400
+    assert c.put("/api/stories/999999/work", json={"state": st}).status_code == 404
+    c.delete(f"/api/stories/{sid}/work")
+    assert "work" not in c.get(f"/api/stories/{sid}/plan").json()["plan"]
 
 
 def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811

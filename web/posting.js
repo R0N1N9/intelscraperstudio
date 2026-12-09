@@ -125,6 +125,14 @@ export function install(ctx) {
       manySongs: new Set((plan.tracks || []).map((x) => x.id)).size > 1,
       outro: (plan.scenes || []).some((sc) => sc.segments.some((s) => (s.words || []).some((w) => w.role === 'credits'))),
     };
+    if (plan.work?.state?.segs?.length) {        // changes saved in the editor and not rendered yet: they come back
+      const w = plan.work.state;
+      for (const k of WORK_KEYS) if (k in w) state.ed[k] = w[k];
+      state.ed.segs = state.ed.segs.filter((s) => byId[s.clip_id]);
+      state.ed.workAt = plan.work.saved_at;
+      setTimeout(() => toast(`Your changes from ${new Date(plan.work.saved_at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })} are back: ${plural(state.ed.segs.length, 'shot')}, not rendered yet. “Discard changes” beside Saved goes back to the ${plan.unrendered ? 'clips as first laid out' : 'video as rendered'}.`), 600);
+    }
+    state.ed.savedKey = workKey(state.ed);
     state.ed.lib = (await api('/sfx').catch(() => ({ sounds: [] }))).sounds;
     if (location.hash.endsWith('/cut')) { const e0 = state.ed; e0.cut = { open: true, cuts: [], total: Math.max(5, Math.round(e0.segs.reduce((a, s) => a + s.length, 0))), at: 0 }; await cutSong(e0); }
     drawEditor();
@@ -349,6 +357,33 @@ export function install(ctx) {
     const verdict = { keep: 'a keeper', review: 'a close call', reject: 'rejected' }[c.final || c.verdict] || '';
     return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
   };
+  // ---- every change is saved as it is made (not rendered): the shots, the song and the settings
+  const WORK_KEYS = ['segs', 'title', 'track_id', 'lane', 'songUse', 'span', 'aspect', 'fps', 'look', 'bars', 'even', 'sync', 'camera_sound', 'shutter', 'photo_style', 'music_in', 'music_out', 'sfx', 'outro', 'vary', 'cutFor', 'zoom'];
+  const workOf = (e) => Object.fromEntries(WORK_KEYS.filter((k) => e[k] !== undefined).map((k) => [k, k === 'segs' ? e.segs.map(({ fresh, intro, added, sprinkle, ...s }) => s) : e[k]]));
+  const workKey = (e) => JSON.stringify(workOf(e));
+  let workTimer = 0;
+  function workSay(e) {
+    const el = $('#edSaved');
+    if (!el) return;
+    const at = e.workAt ? new Date(e.workAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+    el.innerHTML = e.saving ? 'Saving…' : e.saveErr ? `<span style="color:#e5484d">Not saved: ${esc(e.saveErr)}</span>` : e.workAt ? `✓ Saved ${at} · not rendered <button class="btn ghost sm" id="edDiscard" title="Forgets the saved changes and opens the video as it was ${e.unrendered ? 'first laid out' : 'last rendered'}">Discard changes</button>` : '✓ Nothing changed since the last render';
+    const d = $('#edDiscard'); if (d) d.onclick = async () => { if (!confirm('Forget every change since the last render?')) return; clearTimeout(workTimer); e.discarding = true; await api(`/stories/${e.id}/work`, { method: 'DELETE' }).catch(() => {}); const st = state.stories?.find((x) => x.id === e.id); if (st) st.work_at = null; render.editor(String(e.id)); };
+  }
+  async function workSave(e, now = false) {
+    clearTimeout(workTimer);
+    const go = async () => {
+      if (state.ed !== e || e.discarding) return;
+      const key = workKey(e);
+      if (key === e.savedKey) return;
+      e.saving = true; workSay(e);
+      try { const r = await api(`/stories/${e.id}/work`, { method: 'PUT', body: { state: workOf(e) } }); e.savedKey = key; e.workAt = r.saved_at; e.saveErr = ''; const st = state.stories?.find((x) => x.id === e.id); if (st) st.work_at = r.saved_at; }
+      catch (err) { e.saveErr = err.message; }
+      e.saving = false; workSay(e);
+    };
+    if (now) await go(); else workTimer = setTimeout(go, 900);
+  }
+  addEventListener('hashchange', () => { const e = state.ed; if (e && !location.hash.startsWith(`#editor/${e.id}`) && workKey(e) !== e.savedKey && !e.discarding) fetch(`/api/stories/${e.id}/work`, { method: 'PUT', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state: workOf(e) }) }); });
+  addEventListener('beforeunload', () => { const e = state.ed; if (e && location.hash.startsWith(`#editor/${e.id}`) && workKey(e) !== e.savedKey && !e.discarding) fetch(`/api/stories/${e.id}/work`, { method: 'PUT', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state: workOf(e) }) }); });
   const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, mute, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, mute: !!mute, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, photo_style: e.photo_style || 'card', songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
   // ---- the time the footage comes from: a bar over the shots. Its two ends are dragged to reach further back or
   // forward (hours, days, months); More scenes brings in shots from inside it, each where it belongs in time.
@@ -957,6 +992,118 @@ export function install(ctx) {
     drawEditor();
     toast(n ? `${plural(n, 'shot')} now ${v === 'slow' ? 'in smooth slow motion' : speedSay(v)}. Slowed shots play without the camera's sound.` : 'None of those can be slowed smoothly: they were filmed at the video’s own frame rate. Right-click for 2× slower with blended frames.');
   }
+  // ---- the strip zoomed in, shots trimmed by their edges, and where a clip starts slipped by Alt-drag.
+  // Trims close up behind them (nothing is left blank): the shots after move. Shift-drag an edge to roll it instead
+  // (the shot beside it takes up the difference, so nothing after moves). Cuts snap to the song's beats; Alt for none.
+  const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+  const zoomOf = (e) => e.zoom || 1;
+  function beatGrid(e, total) {
+    if (!e.track_id) return null;
+    const key = `${e.track_id}:${songAt(e).toFixed(2)}`;
+    if (e.grid && e.grid.key === key) return e.grid.beats;
+    if (!e.gridAsk || e.gridAsk !== key) {
+      e.gridAsk = key;
+      api(`/stories/${e.id}/song-parts`, { method: 'POST', body: { track_id: e.track_id, offset: songAt(e), total: Math.max(total * 2, total + 60) } })
+        .then((r) => { const bt = r.beats || [], half = []; bt.forEach((t, k) => { half.push(t); if (k + 1 < bt.length) half.push((t + bt[k + 1]) / 2); }); e.grid = { key, beats: half, period: r.period }; })
+        .catch(() => { e.gridAsk = null; });
+    }
+    return null;
+  }
+  const snapTo = (grid, t) => { if (!grid || !grid.length) return t; let best = grid[0]; for (const g of grid) { if (Math.abs(g - t) < Math.abs(best - t)) best = g; if (g > t + 1) break; } return Math.abs(best - t) < 0.6 ? best : t; };
+  function zoomBar(e) {
+    const z = zoomOf(e);
+    return `<div class="ed-zoombar"><span class="dim">Zoom</span><button class="btn ghost sm" id="edZOut" ${z <= 1 ? 'disabled' : ''} aria-label="Zoom out">−</button><input type="range" id="edZoom" min="0" max="${ZOOMS.length - 1}" step="1" value="${Math.max(0, ZOOMS.indexOf(z))}" aria-label="Zoom into the strip"><button class="btn ghost sm" id="edZIn" ${z >= ZOOMS[ZOOMS.length - 1] ? 'disabled' : ''} aria-label="Zoom in">+</button><button class="btn ghost sm" id="edZFit" ${z === 1 ? 'disabled' : ''}>Fit</button><span class="dim mono" style="min-width:34px">${z}×</span>
+      <span class="dim ed-zoomsay">Drag the edge of a shot to make it longer or shorter: the shots after close up, and the cut snaps to the beat (hold <kbd>Alt</kbd> for no snapping, <kbd>Shift</kbd> to roll the cut so nothing after moves). <kbd>Alt</kbd>-drag a video shot to change where in the clip it starts. <kbd>Ctrl</kbd>+scroll zooms.</span></div>`;
+  }
+  function wireTrim(e, v, total) {
+    const wrap = $('#edZoomWrap', v), strip = $('#edStrip', v), hv = $('#edHover', v);
+    if (!wrap || !strip) return;
+    if (e.zoomLeft != null) wrap.scrollLeft = e.zoomLeft;
+    wrap.onscroll = () => { e.zoomLeft = wrap.scrollLeft; };
+    const setZoom = (z, at = wrap.clientWidth / 2) => {
+      const old = zoomOf(e), frac = (wrap.scrollLeft + at) / (wrap.scrollWidth || 1);
+      e.zoom = z; drawEditor();
+      const w2 = $('#edZoomWrap'); if (w2) { w2.scrollLeft = Math.max(0, frac * w2.scrollWidth - at); e.zoomLeft = w2.scrollLeft; }
+      return old;
+    };
+    const around = () => {     // the highlighted shot stays where it is, when it is in view; otherwise the middle
+      const sb = $(`[data-blk="${e.sel}"]`, v), wr = wrap.getBoundingClientRect();
+      if (!sb) return wrap.clientWidth / 2;
+      const r = sb.getBoundingClientRect(), mid = r.left + r.width / 2 - wr.left;
+      return mid >= 0 && mid <= wrap.clientWidth ? mid : wrap.clientWidth / 2;
+    };
+    const step = (d) => { const i = Math.max(0, ZOOMS.indexOf(zoomOf(e))); setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + d))], around()); };
+    $('#edZIn', v).onclick = () => step(1); $('#edZOut', v).onclick = () => step(-1);
+    $('#edZFit', v).onclick = () => { e.zoomLeft = 0; setZoom(1); };
+    $('#edZoom', v).oninput = (ev) => setZoom(ZOOMS[+ev.target.value], around());
+    wrap.onwheel = (ev) => { if (!ev.ctrlKey && !ev.metaKey) return; ev.preventDefault(); const i = Math.max(0, ZOOMS.indexOf(zoomOf(e))), j = Math.max(0, Math.min(ZOOMS.length - 1, i + (ev.deltaY < 0 ? 1 : -1))); if (j !== i) setZoom(ZOOMS[j], ev.clientX - wrap.getBoundingClientRect().left); };
+    const grid = beatGrid(e, total);
+    const perSec = () => (strip.clientWidth - 12 - 2 * Math.max(0, e.segs.length - 1)) / Math.max(0.1, e.segs.reduce((a, s) => a + s.length, 0));
+    const startOf = (i) => e.segs.slice(0, i).reduce((a, s) => a + s.length, 0);
+    const room = (s) => { const c = e.byId[s.clip_id]; return c?.kind === 'video' && c.duration > 0 ? c.duration : Infinity; };
+    const MIN = 0.25;
+    const tell = (html) => { if (hv) { hv.innerHTML = html; hv.classList.add('on'); } };
+    $$('[data-blk]', v).forEach((b) => {
+      const i = +b.dataset.blk, s = e.segs[i];
+      const begin = (ev, mode) => {
+        ev.preventDefault(); ev.stopPropagation();
+        b.draggable = false; b.setPointerCapture(ev.pointerId);
+        const d = { mode, x: ev.clientX, per: perSec(), len: s.length, st: s.start || 0, sp: s.speed || 1, t0: startOf(i), moved: false,
+          prev: e.segs[i - 1] && { len: e.segs[i - 1].length, st: e.segs[i - 1].start || 0 }, next: e.segs[i + 1] && { len: e.segs[i + 1].length, st: e.segs[i + 1].start || 0 } };
+        b.onpointermove = (mv) => {
+          const dt = (mv.clientX - d.x) / d.per;
+          if (Math.abs(mv.clientX - d.x) > 2) d.moved = true;
+          if (!d.moved) return;
+          const free = mv.altKey, roll = mv.shiftKey, sp = d.sp;
+          if (d.mode === 'slip') {       // the same place in the video, a different moment of the clip
+            const st = Math.max(0, Math.min(room(s) - d.len * sp, d.st - dt * sp));
+            s.start = +st.toFixed(2);
+            tell(`Shot ${i + 1} now starts <b>${st.toFixed(1)} s</b> into its clip (it was ${d.st.toFixed(1)} s). Its place and length in the video stay.`);
+          } else if (d.mode === 'r') {
+            let end = d.t0 + d.len + dt;
+            if (!free) end = snapTo(grid, end);
+            let len = Math.max(MIN, end - d.t0);
+            len = Math.min(len, (room(s) - d.st) / sp);
+            const nx = e.segs[i + 1];
+            if (roll && nx && d.next) {      // the next shot gives or takes the difference
+              const diff = len - d.len, nlen = d.next.len - diff, nst = d.next.st + diff * (nx.speed || 1);
+              if (nlen < MIN || nst < 0 || nst + nlen * (nx.speed || 1) > room(nx)) return;
+              nx.length = +nlen.toFixed(3); nx.start = +nst.toFixed(2);
+            }
+            s.length = +len.toFixed(3);
+            tell(`Shot ${i + 1}: <b>${s.length.toFixed(2)} s</b>${grid && !free ? ', the cut on the beat' : ''}${roll && nx ? `; shot ${i + 2} ${s.length > d.len ? 'starts later' : 'starts earlier'}, nothing after moves` : '; the shots after move with it'}.`);
+          } else {            // the left edge: where the shot starts in its clip
+            let cut = d.t0 + dt;
+            if (!free) cut = snapTo(grid, cut);
+            let move = cut - d.t0;
+            move = Math.max(-d.st / sp, Math.min(d.len - MIN, move));
+            if (e.byId[s.clip_id]?.kind !== 'video') move = Math.max(move, -Infinity);
+            const pv = e.segs[i - 1];
+            if (roll && pv && d.prev) {      // the shot before gives or takes the difference: the cut moves, nothing after does
+              const plen = d.prev.len + move;
+              if (plen < MIN || d.prev.st + plen * (pv.speed || 1) > room(pv)) return;
+              pv.length = +plen.toFixed(3);
+            }
+            s.start = +Math.max(0, d.st + move * sp).toFixed(2);
+            s.length = +(d.len - move).toFixed(3);
+            tell(`Shot ${i + 1} now starts <b>${(s.start || 0).toFixed(1)} s</b> into its clip, <b>${s.length.toFixed(2)} s</b> long${roll && pv ? `; shot ${i} ${move > 0 ? 'runs longer' : 'ends sooner'}, nothing after moves` : '; the shots after close up'}.`);
+          }
+          b.style.flexGrow = Math.max(0.2, s.length); b.style.flexBasis = '0';
+          if (d.mode !== 'slip') { const n = e.segs[i + 1], p = e.segs[i - 1]; const nb = $(`[data-blk="${i + 1}"]`, v), pb = $(`[data-blk="${i - 1}"]`, v); if (nb && n) nb.style.flexGrow = Math.max(0.2, n.length); if (pb && p) pb.style.flexGrow = Math.max(0.2, p.length); }
+        };
+        b.onpointerup = b.onpointercancel = () => {
+          b.onpointermove = null; b.onpointerup = null; b.onpointercancel = null; b.draggable = true;
+          if (d.moved) { e.sel = i; e.trimmed = true; drawEditor(); }
+        };
+      };
+      $$('[data-eh]', b).forEach((h) => (h.onpointerdown = (ev) => { if (ev.button === 0) begin(ev, h.dataset.eh); }));
+      const was = b.onpointerdown;
+      b.onpointerdown = (ev) => {
+        if (ev.altKey && ev.button === 0 && e.byId[s.clip_id]?.kind === 'video' && !ev.target.closest('[data-eh]')) { begin(ev, 'slip'); return; }
+        if (was) was(ev);
+      };
+    });
+  }
   // ---- how many counts (beats of the song) a shot lasts
   const COUNTS = [1, 2, 4, 8, 16];
   const beatOf = (e) => { const t = state.tracks.find((x) => x.id === e.track_id); return t && t.bpm > 30 ? { sec: 60 / t.bpm, bpm: Math.round(t.bpm) } : { sec: 0.5, bpm: 0 }; };
@@ -1103,6 +1250,8 @@ export function install(ctx) {
     if (e.lastKey && key !== e.lastKey && !e.noHist) { e.hist.push(e.lastSegs); if (e.hist.length > 40) e.hist.shift(); }
     if (!e.noHist) { e.lastKey = key; e.lastSegs = JSON.parse(JSON.stringify(e.segs)); }
     if (!e.win) winStart(e);
+    if (!e.noHist && e.savedKey !== undefined && workKey(e) !== e.savedKey) workSave(e);
+    queueMicrotask(() => workSay(e));
     const picked = pickOf(e);
     const total = e.segs.reduce((a, s) => a + s.length, 0);
     const songs = state.tracks.filter((t) => (t.status === 'analyzed' && !t.dup_of && !t.missing) || t.id === state.ed?.track_id);
@@ -1111,7 +1260,7 @@ export function install(ctx) {
     const sc = sel && e.byId[sel.clip_id];
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
-        <span style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn ghost" href="#stories">Cancel</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''}</button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="ed-saved" id="edSaved" aria-live="polite"></span><a class="btn ghost" href="#stories" title="Back to Videos. Your changes are saved as you make them and are here when you come back.">Close</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''}</button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
         <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render.">Regenerate…</button>
@@ -1130,10 +1279,12 @@ export function install(ctx) {
         <button class="btn sm" id="edFiles" title="Opens the video and the folders of its source clips">Show files and sources</button>
         <a class="btn sm" href="#script/${e.id}" title="Narration, subtitles and voiceover">Script</a></div>
       ${winHtml(e)}
-      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to highlight it; double-click to play the video from it; right-click for slow motion, cut finer, mute and more; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}${s.mute ? ' · muted' : ''}</span>${slowTo(e, e.byId[s.clip_id]) < 1 ? `<i class="slo ${s.speed && s.speed < 1 ? 'on' : ''}" title="Filmed at ${Math.round(e.byId[s.clip_id].fps)} frames a second: plays smoothly up to ${speedSay(slowTo(e, e.byId[s.clip_id]))}. Right-click to slow it.">◐</i>` : ''}</button>`).join('')}</div>
+      ${zoomBar(e)}
+      <div class="ed-zoomwrap" id="edZoomWrap"><div class="ed-zoomin" style="width:${zoomOf(e) * 100}%">
+      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Drag a shot's edge to trim it, Alt-drag a video shot to change where it starts in its clip. Click a shot to highlight it; double-click to play the video from it; right-click for slow motion, cut finer, mute and more; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}${s.mute ? ' · muted' : ''}</span>${slowTo(e, e.byId[s.clip_id]) < 1 ? `<i class="slo ${s.speed && s.speed < 1 ? 'on' : ''}" title="Filmed at ${Math.round(e.byId[s.clip_id].fps)} frames a second: plays smoothly up to ${speedSay(slowTo(e, e.byId[s.clip_id]))}. Right-click to slow it.">◐</i>` : ''}${e.byId[s.clip_id]?.kind === 'video' ? '<i class="ed-h l" data-eh="l" title="Drag: where this shot starts in its clip. The shots after close up. Shift: the shot before takes up the difference."></i>' : ''}<i class="ed-h r" data-eh="r" title="Drag: how long this shot lasts. The shots after close up. Shift: the next shot takes up the difference. Alt: no snapping to the beat."></i></button>`).join('')}</div>
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}
-      ${songLane(e, total)}</div>
+      ${songLane(e, total)}</div></div></div>
       <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickCounts" title="How many counts (beats of the song) the chosen shots last: each the same, or a number of counts shared between them. The shots after them move by whole counts, so they stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute, cut finer, how many counts, and to choose a whole cluster. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by their quality rating: not rated yet, rated poorly, just good, keepers, or under a score; photos, videos or both. Pinned shots are kept.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
@@ -1224,6 +1375,7 @@ export function install(ctx) {
     $$('#edWords [data-w]', v).forEach((row) => { const x = e.segs[e.sel], k = +row.dataset.w;
       $$('[data-wk]', row).forEach((inp) => (inp.onchange = () => { const key = inp.dataset.wk; x.words[k][key] = key === 'at' ? Math.max(0, +inp.value || 0) : key === 'hold' ? (inp.value === '' ? null : Math.max(0.3, +inp.value || 3)) : inp.value; if (key === 'role') x.words[k].place = inp.value === 'stamp' ? 'corner' : 'center'; drawEditor(); }));
       $('[data-wrm]', row).onclick = () => { x.words.splice(k, 1); drawEditor(); }; });
+    queueMicrotask(() => wireTrim(e, v, total));
     $$('[data-blk]', v).forEach((b) => {
       b.ondragstart = (ev) => { if (ev.shiftKey || ev.ctrlKey || ev.metaKey || e.sweep != null) { ev.preventDefault(); return; } e.dragBlk = +b.dataset.blk; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', 'shot'); };
       b.oncontextmenu = (ev) => { ev.preventDefault(); shotMenu(e, +b.dataset.blk, ev.clientX, ev.clientY); };

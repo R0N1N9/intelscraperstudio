@@ -1747,6 +1747,7 @@ def list_stories():
         s["exists"] = bool(s["path"]) and Path(s["path"]).exists()
         plan = s.pop("plan") or {}
         s["unrendered"] = bool(plan.get("unrendered"))
+        s["work_at"] = (plan.get("work") or {}).get("saved_at")      # changes saved in the editor, not rendered yet
         s["track"] = " → ".join(x["title"] for x in plan.get("tracks") or []) or (plan.get("track") or {}).get("title")
         s["songs"] = list(dict.fromkeys(x["title"] for x in plan.get("tracks") or [])) or [t for t in [(plan.get("track") or {}).get("title")] if t]
         s["sfx"] = len(plan.get("sfx") or [])
@@ -2169,7 +2170,10 @@ def story_full_plan(story_id: int):
                                     "best_start, best_end, recorded_at, path FROM clips WHERE shoot_id=? ORDER BY recorded_at",
                                     (st["shoot_id"],)))
         # a story cut from a selection across shoots: the clips it uses from elsewhere belong in the editor too
-        used = sorted({s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]} - {c["id"] for c in clips})
+        work = ((st["plan"] or {}).get("work") or {}).get("state") or {}
+        used = sorted(({s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]}
+                       | {int(s["clip_id"]) for s in work.get("segs") or [] if isinstance(s, dict) and str(s.get("clip_id", "")).isdigit()})
+                      - {c["id"] for c in clips})
         for i in range(0, len(used), 500):
             clips += db.rows(con.execute(
                 "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, fps, width, height, set_id, similar_to, lat, lon, place, reasons, best_start, best_end, "
@@ -2632,8 +2636,51 @@ def edit_story(story_id: int, body: StoryEditIn):
         if laid:        # it was only laid out: the rendered video takes its place in the list
             with db.session() as con:
                 con.execute("DELETE FROM stories WHERE id=? AND (path IS NULL OR path='')", (story_id,))
+        _set_work(story_id, None)       # rendered: the saved changes are in the new video
         return res
     return jobs.submit("story", f"Video · {plan['title']}" + ("" if laid else " (edited)"), work)
+
+
+def _set_work(story_id: int, state: dict | None) -> str | None:
+    """Keep (or with None, drop) the editor's unrendered changes in the story's plan."""
+    from datetime import datetime, timezone
+    with db.session() as con:
+        st = db.row(con.execute("SELECT plan FROM stories WHERE id=?", (story_id,)).fetchone())
+        if not st:
+            return None
+        plan = st["plan"] or {}
+        at = None
+        if state is None:
+            plan.pop("work", None)
+        else:
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            plan["work"] = {"state": state, "saved_at": at}
+        con.execute("UPDATE stories SET plan=? WHERE id=?", (db.dumps(plan), story_id))
+    return at
+
+
+class WorkIn(BaseModel):
+    state: dict
+
+
+@app.put("/api/stories/{story_id}/work")
+def save_work(story_id: int, body: WorkIn):
+    """Save the editor's changes to a video without rendering it: the shots, the song and the settings, as they are.
+    Opening the editor again brings them back. Rendering clears them."""
+    segs = body.state.get("segs")
+    if not isinstance(segs, list) or len(segs) > 5000 or len(db.dumps(body.state)) > 4_000_000:
+        raise HTTPException(400, "That is not an edit that can be saved")
+    at = _set_work(story_id, body.state)
+    if at is None:
+        raise HTTPException(404, "No such video")
+    return {"saved_at": at}
+
+
+@app.delete("/api/stories/{story_id}/work")
+def drop_work(story_id: int):
+    """Forget the changes saved in the editor: it opens on the video as it was last rendered or laid out."""
+    _set_work(story_id, None)
+    return {"ok": True}
 
 
 class PreviewIn(StoryEditIn):
