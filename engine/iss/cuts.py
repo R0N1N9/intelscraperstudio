@@ -33,6 +33,13 @@ SONG_WORDS = {0: "long holds", 1: "a cut on the bar", 2: "a cut every two beats"
 SONG_FAST = 0.42    # seconds a beat: quicker than this (143 BPM and up), everything is cut one step slower
 SONG_SLOW = 0.75    # slower than this (80 BPM and down), one step quicker
 SONG_FLAT = 0.08    # a song whose phrases are all this close in loudness is cut by its parts alone
+# "layers": the song's instruments and phrases. Every eight beats are cut by which layers are playing (the kick,
+# snare and hats, the bass, voice and melody): held long and steady while the voice or a melody is alone, on the bar
+# as the bass joins, every two beats once the drums are in and on the beat where they are busiest. Every place a
+# layer comes in or drops out gets a cut of its own, drums come in on two quick cuts, and no pace runs longer than
+# three phrases without a change.
+LAYERS = "layers"
+LAYERS_SAME = 3     # phrases in a row at one pace before the next is cut a step differently
 BURST_BEATS = 2     # the beats before a big moment that become quick cuts
 HOLD_BEATS = 4      # the shot that answers them
 MIN_GAP = 0.2       # seconds: no two cuts closer than this
@@ -78,13 +85,72 @@ def _phrases(song: dict, parts: list[dict], period: float) -> tuple[dict[int, li
     return out, ", ".join(said) + (f" ({pace})" if pace else "")
 
 
+def _layer_phrases(song: dict, parts: list[dict], period: float, lay: dict, variation: int = 0) -> tuple[dict[int, list[int]], list[tuple[float, str | None]], str]:
+    """How each eight beats are cut from the layers playing in them (0 long hold .. 3 on the beat), by part; the
+    extra cuts where a layer comes in or drops out; and the same in words."""
+    n = len(song["beats"])
+    on = {name: [False] * n for name in shape.LAYER_WORDS}
+    for name, runs in (lay.get("on") or {}).items():
+        for x, y in runs:
+            for i in range(max(0, x), min(n, y)):
+                on[name][i] = True
+    busy = [float(x) for x in lay.get("busy") or []] + [0.0] * n
+    cells = [(pi, a, min(p["b"], a + 8), p["kind"], (a - p["a"]) // 8) for pi, p in enumerate(parts) for a in range(p["a"], p["b"], 8)]
+    means = sorted(sum(busy[a:b]) / max(1, b - a) for _, a, b, _, _ in cells) or [0.0]
+    hi = means[min(len(means) - 1, int(0.75 * len(means)))]
+    shift = -1 if period < SONG_FAST else 1 if period > SONG_SLOW else 0
+    out: dict[int, list[int]] = {}
+    count = {0: 0, 1: 0, 2: 0, 3: 0}
+    prev, same = None, int(variation) % LAYERS_SAME
+    for pi, a, b, kind, k in cells:
+        act = [name for name in on if sum(on[name][a:b]) * 2 >= b - a]
+        beat = "kick" in act or "drums" in act
+        if not act:
+            t = 0
+        elif not beat:
+            t = 0 if len(act) == 1 else 1
+        else:
+            t = 3 if (sum(busy[a:b]) / max(1, b - a) >= hi and len(act) >= 3) or (kind == "drop" and k < 2) else 2
+        if kind == "breakdown":
+            t = min(t, 1)
+        if t and shift:
+            t = max(1, min(3, t + shift))
+        same = same + 1 if t == prev else 1
+        prev = t
+        if same > LAYERS_SAME:          # the same pace too long: this phrase breathes, or picks up
+            t = t - 1 if t >= 2 else t + 1
+            same = 0
+        out.setdefault(pi, []).append(t)
+        count[t] += 1
+    extra: dict[float, str | None] = {}
+    changes = 0
+    for name, runs in (lay.get("on") or {}).items():
+        for x, y in runs:
+            if 2 <= x < n - 2:
+                extra.setdefault(float(x), None)
+                changes += 1
+                if name in ("kick", "drums"):       # the drums come in on two quick cuts
+                    extra[float(x - 2)] = extra.get(float(x - 2)) or "jump"
+                    extra[float(x - 1)] = "jump"
+            if 2 <= y < n - 2:
+                extra.setdefault(float(y), "hold" if name in ("kick", "drums") else None)       # the drums leave: the next shot is held
+                changes += 1
+    total = max(1, sum(count.values()))
+    plays = [f"{shape.LAYER_WORDS[name]} for {round(100 * sum(on[name]) / max(1, n))}%" for name in ("melody", "bass", "kick", "drums") if any(on[name])]
+    said = [f"{SONG_WORDS[t]} for {round(100 * count[t] / total)}%" for t in (3, 2, 1, 0) if count[t]]
+    moves = (f"{changes} places where one comes in or drops out, each given a cut" if changes
+             else "none of them comes in or drops out part-way, so the pace follows how busy the drums are")
+    read = f"{', '.join(plays)} of the song; {moves}; " + ", ".join(said)
+    return out, sorted(extra.items(), key=lambda kv: kv[0]), read
+
+
 def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "balanced", variation: int = 0,
              look: bool = True) -> dict:
     """Cuts for the stretch of a song from `a` to `b` seconds: {"cuts": [{"t": seconds into the song, "kind"}], ...}.
     `kind` is None for an ordinary cut, "jump" for a quick cut (the same shot jumped forward, or the next photo of a
     run) and "hold" for the longer shot that answers a run of quick cuts."""
-    if level not in (*LEVELS, SONG):
-        raise ValueError(f"The level is one of {', '.join((*LEVELS, SONG))}")
+    if level not in (*LEVELS, SONG, LAYERS):
+        raise ValueError(f"The level is one of {', '.join((*LEVELS, SONG, LAYERS))}")
     song = shape.of_track(track, look)
     beats = song["beats"]
     n = len(beats)
@@ -97,13 +163,21 @@ def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "
     marks: list[tuple[float, str | None]] = []
     held, bursts = False, 0
     tiers, read = _phrases(song, parts, period) if level == SONG else ({}, "")
+    extra: list[tuple[float, str | None]] = []
+    if level == LAYERS:
+        lay = shape.layers_of(track) if look else None
+        if lay and lay.get("n") == n and any(lay.get("on", {}).values()):
+            tiers, extra, read = _layer_phrases(song, parts, period, lay, variation)
+        else:       # the file cannot be read: the song's loudness, phrase by phrase
+            tiers, read = _phrases(song, parts, period)
+            read = "the song's file could not be read for its instruments, so by how full each eight beats are: " + read
     turn = {0: int(variation), 1: int(variation), 2: int(variation), 3: int(variation)}
     for pi, p in enumerate(parts):
         nxt = parts[pi + 1] if pi + 1 < len(parts) else None
         into = bool(nxt) and (nxt["kind"] == "drop" or (level == "lively" and nxt["kind"] == "groove" and p["kind"] in ("intro", "breakdown")))
         burst = level != "calm" and into and p["b"] - p["a"] >= BURST_BEATS + 4
         end = p["b"] - (BURST_BEATS if burst else 0)
-        if level == SONG:       # each eight beats cut by how full they are, the two patterns of a pace in turn
+        if level in (SONG, LAYERS):       # each eight beats cut by how full they are, the two patterns of a pace in turn
             at = float(p["a"])
             for t in tiers.get(pi, []):
                 if end - at < 2 and at > p["a"]:     # too little left for a shot: the one before runs on
@@ -155,7 +229,13 @@ def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "
             bursts += 1
     lo, hi = float(a or 0.0), float(b) if b else float(track.get("duration") or beats[-1])
     cuts: list[dict] = []
-    for pos, kind in sorted(marks):
+    if extra:           # where a layer comes in or drops out: a cut there, in place of whatever the pattern had
+        by = {round(pos, 3): kind for pos, kind in marks}
+        for pos, kind in extra:
+            if kind is not None or round(pos, 3) not in by:
+                by[round(pos, 3)] = kind
+        marks = list(by.items())
+    for pos, kind in sorted(marks, key=lambda m: m[0]):
         t = _time(beats, pos)
         if lo + 0.5 < t < hi - 0.5 and (not cuts or t - cuts[-1]["t"] >= MIN_GAP):
             cuts.append({"t": round(t, 3), "kind": kind})
@@ -288,7 +368,7 @@ SLOW_FLOOR = 0.25       # and never slower than a quarter speed
 
 
 def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None,
-          level: str | None = None, fps: float = 30.0, length: float | None = None) -> dict:
+          level: str | None = None, fps: float = 30.0, length: float | None = None, variation: int = 0) -> dict:
     """The same shots, in the same order, retimed onto another song.
 
     The video keeps its length (or the song's, when that is shorter). Cuts are made from the song itself at the
@@ -300,8 +380,8 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
     level whatever the number of shots: where the song asks for more cuts than there are shots, a shot takes the
     next cut too as a quick cut inside it, so the rhythm of the song is kept.
     Returns {"segments", "offset", "total", "level", "notes"}; nothing is saved."""
-    if level is not None and level not in (*LEVELS, SONG):
-        raise ValueError(f"The level is one of {', '.join((*LEVELS, SONG))}")
+    if level is not None and level not in (*LEVELS, SONG, LAYERS):
+        raise ValueError(f"The level is one of {', '.join((*LEVELS, SONG, LAYERS))}")
     from . import story
     segs = [dict(s) for s in segments if s.get("clip_id") in clips]
     if not segs:
@@ -321,7 +401,7 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
     reads: dict[str, str] = {}
 
     def units_for(level: str) -> list[dict]:
-        got = generate(track, offset, offset + total, level, 0)
+        got = generate(track, offset, offset + total, level, int(variation or 0))
         reads[level] = got.get("read") or ""
         marks = sorted((round(c["t"] - offset, 3), c.get("kind")) for c in got["cuts"] if 0.25 < c["t"] - offset < total - 0.25)
         edges = [(0.0, None)] + marks + [(round(total, 3), None)]
@@ -401,7 +481,9 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
                 jumps += 1
             out.append(seg)
             at += (y - x) * sp + REFIT_SKIP
-    words = f"the song's own musicality: {reads.get(SONG) or 'cut by how full each eight beats are'}" if level == SONG else f"{level}: {LEVEL_WORDS[level]}"
+    words = (f"the song's own musicality: {reads.get(SONG) or 'cut by how full each eight beats are'}" if level == SONG
+             else f"by its instruments and phrases: {reads.get(LAYERS) or 'cut by which instruments play in each eight beats'}" if level == LAYERS
+             else f"{level}: {LEVEL_WORDS[level]}")
     notes = [f"Cut to “{track.get('title') or 'the song'}” at {round(float(track.get('bpm') or 0))} BPM, {words}"]
     if jumps:
         notes.append(f"{jumps} quick cuts jump forward inside their shot, where the song builds")

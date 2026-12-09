@@ -141,6 +141,90 @@ def read(rms: np.ndarray, low: np.ndarray | None = None, high: np.ndarray | None
     return out
 
 
+# ---------------------------------------------------------------- the layers of a song
+
+LAYERS_V = 1
+LAYER_WORDS = {"kick": "the kick", "drums": "snare and hats", "bass": "the bass", "melody": "voice and melody"}
+LAYER_ON = 0.3          # a layer plays on a beat when it is this much of its own usual level there
+LAYER_MIN = 4           # and it is in, or out, for at least this many beats
+
+
+def layer_features(y: np.ndarray, sr: int, beats: list[float]) -> dict:
+    """Per beat, how much of each layer of the song is sounding: the sound is split into what rings (notes) and what
+    hits (drums), and each into bands. {"kick": hits under 150 Hz, "drums": hits above it (snare, hats), "bass": notes
+    under 200 Hz, "melody": notes from 300 Hz to 3.4 kHz (the voice and the lead instruments, which cannot be told
+    apart this way), "busy": how many new hits there are}. No model is used."""
+    import librosa
+    hop, n_fft = 512, 2048
+    mag = np.abs(librosa.stft(y, n_fft=n_fft, hop_length=hop))
+    ring, hit = librosa.decompose.hpss(mag)
+    freq = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
+    bands = {"kick": (hit[freq < LOW_HZ] ** 2).sum(axis=0), "drums": (hit[freq >= LOW_HZ] ** 2).sum(axis=0),
+             "bass": (ring[freq < 200.0] ** 2).sum(axis=0), "melody": (ring[(freq >= 300.0) & (freq <= 3400.0)] ** 2).sum(axis=0)}
+    flux = np.concatenate([[0.0], np.maximum(0.0, np.diff(hit, axis=1)).sum(axis=0)])
+    period = (beats[-1] - beats[0]) / max(1, len(beats) - 1) if len(beats) > 1 else 0.5
+    edges = [*beats, beats[-1] + period] if beats else []
+    out: dict[str, list[float]] = {k: [] for k in (*bands, "busy")}
+    for a, b in zip(edges, edges[1:]):
+        i, j = int(round(a * sr / hop)), max(int(round(a * sr / hop)) + 1, int(round(b * sr / hop)))
+        for key, band in bands.items():
+            part = band[i:j]
+            out[key].append(float(np.sqrt(part.mean())) if part.size else 0.0)
+        part = flux[i:j]
+        out["busy"].append(float(part.mean()) if part.size else 0.0)
+    return {k: np.array(v) for k, v in out.items()}
+
+
+def read_layers(feat: dict) -> dict:
+    """Where each layer plays: {"v", "n", "on": {layer: [[a, b], ...]} in beats (a to b-1), "busy": per beat, 0..1}."""
+    n = len(feat.get("busy", []))
+    out = {"v": LAYERS_V, "n": n, "on": {}, "busy": []}
+    if n < 16:
+        return out
+    busy = np.asarray(feat["busy"], float)
+    out["busy"] = [round(float(x), 2) for x in np.clip(busy / (float(np.percentile(busy, 90)) or 1.0), 0, 1)]
+    for name in LAYER_WORDS:
+        x = np.asarray(feat[name], float)
+        top = float(np.percentile(x, 90))
+        if top <= 0:
+            out["on"][name] = []
+            continue
+        x = x / top
+        smooth = np.array([float(np.median(x[max(0, i - 1):i + 2])) for i in range(n)])
+        on = smooth > LAYER_ON
+        for a, b in _runs(~on):         # a gap shorter than the least is not the layer leaving
+            if b - a < LAYER_MIN and a > 0 and b < n:
+                on[a:b] = True
+        out["on"][name] = [[a, b] for a, b in _runs(on) if b - a >= LAYER_MIN]
+    return out
+
+
+def layers_of(track: dict) -> dict | None:
+    """The layers of a song in the library, read from the file once and kept with its shape; None when the file
+    cannot be read."""
+    with db.session() as con:
+        r = db.row(con.execute("SELECT id, path, duration, beats, shape FROM tracks WHERE id=?", (track.get("id"),)).fetchone()) \
+            if track.get("id") else None
+    if not r:
+        return None
+    beats = grid(r.get("beats") or [], r.get("duration"))
+    kept = r.get("shape") if isinstance(r.get("shape"), dict) else {}
+    lay = kept.get("layers") if isinstance(kept.get("layers"), dict) else None
+    if lay and lay.get("v") == LAYERS_V and lay.get("n") == len(beats):
+        return lay
+    if len(beats) < 16:
+        return None
+    try:
+        from . import music
+        lay = read_layers(layer_features(music.decode(r["path"]), music.SR, beats))
+    except Exception:  # noqa: BLE001  the file is away or cannot be decoded
+        return None
+    whole = of_track(track)          # the shape is kept first, so the layers are stored beside it
+    with db.session() as con:
+        con.execute("UPDATE tracks SET shape=? WHERE id=?", (db.dumps({**{k: v for k, v in whole.items() if k != "beats"}, "layers": lay}), r["id"]))
+    return lay
+
+
 TITLE_COUNTS = (15, 16, 31, 32)      # count 16 or count 32 of the song, whichever way its first beat is counted
 
 
@@ -213,6 +297,8 @@ def of_track(track: dict, look: bool = True) -> dict:
             from . import music
             f = features(music.decode(src["path"]), music.SR, beats)
             got = {**read(f["rms"], f["low"], f["high"]), "from": "sound"}
+            if kept and isinstance(kept.get("layers"), dict):
+                got["layers"] = kept["layers"]
             if r:
                 with db.session() as con:
                     con.execute("UPDATE tracks SET shape=? WHERE id=?", (db.dumps(got), r["id"]))

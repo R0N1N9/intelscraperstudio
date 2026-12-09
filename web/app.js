@@ -628,6 +628,18 @@ function shootCard(s) {
 // screen, a tray in the corner of every other screen, and a bar beside the button that started it.
 const pace = new Map();       // job id -> where and when this stretch of progress began, for the time left
 const dismissed = new Set();
+// The video a finished job made, if it made one: watched from the job's own box.
+const jobStory = (j) => { const r = j.result || {}; return j.status === 'done' && (j.kind === 'story' || j.kind === 'index') ? (r.id && r.path ? r.id : (Array.isArray(r.stories) && r.stories.length && r.stories[r.stories.length - 1]?.id) || null) : null; };
+function watchStory(id, title) {
+  $('#jobWatch')?.remove();
+  const o = document.createElement('div');
+  o.id = 'jobWatch'; o.className = 'job-watch'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', `Watching ${title}`);
+  o.innerHTML = `<div class="panel job-watch-box"><div class="row-sw" style="gap:10px"><b style="font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</b><span style="display:flex;gap:6px;flex:none"><a class="btn sm" href="#editor/${id}" data-wclose>Open in the editor</a><button class="btn sm primary" data-wclose aria-label="Close the video">Close ✕</button></span></div><video controls autoplay playsinline src="/api/stories/${id}/video"></video></div>`;
+  document.body.append(o);
+  o.onclick = (ev) => { if (ev.target === o || ev.target.closest('[data-wclose]')) o.remove(); };
+  $('button[data-wclose]', o).focus();
+}
+addEventListener('keydown', (ev) => { if (ev.key === 'Escape') $('#jobWatch')?.remove(); });
 function timeLeft(j) {
   if (j.status !== 'running' || !j.total || j.paused) { pace.delete(j.id); return ''; }   // after a pause the estimate starts again
   const f = j.done / j.total, now = Date.now(), p = pace.get(j.id);
@@ -666,10 +678,11 @@ function drawJobs() {
   // the tray: what is running now, what finished in the last few seconds, and problems until you close them
   let tray = $('#jobTray');
   if (!tray) { tray = document.createElement('div'); tray.id = 'jobTray'; tray.className = 'job-tray panel'; tray.setAttribute('aria-live', 'polite'); document.body.append(tray); }
-  const recent = state.jobs.filter((j) => !dismissed.has(j.id) && ((j.status === 'done' && Date.now() / 1000 - j.finished < 8) || (['error', 'lost'].includes(j.status) && Date.now() / 1000 - j.finished < 600)));
+  const recent = state.jobs.filter((j) => !dismissed.has(j.id) && ((j.status === 'done' && Date.now() / 1000 - j.finished < (jobStory(j) ? 900 : 8)) || (['error', 'lost'].includes(j.status) && Date.now() / 1000 - j.finished < 600)));
   const shown = current() === 'studio' ? [] : [...active, ...recent].slice(0, 4);
   tray.hidden = !shown.length;
-  tray.innerHTML = shown.map((j) => jobRow(j) + (['error', 'lost'].includes(j.status) ? `<button class="btn ghost sm" data-dismiss="${j.id}" style="align-self:flex-end">Close</button>` : '')).join('');
+  tray.innerHTML = shown.map((j) => jobRow(j) + (jobStory(j) ? `<span style="display:flex;gap:6px;align-self:flex-end;margin:2px 0 6px"><button class="btn sm primary" data-watch="${jobStory(j)}" data-title="${esc(j.title.replace(/^Video · /, ''))}" title="Plays the finished video here. Close it whenever you like.">▶ Watch it</button><a class="btn sm" href="#editor/${jobStory(j)}">Edit</a><button class="btn ghost sm" data-dismiss="${j.id}">Close</button></span>` : ['error', 'lost'].includes(j.status) ? `<button class="btn ghost sm" data-dismiss="${j.id}" style="align-self:flex-end">Close</button>` : '')).join('');
+  $$('[data-watch]', tray).forEach((b) => (b.onclick = () => watchStory(+b.dataset.watch, b.dataset.title)));
   $$('[data-dismiss]', tray).forEach((b) => (b.onclick = () => { dismissed.add(b.dataset.dismiss); drawJobs(); }));
   wireJobs(tray);
   // beside the button that started it

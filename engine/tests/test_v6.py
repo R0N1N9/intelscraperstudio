@@ -504,6 +504,33 @@ def test_the_finest_points_of_a_song_are_its_builds_and_its_top(monkeypatch):
     assert all(0 <= s["start"] < s["end"] <= 10.0 for s in late["spans"]) and late["spans"][0]["kind"] == "build" and abs(late["spans"][0]["start"] - 2.0) < 0.05
 
 
+def test_cuts_follow_the_instruments_and_phrases_of_a_song(monkeypatch):
+    import numpy as np
+    from iss import shape
+    feat = {"kick": np.array([0.0] * 64 + [1.0] * 64 + [0.0] * 32 + [1.0] * 40), "drums": np.array([0.0] * 64 + [1.0] * 64 + [0.0] * 32 + [1.0] * 40),
+            "bass": np.array([0.0] * 32 + [1.0] * 168), "melody": np.array([1.0] * 100 + [0.0] * 20 + [1.0] * 80),
+            "busy": np.array([0.1] * 64 + [0.5] * 32 + [1.0] * 32 + [0.1] * 32 + [1.0] * 40)}
+    lay = shape.read_layers(feat)
+    assert lay["on"]["kick"] == [[64, 128], [160, 200]] and lay["on"]["bass"] == [[32, 200]] and lay["on"]["melody"] == [[0, 100], [120, 200]]
+    song = _song()
+    monkeypatch.setattr(shape, "parts", lambda s, n=None: [{"kind": "groove", "a": 0, "b": 200}])
+    monkeypatch.setattr(shape, "layers_of", lambda t: lay)
+    got = cuts.generate(song, 0.0, 100.0, "layers")
+    ts = [c["t"] for c in got["cuts"]]
+    gaps = lambda a, b: [y - x for x, y in zip([t for t in ts if a <= t <= b], [t for t in ts if a <= t <= b][1:])]  # noqa: E731
+    assert min(gaps(0, 12)) >= 3.9 and min(gaps(12, 16)) <= 2.1      # the voice alone: long, steady shots, and a change after three phrases
+    assert max(gaps(34, 62)) <= 2.1 and min(gaps(48, 62)) <= 0.5      # the drums in: quick, on the beat where they are busiest
+    for change in (16.0, 32.0, 50.0, 60.0, 64.0, 80.0):  # bass in, drums in, melody out and back, drums out and back: a cut on each
+        assert any(abs(t - change) < 0.01 for t in ts), change
+    jumps = [c["t"] for c in got["cuts"] if c["kind"] == "jump"]
+    assert 31.0 in jumps and 31.5 in jumps               # the drums come in on two quick cuts
+    assert "voice and melody" in got["read"] and "comes in or drops out" in got["read"]
+    assert [c["t"] for c in cuts.generate(song, 0.0, 100.0, "layers", 1)["cuts"]] != ts      # another take
+    clips = {i: {"id": i, "kind": "video", "duration": 30.0, "score": 0.5, "fps": 30.0} for i in range(1, 21)}
+    r = cuts.refit([{"clip_id": i, "start": 0.0, "length": 5.0, "speed": 1} for i in range(1, 21)], clips, song, offset=0.0, level="layers")
+    assert abs(r["total"] - 100.0) < 0.3 and "instruments and phrases" in r["notes"][0]
+
+
 def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811
     import numpy as np
     from iss import trip

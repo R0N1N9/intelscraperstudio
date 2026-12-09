@@ -308,7 +308,7 @@ export function install(ctx) {
       const cur = e.segs.reduce((x, q) => x + q.length, 0), n0 = e.segs.length;
       let grew = 0;
       if (use && cur > 0 && n0 && use.b - use.a > cur * 1.1) grew = winFiner(e, Math.round(n0 * ((use.b - use.a) / cur - 1)), true);
-      const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id, level: edLevel() || null, fps: outFps(e), ...(use ? { offset: use.a, total: use.b - use.a } : {}) } });
+      const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id, level: edLevel() || null, fps: outFps(e), variation: e.vary || 0, ...(use ? { offset: use.a, total: use.b - use.a } : {}) } });
       const labels = Object.fromEntries(e.segs.map((q) => [q.clip_id, q.label]));
       e.segs = r.segments.map((q) => ({ clip_id: q.clip_id, start: +(+q.start).toFixed(2), length: +(+q.length).toFixed(2), speed: q.speed || 1, label: labels[q.clip_id] || '', words: q.words || [], pin: !!q.pin, ...(q.mute ? { mute: true } : {}), dip: q.dip || 0, rise: q.rise || 0, tone: q.tone || null }));
       e.sel = 0; e.sync = 'off'; e.lane = { track_id: e.track_id, offset: r.offset, total: r.total }; e.cutFor = e.track_id; e.draft = r.notes; e.songUse = null;
@@ -377,8 +377,8 @@ export function install(ctx) {
   const winIn = (e) => (e.win?.clips || []).filter((c) => { const t = tOf(c); return t >= e.win.sel[0] && t <= e.win.sel[1]; });
   // What More scenes may bring in: video clips unless told otherwise, photos only when switched on. Remembered.
   // How the cuts are laid on the song: the song's own musicality unless another is chosen. Remembered.
-  const ED_LEVELS = [['song', 'The song’s own'], ['calm', 'Calm'], ['balanced', 'Balanced'], ['lively', 'Lively'], ['', 'Closest to my cuts']];
-  const edLevel = () => { const v = localStorage.getItem('iss.edLevel'); return ED_LEVELS.some(([k]) => k === v) ? v : 'song'; };
+  const ED_LEVELS = [['layers', 'Instruments and phrases'], ['song', 'The song’s loudness'], ['calm', 'Calm'], ['balanced', 'Balanced'], ['lively', 'Lively'], ['', 'Closest to my cuts']];
+  const edLevel = () => { const v = localStorage.getItem('iss.edLevel'); return ED_LEVELS.some(([k]) => k === v) ? v : 'layers'; };
   // A photo intro: photos alone for the sixteen counts of the song that lead into its first drop, cut to its beat; the
   // video's own first shot then lands on the drop. A song with no drop: the sixteen counts before the first shot.
   async function photoIntro(e, kind = 'photo') {
@@ -1005,7 +1005,8 @@ export function install(ctx) {
         <button class="btn sm" id="edCutFiner" ${e.segs.length ? '' : 'disabled'} title="Cuts the chosen shots, or all of them, again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. The cuts between the shots move onto the pattern and video shots with film to spare are cut again inside. Opens a list to choose from.">✂ Cut finer ▾</button>
         <button class="btn sm" id="edTitle32" ${e.segs.length ? '' : 'disabled'} aria-pressed="${e.segs.some((s) => (s.words || []).some(isBigTitle))}" title="Sets the video’s title large in the middle of the picture, coming in after 32 counts of the song and staying for 8. Press again to take it off.">${e.segs.some((s) => (s.words || []).some(isBigTitle)) ? 'Big title off' : 'Big title at count 32'}</button>
         <select class="input sm" id="edSongTop" style="width:auto;max-width:230px" aria-label="Song" title="The song under this video. Choose another, then press Cut everything to the beat."><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select>
-        <select class="input sm" id="edLevel" style="width:auto" aria-label="Musicality" title="How the cuts follow the song. The song’s own: every eight beats are measured against the rest of the song, with long holds where it is quiet, a cut on the bar or every two beats as it fills, and cuts on the beat at its drops, never the same way twice in a row. Changing this cuts the same shots again.">${ED_LEVELS.map(([k, n]) => `<option value="${k}" ${edLevel() === k ? 'selected' : ''}>Musicality: ${n}</option>`).join('')}</select>
+        <select class="input sm" id="edLevel" style="width:auto" aria-label="Musicality" title="How the cuts follow the song. Instruments and phrases: the app listens for the kick, the snare and hats, the bass, and the voice and melody, phrase by phrase (eight counts), and cuts long and steady while a voice or melody is alone, quicker as the drums come in, with a cut wherever one of them comes in or drops out. The song’s loudness: every eight beats are measured against the rest of the song. Changing this cuts the same shots again.">${ED_LEVELS.map(([k, n]) => `<option value="${k}" ${edLevel() === k ? 'selected' : ''}>Musicality: ${n}</option>`).join('')}</select>
+        <button class="btn sm key" id="edVary" ${e.track_id && e.segs.length ? '' : 'disabled'} title="Cuts the same shots again by the song’s instruments and phrases: slow, steady shots while a voice or melody plays alone, fast cuts where the drums are in, a cut wherever an instrument comes in or drops out, and a change of pace at least every three phrases. Press again for another take. The first time on a song it listens for a few seconds.">♪ Vary the cuts by the instruments</button>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
         <button class="btn sm" id="edResolve" title="Saves a folder beside the saved video that opens in DaVinci Resolve (the free version too): the cut with your original files, slow motion and the song, and a script that sorts every file of the trip into bins by day and place. It exports the saved video, so render your changes first.">Export for Resolve</button>
         <button class="btn sm" id="edTimeline" title="Saves a timeline file DaVinci Resolve and Premiere Pro open with your original clips, the cuts, speeds and music">Timeline file (Resolve, Premiere)</button>
@@ -1297,6 +1298,13 @@ export function install(ctx) {
         drawEditor();
         toast(r.slow.length ? `${plural(r.slow.length, 'shot')} of the ${r.can} filmed fast now in smooth slow motion, the ones with most movement first. The cuts have not moved. Press again to undo, or right-click any shot to change its speed.` : 'No shot here can be slowed smoothly: none is long enough on screen and filmed at twice the video’s frame rate.');
       } catch (err) { toast(err.message); drawEditor(); }
+    };
+    if ($('#edVary')) $('#edVary').onclick = async (ev) => {
+      e.vary = edLevel() === 'layers' && e.cutFor === e.track_id && e.varied ? (e.vary || 0) + 1 : e.vary || 0;      // pressed again: another take
+      e.varied = true;
+      localStorage.setItem('iss.edLevel', 'layers');
+      ev.currentTarget.disabled = true; ev.currentTarget.textContent = 'Listening to the instruments…';
+      await recut(e, e.songUse && e.songUse.track_id === e.track_id ? e.songUse : null);
     };
     if ($('#edLevel')) $('#edLevel').onchange = (ev) => {       // a new musicality: the same shots are cut again straight away
       localStorage.setItem('iss.edLevel', ev.target.value);

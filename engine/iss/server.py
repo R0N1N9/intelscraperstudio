@@ -2289,6 +2289,7 @@ class RefitIn(BaseModel):
     fps: float | None = None    # the frame rate the video is made at, to know which clips can be slowed smoothly
     offset: float | None = None  # where in the song the video starts; none: its best part for this length
     total: float | None = None   # how much of the song the video takes; none: as long as the shots are now
+    variation: int = 0           # another take of the same level: the patterns are taken in a different turn
 
 
 @app.post("/api/stories/{story_id}/refit")
@@ -2306,7 +2307,7 @@ def story_refit(story_id: int, body: RefitIn):
     try:
         out_fps = float(body.fps or config.load().get("story_fps") or 30)
         return cuts_lib.refit([s.model_dump() for s in body.segments], clips, t, offset=body.offset, level=body.level or None,
-                              fps=out_fps if 10 <= out_fps <= 120 else 30.0, length=body.total)
+                              fps=out_fps if 10 <= out_fps <= 120 else 30.0, length=body.total, variation=body.variation)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

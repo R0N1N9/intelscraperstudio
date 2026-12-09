@@ -330,6 +330,9 @@ a.btn{text-decoration:none}
 /* progress */
 .job-tray{position:fixed;right:18px;bottom:18px;z-index:45;width:min(360px,calc(100vw - 36px));padding:6px 14px;display:flex;flex-direction:column;box-shadow:0 10px 30px rgba(0,0,0,.45)}
 .job-tray[hidden]{display:none}
+.job-watch{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:24px}
+.job-watch-box{display:flex;flex-direction:column;gap:10px;padding:12px 14px;max-width:min(1100px,100%);max-height:100%}
+.job-watch-box video{max-width:100%;max-height:calc(100vh - 130px);background:#000;border-radius:6px}
 [data-jobs]:not([hidden]){border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--raise)}
 .meter.busy i{animation:busy 1.4s ease-in-out infinite}
 @keyframes busy{0%{margin-left:-35%}100%{margin-left:100%}}
