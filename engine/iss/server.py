@@ -2003,6 +2003,7 @@ class SegIn(BaseModel):
     speed: float = 1   # 1 = as filmed, 0.5 = half speed, 2 = double; a quarter to four times
     words: list[dict] | None = None   # words set on this shot: {text, role, place, at, hold}
     pin: bool = False                 # always keep this shot when the cut is reworked
+    mute: bool = False                # this shot plays without the camera's sound
     scene: str | None = None          # the scene this shot belongs to; shots that follow one another with the same name are one scene
     dip: float = 0                    # seconds of fade-out at the end of this shot
     rise: float = 0                   # seconds of fade-in at its start

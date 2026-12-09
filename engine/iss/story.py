@@ -2171,7 +2171,7 @@ def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look:
         if seg["log"]:
             vf.append(analyze.LOG_PREVIEW)  # same quick normalise the previews use, until real LUTs land
         audio = "0:a:0"
-        if speed != 1 or not _has_audio(seg["path"]):  # a slowed or sped-up shot plays without its own sound
+        if speed != 1 or seg.get("mute") or not _has_audio(seg["path"]):  # a slowed, sped-up or muted shot plays without its own sound
             inputs += silence
             audio = "1:a:0"
     if look.get("even") and seg.get("grade"):   # first each clip toward the others, then the mood over all of them
@@ -3890,6 +3890,8 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             s["words"] = clean_words(raw["words"])
         if raw.get("pin"):      # pinned in the editor: tools that rework the cut leave this shot in
             s["pin"] = True
+        if raw.get("mute") and c["kind"] == "video":    # silenced in the editor: the music carries it
+            s["mute"] = True
         for key in ("dip", "rise"):     # this shot's own fade out and in, and what they go to
             if clean_fade(raw, key):
                 s[key] = clean_fade(raw, key)

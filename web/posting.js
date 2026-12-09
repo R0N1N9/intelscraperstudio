@@ -102,7 +102,7 @@ export function install(ctx) {
     const byId = Object.fromEntries(d.clips.map((c) => [c.id, c]));
     state.ed = {
       id: +arg, clips: d.clips, byId,
-      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(2), length: +(s.length || 3).toFixed(2), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }))),
+      segs: (plan.scenes || []).flatMap((sc) => sc.segments.map((s) => ({ clip_id: s.clip_id, start: +(s.start || 0).toFixed(2), length: +(s.length || 3).toFixed(2), speed: s.speed || 1, label: sc.label, words: s.words || [], pin: !!s.pin, mute: !!s.mute, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }))),
       track0: plan.track?.id || 0, offset0: plan.track?.offset ?? (plan.tracks || [])[0]?.offset ?? null,
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       fps: plan.render?.fps || null, aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
@@ -307,7 +307,7 @@ export function install(ctx) {
     const verdict = { keep: 'a keeper', review: 'a close call', reject: 'rejected' }[c.final || c.verdict] || '';
     return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
   };
-  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, photo_style: e.photo_style || 'card', songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
+  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, mute, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, mute: !!mute, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, photo_style: e.photo_style || 'card', songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
   // ---- the time the footage comes from: a bar over the shots. Its two ends are dragged to reach further back or
   // forward (hours, days, months); More scenes brings in shots from inside it, each where it belongs in time.
   const DAY = 864e5;
@@ -363,7 +363,7 @@ export function install(ctx) {
     for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
     const total = e.segs.reduce((a, s) => a + s.length, 0) + lens.reduce((a, x) => a + x, 0);
     e.introWas = { lane: e.lane, sync: e.sync };
-    e.segs.unshift(...got.map((c, k) => ({ clip_id: c.id, start: clipIn(c, lens[k]), length: +lens[k].toFixed(2), label: 'Intro', intro: true, fresh: true })));
+    e.segs.unshift(...got.map((c, k) => ({ clip_id: c.id, start: clipIn(c, lens[k]), length: +lens[k].toFixed(2), label: 'Intro', intro: true, fresh: true, ...(kind === 'video' ? { mute: true } : {}) })));
     e.lane = { track_id: e.track_id, offset: r.offset, total }; e.sync = 'off'; e.cutFor = e.track_id; e.sel = 0;
     drawEditor();
     toast(`${plural(got.length, what)} open the video over sixteen counts at ${Math.round(r.bpm)} BPM: held at first, quicker toward the end. ${r.before ? 'The song now starts sixteen counts sooner, so every cut after it is where it was on the song.' : 'This song has no sixteen counts before where the video starts, so the rest moved back by exactly sixteen counts and stays on the beat.'} Press the button again to take it out.`);
@@ -405,7 +405,8 @@ export function install(ctx) {
       for (const c of got) { e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c); }
       return got;
     };
-    const shot = (c, len) => ({ clip_id: c.id, start: clipIn(c, len), length: +len.toFixed(2), label: kind === 'photo' ? 'Photos' : 'Clips', added: way, fresh: true });
+    const quiet = kind === 'video' && ['drops', 'steps', 'sets', 'intro'].includes(way);       // quick cuts of video come in silent: the music carries them
+    const shot = (c, len) => ({ clip_id: c.id, start: clipIn(c, len), length: +len.toFixed(2), label: kind === 'photo' ? 'Photos' : 'Clips', added: way, fresh: true, ...(quiet ? { mute: true } : {}) });
     const carve = (a, b, news) => {       // photos take the place of the film from a to b: nothing after them moves
       const st = starts(), ends = st.map((t, i) => t + e.segs[i].length);
       for (const t of [...st, ...ends]) { if (Math.abs(t - a) < 0.3) a = t; if (Math.abs(t - b) < 0.3) b = t; }
@@ -436,7 +437,7 @@ export function install(ctx) {
       if (most < 0.15) return 0;                    // too little film in the clip to see it jump
       const skip = Math.min(0.6, most);
       const base = Math.max(0, Math.min((x.start || 0) + (a - st[i]) * sp, (c.duration || 0) - film - skip * (count - 1)));    // from where it was playing, or earlier when the clip ends too soon
-      return carve(a, d, Array.from({ length: count }, (_, j) => ({ clip_id: c.id, start: +(base + j * (len * sp + skip)).toFixed(2), length: +len.toFixed(2), ...(sp !== 1 ? { speed: sp } : {}), label: x.label || '', added: way, fresh: true }))) ? count : 0;
+      return carve(a, d, Array.from({ length: count }, (_, j) => ({ clip_id: c.id, start: +(base + j * (len * sp + skip)).toFixed(2), length: +len.toFixed(2), ...(sp !== 1 ? { speed: sp } : {}), label: x.label || '', added: way, fresh: true, mute: true }))) ? count : 0;
     };
     let stepped = 0;
     if (way === 'steps') {
@@ -544,7 +545,7 @@ export function install(ctx) {
     if (e.lane) e.lane = { ...e.lane, total };
     e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
     const where = { steps: 'on the four beats before a drop, the shot there cut in steps', places: 'at the start of a new place', walk: 'a frame to the beat, the person whole in every one', drops: stepped && stepped === n ? 'on the four beats before a drop, the shot there cut in steps (too few fresh clips for quick cuts)' : 'in the four beats before a drop', breaks: 'held over a breakdown', outro: 'after the last shot', days: 'at the start of a new day', between: 'between the shots they were taken between', sets: kind === 'photo' ? 'a frame to the beat, each set where it was taken' : 'as four jump cuts a beat apart, each clip where it was filmed' }[way];
-    toast(n ? `${plural(n, (way === 'sets' && kind === 'video') || stepped === n ? 'jump cut' : what)} put ${where}${places > 1 ? `, in ${places} places` : ''} (outlined on the strip). ${Math.abs(total - total0) > 0.05 ? `The video now runs ${fmtDur(total)}; each addition is a whole number of beats, so the cuts stay on the beat.` : 'They take the place of film there, so no cut moved.'} Undo takes them back.`
+    toast(n ? `${plural(n, (way === 'sets' && kind === 'video') || stepped === n ? 'jump cut' : what)} put ${where}${places > 1 ? `, in ${places} places` : ''} (outlined on the strip). ${Math.abs(total - total0) > 0.05 ? `The video now runs ${fmtDur(total)}; each addition is a whole number of beats, so the cuts stay on the beat.` : 'They take the place of film there, so no cut moved.'}${quiet || stepped ? ' They play without the camera’s sound; right-click one to turn it back on.' : ''} Undo takes them back.`
       : { drops: `This stretch of the song has no drop with four beats before it, or there are too few ${what}s.`, breaks: 'This stretch of the song has no breakdown long enough to hold one.', steps: 'No drop in this stretch of the song has a video shot before it with enough film left to cut in steps.', places: `The video does not move to a new place (by its name, or ${NEW_PLACE_KM} km or more), or there is no unused ${what} from there. Footage without a location is not counted.`, walk: 'No set of photos here shows a person whole in the frame walking in or out.', days: `The video does not cross into a new day, or there is no unused ${what} from those days.`, between: `No unused ${what} was taken between two shots of this video.`, sets: kind === 'photo' ? 'No set of four or more unused photos taken within a couple of seconds of each other was found in the chosen time.' : 'No unused clip here is long enough for four jump cuts.' }[way] || `There were no ${what}s to add.`);
   }
   const PH_SAY = {
@@ -692,6 +693,7 @@ export function install(ctx) {
     m.innerHTML = `<b>${list.length > 1 ? plural(list.length, 'shot') : `Shot ${i + 1}`}</b>
       ${vids.length ? `${it('slow', '◐ Smooth slow motion', smooth.length ? `${speedSay(Math.min(...smooth))}${smooth.length < vids.length ? `, ${smooth.length} of ${vids.length}` : ''}` : 'not at this frame rate', !smooth.length)}
       ${[[0.5, '2× slower'], [0.25, '4× slower'], [0.125, '8× slower'], [1, 'As filmed'], [2, '2× faster'], [4, '4× faster']].map(([v, l]) => it('sp' + v, l, v < 1 && !smooth.some((q) => q <= v + 0.001) ? 'frames blended' : '')).join('')}<hr>` : ''}
+      ${vids.length ? it('mute', vids.every((q) => q.mute) ? 'Sound on: the camera’s own' : 'Mute: no camera sound', vids.every((q) => q.mute) ? '' : 'the music carries it') : ''}
       ${it('pin', list.every((q) => q.pin) ? 'Unpin' : 'Pin: keep when the cut is reworked')}
       ${it('dup', 'Use again right after', '', list.length > 1)}
       ${it('rm', list.length > 1 ? `Remove these ${list.length}` : 'Remove', 'Backspace')}`;
@@ -702,6 +704,7 @@ export function install(ctx) {
       const k = b.dataset.m; menuOff();
       if (k === 'slow') setSpeed(e, list, 'slow');
       else if (k.startsWith('sp')) setSpeed(e, list, +k.slice(2));
+      else if (k === 'mute') { const on = !vids.every((q) => q.mute); for (const q of vids) { if (on) q.mute = true; else delete q.mute; } drawEditor(); toast(`${plural(vids.length, 'shot')} ${on ? 'muted: no camera sound, the music carries on' : 'with the camera’s sound again'}.`); }
       else if (k === 'pin') { const on = !list.every((q) => q.pin); for (const q of list) q.pin = on; drawEditor(); }
       else if (k === 'dup') { e.segs.splice(i + 1, 0, JSON.parse(JSON.stringify({ ...s, pin: false }))); e.sel = i + 1; drawEditor(); }
       else if (k === 'rm') { e.pick = new Set(list); pickRemove(e); }
@@ -741,7 +744,7 @@ export function install(ctx) {
         <button class="btn sm" id="edFiles" title="Opens the video and the folders of its source clips">Show files and sources</button>
         <a class="btn sm" href="#script/${e.id}" title="Narration, subtitles and voiceover">Script</a></div>
       ${winHtml(e)}
-      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}</span>${slowTo(e, e.byId[s.clip_id]) < 1 ? `<i class="slo ${s.speed && s.speed < 1 ? 'on' : ''}" title="Filmed at ${Math.round(e.byId[s.clip_id].fps)} frames a second: plays smoothly up to ${speedSay(slowTo(e, e.byId[s.clip_id]))}. Right-click to slow it.">◐</i>` : ''}</button>`).join('')}</div>
+      <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}${s.mute ? ' · muted' : ''}</span>${slowTo(e, e.byId[s.clip_id]) < 1 ? `<i class="slo ${s.speed && s.speed < 1 ? 'on' : ''}" title="Filmed at ${Math.round(e.byId[s.clip_id].fps)} frames a second: plays smoothly up to ${speedSay(slowTo(e, e.byId[s.clip_id]))}. Right-click to slow it.">◐</i>` : ''}</button>`).join('')}</div>
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}</div>
       <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Drag to reorder (all chosen move together). Right-click for speed. <kbd>⌫</kbd> removes. ◐ can play in slow motion.</span>'}<span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>

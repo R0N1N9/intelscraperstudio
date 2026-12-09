@@ -484,3 +484,14 @@ def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch): 
     got = c.post("/api/photos/walk", json={"sets": [ids, ids[:2], [ids[0], ids[5], ids[0]]]}).json()["sets"]
     assert got[0] == {"walk": ids[1:5], "hero": ids[1], "way": "out"}        # only the frames the person is whole in, in order
     assert got[1] is None and got[2] is None                                 # too few frames; nobody in them
+
+
+def test_a_muted_shot_keeps_its_mark_and_plays_without_camera_sound(journey):  # noqa: F811
+    with db.session() as con:
+        vids = db.rows(con.execute("SELECT id FROM clips WHERE kind='video' AND verdict='keep' ORDER BY recorded_at LIMIT 3"))
+        sid = con.execute("INSERT INTO stories(shoot_id, title, path, duration, track_id, plan) VALUES (NULL, 'M', '/nowhere/m.mp4', 5, NULL, ?)",
+                          (db.dumps({"title": "M", "scenes": [{"label": "A", "segments": [{"clip_id": vids[0]["id"], "start": 0, "length": 1.5}]}]}),)).lastrowid
+    edit = {"segments": [{"clip_id": v["id"], "start": 0.0, "length": 1.5, "mute": i == 1} for i, v in enumerate(vids)]}
+    plan = story.plan_from_edit(sid, edit)
+    shots = _shots(plan)
+    assert [bool(s.get("mute")) for s in shots] == [False, True, False]
