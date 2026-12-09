@@ -160,7 +160,11 @@ The app keeps its own copy (your files are not changed) and the font can then be
 
 **Cut finer.** *✂ Cut finer ▾*, at the top of the editor and beside the chosen shots, cuts the chosen shots (or every shot when none is chosen) again on a tighter pattern of the song: *Syncopated* (a cut after a beat and a half, another a beat and a half on, then the bar: 3-3-2), *On every beat*, or *On every half-beat*. The cuts between the shots move onto the pattern, and a video shot with film to spare is cut again inside, jumping forward each time. A photo is never cut in two: where a cut falls inside one, the next unused photo taken closest to it in time is cut in instead. The stretch stays as long as it was; pinned shots are left alone.
 
-**On the strip.** A click highlights a shot, a double click takes you to it in the list below, and a right-click opens everything that can be done to it or to the chosen shots: slow motion, speed, cut finer, mute, pin, remove. *Mute* is also a button beside the chosen shots, and the **M** key mutes or unmutes the highlighted shots.
+**The song bar.** Under the timeline the whole song is drawn as a bar, with a box over the part the video takes. Drag the box to start somewhere else in the song; drag an end to take more or less of it. When you let go the video is fitted to that stretch: the shots are cut to it again, and when it is longer than the video, more scenes are brought in first. Choosing another song takes all of it unless you drag the box before pressing *Cut to the new song*; *Use the whole song* does the same at any time.
+
+**New video from shoots.** The list of shoots on the Video editor screen can be searched by name or date (*june 2025*, *saturday*, *2025-06-14*) and narrowed with a From and a to date; *Choose all shown* takes every shoot left.
+
+**On the strip.** A click highlights a shot, a double click plays the video from it, and a right-click opens everything that can be done to it or to the chosen shots: slow motion, speed, cut finer, mute, pin, remove. *Mute* is also a button beside the chosen shots, and the **M** key mutes or unmutes the highlighted shots.
 
 **Big title at count 32.** Sets the video's title large in the middle of the picture, coming in after 32 counts of the song as the video plays it and staying for 8, across the cuts. Press again to take it off. Its font and colour are the ones in Settings.
 

@@ -481,6 +481,16 @@ def test_an_intro_leads_into_the_first_drop_and_a_title_can_run_across_cuts(jour
         assert len(r.json()["beats"]) > 8 and r.json()["first"] == 0
 
 
+def test_the_same_shots_fitted_to_a_chosen_stretch_of_the_song():
+    clips = {i: {"id": i, "kind": "video", "duration": 30.0, "score": 0.5, "fps": 30.0} for i in range(1, 7)}
+    segs = [{"clip_id": i, "start": 0.0, "length": 3.0, "speed": 1, "mute": i == 2} for i in range(1, 7)]
+    r = cuts.refit(segs, clips, _song(), offset=10.0, level="balanced", length=40.0)
+    assert abs(r["total"] - 40.0) < 0.3 and abs(r["offset"] - 10.0) < 0.01 and abs(sum(s["length"] for s in r["segments"]) - 40.0) < 0.3
+    assert all(s.get("mute") for s in r["segments"] if s["clip_id"] == 2) and not any(s.get("mute") for s in r["segments"] if s["clip_id"] != 2)
+    whole = cuts.refit(segs, clips, _song(), offset=0.0, level="balanced", length=1000.0)
+    assert abs(whole["total"] - 100.0) < 0.3                                # never past the end of the song
+
+
 def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811
     import numpy as np
     from iss import trip

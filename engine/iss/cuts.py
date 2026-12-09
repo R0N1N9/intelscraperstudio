@@ -252,7 +252,7 @@ SLOW_FLOOR = 0.25       # and never slower than a quarter speed
 
 
 def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None,
-          level: str | None = None, fps: float = 30.0) -> dict:
+          level: str | None = None, fps: float = 30.0, length: float | None = None) -> dict:
     """The same shots, in the same order, retimed onto another song.
 
     The video keeps its length (or the song's, when that is shorter). Cuts are made from the song itself at the
@@ -272,6 +272,10 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         raise ValueError("There are no shots to cut to the song")
     total = sum(float(s.get("length") or 0) for s in segs)
     dur = float(track.get("duration") or 0)
+    if length is not None and float(length) >= 2:      # a stretch of the song of this length, whatever the shots add up to
+        total = float(length)
+        if dur > 5 and offset is not None:
+            total = min(total, max(2.0, dur - max(0.0, float(offset))))
     if dur > 5:
         total = min(total, dur)
     if offset is None:
@@ -332,7 +336,7 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
     for s, u in zip(segs, units):
         c = clips[s["clip_id"]]
         a, b = u["pieces"][0][0], u["pieces"][-1][1]
-        base = {k: s.get(k) for k in ("clip_id", "words", "pin", "dip", "rise", "tone", "label") if s.get(k) is not None}
+        base = {k: s.get(k) for k in ("clip_id", "words", "pin", "mute", "dip", "rise", "tone", "label") if s.get(k) not in (None, False)}
         if c.get("kind") != "video":
             out.append({**base, "start": 0.0, "length": round(b - a, 2), "speed": 1})
             continue
@@ -354,7 +358,7 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         start = max(0.0, min(start, long_ - need))
         at = start
         for i, (x, y) in enumerate(pieces):
-            seg = {**(base if i == 0 else {k: base[k] for k in ("clip_id", "label") if k in base}), "start": round(at, 2),
+            seg = {**(base if i == 0 else {k: base[k] for k in ("clip_id", "label", "mute") if k in base}), "start": round(at, 2),
                    "length": round(y - x, 2), "speed": sp}
             if i:
                 seg["jump"] = True
