@@ -416,7 +416,11 @@ def _effects(scenes: list[dict], clips: dict[int, dict], camera_sound: bool, tra
         for s in sc["segments"]:
             segs.append({"clip_id": s["clip_id"], "kind": s["kind"], "aerial": s.get("aerial"), "at": t, "length": s["length"], "scene": i})
             t += s["length"]
-    out = sfx.clean(manual, t)
+    gone: list[str] = []
+    out = sfx.clean(manual, t, gone)
+    if gone:
+        notes.append(f"Left out {len(gone)} sound effect{'s' if len(gone) != 1 else ''} placed after the end of the video, "
+                     f"which is now {t:.1f} s: " + ", ".join(gone))
     if auto:
         found = sfx.suggest(segs, clips, camera_sound, (track or {}).get("sections"), (track or {}).get("offset", 0.0))
         out += found

@@ -239,8 +239,9 @@ def samples(key: str, seconds: float | None = None) -> np.ndarray:
 
 # ---------------------------------------------------------------- effects in a plan
 
-def clean(entries: list | None, total: float) -> list[dict]:
-    """Check effects typed in by hand: a known sound, inside the video, a sensible volume."""
+def clean(entries: list | None, total: float, dropped: list | None = None) -> list[dict]:
+    """Check effects typed in by hand: a known sound, inside the video, a sensible volume. One placed after the end
+    (the video was made shorter after it was placed) is left out, and named in `dropped` when that is given."""
     known = {x["key"]: x for x in library()}
     out = []
     for e in (entries or [])[:MAX_EFFECTS]:
@@ -248,8 +249,12 @@ def clean(entries: list | None, total: float) -> list[dict]:
         if key not in known:
             raise ValueError(f"No such sound effect: {key}")
         at = float(e.get("at") or 0)
-        if not 0 <= at < max(total, 0.1):
-            raise ValueError(f"“{known[key]['name']}” is placed at {at:.1f} s, outside the video")
+        if at < 0:
+            raise ValueError(f"“{known[key]['name']}” is placed at {at:.1f} s, before the video starts")
+        if at >= max(total - 0.05, 0.1):
+            if dropped is not None:
+                dropped.append(f"{known[key]['name']} at {at:.1f} s")
+            continue
         row = {"key": key, "name": known[key]["name"], "at": round(at, 2),
                "volume": round(min(1.5, max(0.02, float(e.get("volume") or known[key]["volume"]))), 2), "auto": bool(e.get("auto"))}
         if known[key]["kind"] == "ambience":

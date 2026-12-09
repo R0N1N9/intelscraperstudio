@@ -823,3 +823,11 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .ed-blk:hover .ed-h,.ed-blk.on .ed-h{background:rgba(232,176,74,.55)}
 .ed-h:hover{background:var(--accent)!important}
 .work-badge{position:absolute;left:8px;top:8px;z-index:2;font-size:11.5px;padding:3px 8px;border-radius:999px;background:var(--accent);color:var(--accent-ink);text-decoration:none}
+
+.ed-all-pause{position:absolute;right:8px;bottom:8px;z-index:3}
+#edAll{cursor:pointer}
+#edAll.paused::after{content:"❚❚";position:absolute;inset:0;display:grid;place-items:center;font-size:42px;color:#fff;text-shadow:0 2px 8px #000;pointer-events:none}
+
+.ed-fx.late{opacity:.5}
+.ed-fx-late{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:6px 8px;border:1px solid var(--accent);border-radius:8px;margin-bottom:6px}
+.ed-fx-late span{flex:1}

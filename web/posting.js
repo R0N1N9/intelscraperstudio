@@ -145,7 +145,8 @@ export function install(ctx) {
   const cutAudio = new Audio(); cutAudio.preload = 'auto';
   const allAudio = new Audio(); allAudio.preload = 'auto';
   let allRun = 0;
-  const stopAll = () => { allRun += 1; allAudio.pause(); const o = $('#edAll'); if (o) o.remove(); const b = $('#edPlayAll'); if (b) b.textContent = '▶ Play the whole edit'; $$('.ed-blk.playing').forEach((x) => x.classList.remove('playing')); };
+  let allPause = null;     // pauses and resumes the whole-edit playback: picture, song and the clock that moves it on
+  const stopAll = () => { allRun += 1; allPause = null; allAudio.pause(); const o = $('#edAll'); if (o) o.remove(); const b = $('#edPlayAll'); if (b) b.textContent = '▶ Play the whole edit'; $$('.ed-blk.playing').forEach((x) => x.classList.remove('playing')); };
   function playAll(e, from = null) {
     if ($('#edAll')) { stopAll(); if (from == null) return; }
     from = Math.max(0, Math.min(from || 0, e.segs.length - 1));
@@ -153,9 +154,20 @@ export function install(ctx) {
     if (!view || !e.segs.length) return;
     const o = document.createElement('div');
     o.id = 'edAll';
-    o.innerHTML = '<video playsinline muted></video><img alt="" hidden><span class="ed-all-say mono"></span>';
+    o.innerHTML = '<video playsinline muted></video><img alt="" hidden><span class="ed-all-say mono"></span><button class="btn sm ed-all-pause" type="button" title="Pause the picture and the song together. Also Space, or click the picture.">❚❚ Pause</button>';
     view.append(o);
-    const vid = $('video', o), img = $('img', o), say = $('.ed-all-say', o);
+    const vid = $('video', o), img = $('img', o), say = $('.ed-all-say', o), pb = $('.ed-all-pause', o);
+    let timer = 0, due = 0, left = 0, paused = false, onVid = false;
+    const wait = (ms, fn) => { clearTimeout(timer); due = Date.now() + ms; timer = setTimeout(fn, ms); };
+    const toggle = () => {
+      if (run !== allRun) return;
+      paused = !paused;
+      if (paused) { clearTimeout(timer); left = Math.max(0, due - Date.now()); vid.pause(); allAudio.pause(); pb.textContent = '▶ Resume'; o.classList.add('paused'); }
+      else { wait(left, () => setTimeout(next, 0)); if (onVid) vid.play().catch(() => {}); if (song) allAudio.play().catch(() => {}); pb.textContent = '❚❚ Pause'; o.classList.remove('paused'); }
+    };
+    allPause = toggle;
+    pb.onclick = (ev) => { ev.stopPropagation(); toggle(); };
+    o.onclick = () => toggle();
     $('#edPlayAll').textContent = '■ Stop';
     const total = e.segs.reduce((a, x) => a + x.length, 0);
     const song = e.track_id && !(e.lane && e.lane.track_id === 0);
@@ -172,9 +184,9 @@ export function install(ctx) {
       say.textContent = `${i + 1} / ${e.segs.length} · ${fmtDur(t0)} of ${fmtDur(total)}`;
       t0 += x.length;
       const done = () => setTimeout(next, 0);
-      if (!c || c.kind !== 'video') { vid.pause(); vid.hidden = true; img.hidden = false; img.src = `/api/clips/${x.clip_id}/thumb`; setTimeout(done, x.length * 1000); return; }
-      img.hidden = true; vid.hidden = false;
-      const sp = x.speed || 1, begin = () => { vid.playbackRate = sp; vid.muted = sp !== 1 || (!!song && e.camera_sound === false); vid.play().catch(() => {}); setTimeout(done, x.length * 1000); };
+      if (!c || c.kind !== 'video') { onVid = false; vid.pause(); vid.hidden = true; img.hidden = false; img.src = `/api/clips/${x.clip_id}/thumb`; wait(x.length * 1000, done); return; }
+      img.hidden = true; vid.hidden = false; onVid = true;
+      const sp = x.speed || 1, begin = () => { if (run !== allRun) return; vid.playbackRate = sp; vid.muted = sp !== 1 || (!!song && e.camera_sound === false); if (paused) { left = x.length * 1000; return; } vid.play().catch(() => {}); wait(x.length * 1000, done); };
       const src = `/api/clips/${x.clip_id}/video`;
       if (vid.dataset.src !== src) { vid.dataset.src = src; vid.src = src; vid.onloadedmetadata = () => { vid.currentTime = x.start || 0; }; vid.onseeked = () => { vid.onseeked = null; begin(); }; }
       else { vid.onseeked = () => { vid.onseeked = null; begin(); }; vid.currentTime = x.start || 0; }
@@ -182,6 +194,10 @@ export function install(ctx) {
     next();
   }
   window.addEventListener('hashchange', stopAll);
+  // the song never plays on by itself: another video starting, the window hidden, or Space pauses it with the picture
+  document.addEventListener('play', (ev) => { if (ev.target instanceof HTMLVideoElement && !ev.target.closest('#edAll') && $('#edAll')) stopAll(); if (ev.target instanceof HTMLVideoElement && !ev.target.closest('#edAll')) cutStop(); }, true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden && allPause && !$('#edAll.paused')) allPause(); });
+  addEventListener('keydown', (ev) => { if (ev.key === ' ' && allPause && $('#edAll') && !/^(INPUT|TEXTAREA|SELECT|BUTTON|VIDEO)$/.test(ev.target.tagName) && !ev.target.isContentEditable) { ev.preventDefault(); allPause(); } });
   let cutTick = 0;
   const cutStop = () => { cutAudio.pause(); cancelAnimationFrame(cutTick); const b = $('#ecPlay'); if (b) b.textContent = '▶ Play the song'; };
   const cutAt = () => { const c = state.ed?.cut; return c ? Math.max(0, Math.min(c.total, cutAudio.currentTime - (c.offset || 0))) : 0; };
@@ -357,6 +373,33 @@ export function install(ctx) {
     const verdict = { keep: 'a keeper', review: 'a close call', reject: 'rejected' }[c.final || c.verdict] || '';
     return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
   };
+  // ---- sound effects stay with the shot they are on: when shots before it are trimmed, moved or taken out, the
+  // effect moves with its shot; when its shot is taken out, it goes too; nothing is left after the end of the video.
+  function fxFollow(e) {
+    const lay = []; let t = 0;
+    for (const s of e.segs) { lay.push([s, t, s.length]); t += s.length; }
+    const old = e.fxLay, before = (e.sfx || []).length;
+    let went = 0, cut = 0;
+    if (old && before && lay.some(([s]) => old.some(([q]) => q === s))) {      // the same shots, changed: each effect follows its own
+      e.sfx = e.sfx.filter((x) => {
+        // a whoosh leads into the shot that starts just after it; anything else belongs to the shot it plays over
+        const o = old.find(([, a]) => a > x.at + 1e-6 && a - x.at <= 0.6) || old.find(([, a, l]) => x.at >= a - 1e-6 && x.at < a + l - 1e-6);
+        if (!o) return true;
+        const n = lay.find(([s]) => s === o[0]);
+        if (!n) { went += 1; return false; }
+        x.at = +Math.max(0, n[1] + Math.min(x.at - o[1], Math.max(0, n[2] - 0.05))).toFixed(2);
+        return true;
+      });
+    }
+    if (e.sfx) {
+      const n0 = e.sfx.length;
+      e.sfx = e.sfx.filter((x) => x.at < t - 0.05);      // after the end: gone
+      cut = n0 - e.sfx.length;
+      for (const x of e.sfx) if (x.length) x.length = +Math.max(0.5, Math.min(x.length, t - x.at)).toFixed(2);       // atmosphere stops at the end
+    }
+    e.fxLay = lay;
+    if (old && (went || cut)) setTimeout(() => toast(`${plural(went + cut, 'sound effect')} taken out with ${went && cut ? 'their shots and the end of the video' : went ? (went === 1 ? 'the shot it was on' : 'the shots they were on') : 'the end of the video, which is now earlier'}. Undo brings the shots back; add effects again under Sound effects.`), 50);
+  }
   // ---- every change is saved as it is made (not rendered): the shots, the song and the settings
   const WORK_KEYS = ['segs', 'title', 'track_id', 'lane', 'songUse', 'span', 'aspect', 'fps', 'look', 'bars', 'even', 'sync', 'camera_sound', 'shutter', 'photo_style', 'music_in', 'music_out', 'sfx', 'outro', 'vary', 'cutFor', 'zoom'];
   const workOf = (e) => Object.fromEntries(WORK_KEYS.filter((k) => e[k] !== undefined).map((k) => [k, k === 'segs' ? e.segs.map(({ fresh, intro, added, sprinkle, ...s }) => s) : e[k]]));
@@ -1250,6 +1293,7 @@ export function install(ctx) {
     if (e.lastKey && key !== e.lastKey && !e.noHist) { e.hist.push(e.lastSegs); if (e.hist.length > 40) e.hist.shift(); }
     if (!e.noHist) { e.lastKey = key; e.lastSegs = JSON.parse(JSON.stringify(e.segs)); }
     if (!e.win) winStart(e);
+    fxFollow(e);
     if (!e.noHist && e.savedKey !== undefined && workKey(e) !== e.savedKey) workSave(e);
     queueMicrotask(() => workSay(e));
     const picked = pickOf(e);
@@ -1348,7 +1392,8 @@ export function install(ctx) {
           <div class="row-sw"><span>Shutter sound as each photo comes in</span><button class="switch" role="switch" id="edShutter" aria-checked="${e.shutter}" aria-label="Shutter sound as each photo comes in"></button></div>
           <div class="sep"></div>
           <div class="stack" style="gap:8px"><b style="font-weight:500">Sound effects</b>
-            ${e.sfx.map((x, i) => { const s = e.lib.find((l) => l.key === x.key); return `<div class="ed-fx" data-fx="${i}">
+            ${e.sfx.some((x) => x.at >= total - 0.05) ? `<div class="ed-fx-late"><span>${plural(e.sfx.filter((x) => x.at >= total - 0.05).length, 'sound effect')} placed after the end of the video (${fmtDur(total)}), from before it was made shorter. ${e.sfx.filter((x) => x.at >= total - 0.05).length === 1 ? 'It is' : 'They are'} left out when you render.</span><button class="btn sm" id="edFxLateRm">Remove ${e.sfx.filter((x) => x.at >= total - 0.05).length === 1 ? 'it' : 'them'}</button></div>` : ''}
+            ${e.sfx.map((x, i) => { const s = e.lib.find((l) => l.key === x.key); return `<div class="ed-fx ${x.at >= total - 0.05 ? 'late' : ''}" data-fx="${i}">
               <select class="input" data-k="key" aria-label="Sound">${e.lib.map((l) => `<option value="${esc(l.key)}" ${l.key === x.key ? 'selected' : ''}>${esc(l.name)}${l.own ? ' (yours)' : ''}</option>`).join('')}</select>
               <label class="ed-num">At<input class="input mono" type="number" step="0.1" min="0" max="${total.toFixed(1)}" data-k="at" value="${x.at}"></label>
               ${s?.kind === 'ambience' ? `<label class="ed-num">For<input class="input mono" type="number" step="0.5" min="1" data-k="length" value="${x.length ?? Math.max(1, +(total - x.at).toFixed(1))}"></label>` : '<span></span>'}
@@ -1631,6 +1676,7 @@ export function install(ctx) {
     $('#edIn2').onchange = (ev) => (e.music_in = ev.target.value);
     $('#edOut2').onchange = (ev) => (e.music_out = ev.target.value);
     $('#edFxAuto').onchange = (ev) => (e.sfx_auto = ev.target.checked);
+    if ($('#edFxLateRm')) $('#edFxLateRm').onclick = () => { const end = e.segs.reduce((a, s) => a + s.length, 0) - 0.05, n = e.sfx.length; e.sfx = e.sfx.filter((x) => x.at < end); drawEditor(); toast(`${plural(n - e.sfx.length, 'sound effect')} after the end taken out.`); };
     $('#edFxBtn').onclick = () => {
       const l = e.lib.find((x) => x.key === $('#edFxAdd').value);
       if (!l) return;

@@ -2153,6 +2153,7 @@ async function drawTypes() {
 // ------------------------------------------------------------ music
 const audio = new Audio();
 let playingTrack = null;
+document.addEventListener('play', (ev) => { if (ev.target instanceof HTMLVideoElement && !audio.paused) audio.pause(); }, true);      // a song preview never plays on under a video
 audio.onended = () => { playingTrack = null; drawTracks(); };
 audio.onpause = audio.onplay = () => { const b = $('#tapPlay'); if (b) b.textContent = playingTrack !== state.tapping || audio.paused ? '▶ Play' : '❚❚ Pause'; };
 audio.ontimeupdate = () => drawPlayhead();

@@ -556,6 +556,18 @@ def test_cuts_follow_the_instruments_and_phrases_of_a_song(monkeypatch):
     assert len(again["segments"]) <= len(out) + 2 and abs(again["total"] - 100.0) < 0.3
 
 
+def test_sound_effects_after_the_end_are_left_out():
+    from iss import sfx
+    key = sfx.library()[0]["key"]
+    gone: list = []
+    got = sfx.clean([{"key": key, "at": 2.0}, {"key": key, "at": 30.0}], 10.0, gone)
+    assert [e["at"] for e in got] == [2.0] and len(gone) == 1 and "30.0" in gone[0]
+    assert sfx.clean([{"key": key, "at": 30.0}], 10.0) == []
+    import pytest
+    with pytest.raises(ValueError):
+        sfx.clean([{"key": key, "at": -1.0}], 10.0)
+
+
 def test_a_new_video_laid_out_for_the_editor_from_a_span_of_days(journey):  # noqa: F811
     c = TestClient(server.app)
     months = c.get("/api/footage/months").json()["months"]
