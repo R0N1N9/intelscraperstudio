@@ -2308,6 +2308,23 @@ def story_refit(story_id: int, body: RefitIn):
         raise HTTPException(400, str(e))
 
 
+class IntroIn(BaseModel):
+    track_id: int
+    offset: float = 0.0     # where the video starts in the song now
+
+
+@app.post("/api/stories/{story_id}/intro")
+def story_intro(story_id: int, body: IntroIn):
+    """The cuts of a photo intro on this song: sixteen counts, held at first and quicker toward the end."""
+    t = story.pick_track(0, body.track_id)
+    if not t:
+        raise HTTPException(404, "No such song")
+    try:
+        return cuts_lib.intro(t, body.offset)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class SprinkleIn(BaseModel):
     segments: list[SegIn]
     fps: float | None = None

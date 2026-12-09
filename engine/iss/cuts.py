@@ -164,6 +164,39 @@ def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "
             "bpm": round(60.0 / period, 1), "read": read}
 
 
+# ---------------------------------------------------------------- a photo intro
+
+INTRO_COUNTS = 16
+# Shot lengths in beats for the sixteen counts: held at first, quicker toward the end, so it runs up to what follows.
+INTRO_PATTERNS = {"fast": [4, 4, 4, 2, 2], "usual": [4, 4, 2, 2, 2, 1, 1], "slow": [2, 2, 2, 2, 2, 2, 1, 1, 1, 1]}
+
+
+def intro(track: dict, offset: float = 0.0, counts: int = INTRO_COUNTS) -> dict:
+    """Where the cuts of a photo intro fall: {"lengths": seconds for each photo, "offset", "before", "bpm"}.
+
+    The intro takes the sixteen counts of the song just before the place the video starts in it (`offset`), so what
+    is already cut keeps its place on the song and the song simply starts sixteen counts sooner: "before" is true
+    and "offset" is the new, earlier start. When the song has no sixteen counts before that place, the intro takes
+    the first sixteen from it instead and everything after moves back by exactly those counts."""
+    song = shape.of_track(track)
+    beats = song["beats"]
+    if len(beats) < 8:
+        raise ValueError("This song has no beat to cut an intro to")
+    period = (beats[-1] - beats[0]) / (len(beats) - 1)
+    k = min(range(len(beats)), key=lambda i: abs(beats[i] - float(offset or 0)))
+    before = k >= counts
+    a = k - counts if before else k
+    pattern = INTRO_PATTERNS["fast" if period < SONG_FAST else "slow" if period > SONG_SLOW else "usual"]
+    edges, at = [_time(beats, a)], 0
+    for size in pattern:
+        at += size
+        edges.append(_time(beats, a + at))
+    if before:
+        edges[-1] = max(edges[-2] + MIN_GAP, float(offset))        # it ends exactly where the video began
+    return {"lengths": [round(y - x, 3) for x, y in zip(edges, edges[1:])], "offset": round(edges[0], 3), "before": before,
+            "bpm": round(60.0 / period, 1), "counts": counts}
+
+
 # ---------------------------------------------------------------- slow motion, sprinkled
 
 SPRINKLE_SHARE = 3      # about one in this many of the shots that can be slowed smoothly is

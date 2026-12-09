@@ -449,3 +449,15 @@ def test_slow_motion_for_short_fast_clips_and_sprinkled(journey):  # noqa: F811
                     {"clip_id": 3, "start": 0.0, "length": 3.0, "speed": 1}], clips, _song(), fps=30)
     by = {s["clip_id"]: s["speed"] for s in r["segments"]}
     assert by[1] <= 0.5 and by[2] == 1 and by[3] == 1 and any("slow motion" in n for n in r["notes"])   # only the very short one
+
+
+def test_a_photo_intro_takes_sixteen_counts_before_the_video(journey):  # noqa: F811
+    song = _song()                                           # a beat every half second
+    got = cuts.intro(song, 20.0)
+    assert got["before"] and abs(sum(got["lengths"]) - 8.0) < 0.05 and abs(got["offset"] - 12.0) < 0.05   # sixteen counts, ending where the video began
+    assert got["lengths"][0] > got["lengths"][-1] and all(abs(x / 0.5 - round(x / 0.5)) < 0.1 for x in got["lengths"])   # held first, quick last, on the beat
+    early = cuts.intro(song, 1.0)
+    assert not early["before"] and abs(sum(early["lengths"]) - 8.0) < 0.05
+    c = TestClient(server.app)
+    assert c.post("/api/stories/1/intro", json={"track_id": 1, "offset": 20}).json()["before"] is True
+    assert c.post("/api/stories/1/intro", json={"track_id": 999}).status_code == 404
