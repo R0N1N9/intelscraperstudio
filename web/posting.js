@@ -622,7 +622,14 @@ export function install(ctx) {
     const want = (s) => (all || picked.has(s)) && !s.pin;
     const r2 = (x) => Math.round(x * 100) / 100;
     const out = [], pick = new Set();
-    let t = 0, i = 0, moved = 0, added = 0, stuck = 0;
+    const taken = new Set(e.segs.map((s) => s.clip_id));
+    const photoNear = (c) => {      // the unused photo taken closest in time to this one
+      let best = null;
+      for (const x of e.win?.clips || []) if (x.kind === 'photo' && x.usable && x.final !== 'reject' && !taken.has(x.id) && (!best || Math.abs(tOf(x) - tOf(c)) < Math.abs(tOf(best) - tOf(c)))) best = x;
+      if (best) { taken.add(best.id); e.byId[best.id] = e.byId[best.id] || best; if (!e.clips.some((x) => x.id === best.id)) e.clips.push(best); }
+      return best;
+    };
+    let t = 0, i = 0, moved = 0, added = 0, stuck = 0, photos = 0, noPhoto = 0;
     while (i < e.segs.length) {
       if (!want(e.segs[i])) { t += e.segs[i].length; out.push(e.segs[i]); i += 1; continue; }
       let j = i; while (j + 1 < e.segs.length && want(e.segs[j + 1])) j += 1;
@@ -645,6 +652,19 @@ export function install(ctx) {
       run.forEach((s, k) => {
         const c = e.byId[s.clip_id], sp = s.speed || 1, a = edges[k], b = edges[k + 1], len = b - a;
         let start = c?.kind === 'video' ? Math.max(0, Math.min(s.start || 0, (c.duration || 0) - len * sp)) : s.start || 0;
+        if (c?.kind === 'photo') {      // a photo cannot be cut in two: the pieces after the first are other photos from around then
+          const pts = [a];
+          const more = [];
+          for (const g of inside.filter((q) => q > a + FINER_MIN && q < b - FINER_MIN)) { const x = photoNear(c); if (!x) { noPhoto += 1; break; } more.push(x); pts.push(g); }
+          pts.push(b);
+          const shown = [c, ...more].sort((x, y) => tOf(x) - tOf(y));
+          for (let q = 0; q + 1 < pts.length; q += 1) {
+            const x = { ...s, clip_id: shown[q].id, start: 0, length: +(r2(pts[q + 1] - t0) - r2(pts[q] - t0)).toFixed(2), words: q ? [] : s.words, ...(shown[q] === c ? {} : { fresh: true }) };
+            out.push(x); if (picked.has(s)) pick.add(x);
+          }
+          photos += more.length;
+          return;
+        }
         const cutsIn = c?.kind === 'video' ? inside.filter((g) => g > a + FINER_MIN && g < b - FINER_MIN) : [];
         let skip = 0;
         if (cutsIn.length) {
@@ -666,12 +686,12 @@ export function install(ctx) {
       });
       t = t1; i = j + 1;
     }
-    if (!moved && !added) { toast(`Nothing to cut finer here${stuck ? ': the video shots have no film left to jump forward in' : ': the cuts are already on this pattern, and a photo cannot be cut in two'}. Choose a longer stretch, or shots with more film.`); return; }
+    if (!moved && !added && !photos) { toast(`Nothing to cut finer here${stuck ? ': the video shots have no film left to jump forward in' : noPhoto ? ': there is no unused photo from around this time to cut to. Drag an end of the time bar, or press Wider, to reach more' : ': the cuts are already on this pattern'}. Choose a longer stretch, or shots with more film.`); return; }
     const selWas = e.segs[e.sel];
     e.segs = out; e.pick = pick; e.sel = Math.max(0, out.findIndex((x) => x.clip_id === selWas?.clip_id));
     drawEditor();
     const name = { sync: 'the syncopated pattern (a beat and a half, a beat and a half, a beat)', beat: 'every beat', half: 'every half-beat' }[way];
-    toast(`${[added ? `${plural(added, 'new cut')} inside the video shots` : '', moved ? `${plural(moved, 'cut')} moved` : ''].filter(Boolean).join(', ')} onto ${name} at ${Math.round(song.bpm)} BPM. The stretch is as long as it was.${stuck ? ` ${plural(stuck, 'shot')} had no film left to jump forward in and stayed whole.` : ''} Undo takes it back.`);
+    toast(`${[added ? `${plural(added, 'new cut')} inside the video shots` : '', photos ? `${plural(photos, 'more photo')} from around the same time cut in` : '', moved ? `${plural(moved, 'cut')} moved` : ''].filter(Boolean).join(', ')} onto ${name} at ${Math.round(song.bpm)} BPM. The stretch is as long as it was.${stuck ? ` ${plural(stuck, 'shot')} had no film left to jump forward in and stayed whole.` : ''}${noPhoto ? ' There were not enough unused photos from around this time for every cut: reach further on the time bar for more.' : ''} Undo takes it back.`);
   }
   const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
   // Where More scenes looks: inside the chosen time unless told otherwise. The first and last shot are those of the video as it stands.
@@ -697,7 +717,7 @@ export function install(ctx) {
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
         <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button><select class="input sm" id="edFrom" style="width:auto" aria-label="Where More scenes looks" title="Where More scenes looks for footage. Outside the chosen time it reaches as far as the bar shows: press Wider to see further.">${WIN_FROM.map(([k, n]) => `<option value="${k}" ${winFrom(e) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></span>
         <span class="ed-add"><span class="dim">Add where they fit</span><button class="btn sm key" data-addmenu="photo" title="Photos at the places that suit them: an intro, a burst into each drop, over a breakdown, an outro, at a new day or place, a set played a frame to the beat. Opens a list to choose from.">+ Photos ▾</button><button class="btn sm key" data-addmenu="video" title="Quick cuts of video at the places that suit them: an intro, a burst into each drop, one shot cut in steps, over a breakdown, an outro, at a new day or place. Opens a list to choose from.">+ Video cuts ▾</button><button class="chip ${phMoment() ? 'on' : ''}" id="edPhMoment" aria-pressed="${phMoment()}" title="On: each place gets photos taken at that point of the trip, between the shots either side of it. Off: the best photos of the chosen time, wherever they were taken.">From that moment</button></span>
-        <button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
+        <button class="btn sm key" id="edFiner" title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video. With none left inside, it takes the nearest from just outside.">+ More scenes${free ? ` (${free} left)` : ' (nearest outside)'}</button>
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
         <button class="btn sm" id="edWider" title="Shows twice as much time on the bar, to reach months further back or forward">Wider</button><button class="btn sm" id="edTighter" title="Shows the chosen time close up">Closer</button></span></div>
       <div class="ed-win-bar" id="edWinBar" title="Each column is footage shot at that time; bright where it is in the video. Drag either end of the box to take footage from earlier or later; drag it past the edge to reach further.">
@@ -708,7 +728,13 @@ export function install(ctx) {
   }
   // More scenes: the best of what is left, spread through the time chosen, each placed by when it was filmed.
   function winFiner(e) {
-    const free = winFree(e).sort((x, y) => tOf(x) - tOf(y));
+    let free = winFree(e).sort((x, y) => tOf(x) - tOf(y)), beyond = false;
+    if (!free.length && winFrom(e) === 'in' && !e.win?.loading) {      // nothing left inside the chosen time: the nearest outside it
+      const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(), w0 = e.win, far0 = (c) => { const t = tOf(c); return t < w0.sel[0] ? w0.sel[0] - t : t - w0.sel[1]; };
+      free = (w0?.clips || []).filter((c) => Number.isFinite(tOf(c)) && c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)).sort((x, y) => far0(x) - far0(y)).slice(0, Math.max(3, Math.ceil(e.segs.length * 0.25))).sort((x, y) => tOf(x) - tOf(y));
+      beyond = free.length > 0;
+    }
+    if (e.win?.loading && !free.length) { toast('Still looking for footage from this time. Try again in a moment.'); return; }
     if (!free.length) { const k = winKinds(); toast(`Every usable ${k.video && k.photo ? 'file' : k.video ? 'video clip' : 'photo'} ${winFrom(e) === 'in' ? 'from this time' : 'there'} is already in. ${winFrom(e) === 'in' ? 'Drag an end of the bar to reach further, or choose another place to look' : 'Press Wider to see further'}${k.video && k.photo ? '' : k.video ? ', or switch Photos on' : ', or switch Videos on'}.`); return; }
     const n = Math.min(free.length, Math.max(3, Math.ceil(e.segs.length * 0.25)));
     const w = e.win, far = (c) => { const t = tOf(c); return t < w.sel[0] ? w.sel[0] - t : t - w.sel[1]; };
@@ -729,7 +755,7 @@ export function install(ctx) {
     }
     drawEditor();
     const secs = e.segs.reduce((a, s) => a + s.length, 0);
-    toast(`${plural(got.length, 'shot')} added where they were filmed (outlined on the timeline). The video now runs ${fmtDur(secs)}. Press again for more, or Undo.`);
+    toast(`${plural(got.length, 'shot')} added where they were filmed (outlined on the timeline).${beyond ? ' Nothing was left inside the chosen time, so these are the nearest from just outside it, and the chosen time grew to hold them.' : ''} The video now runs ${fmtDur(secs)}. Press again for more, or Undo.`);
   }
   function winCoarser(e) {
     const can = e.segs.map((s, i) => [s, i]).filter(([s, i]) => !s.pin && i > 0 && i < e.segs.length - 1).sort((x, y) => (e.byId[x[0].clip_id]?.score || 0) - (e.byId[y[0].clip_id]?.score || 0));
