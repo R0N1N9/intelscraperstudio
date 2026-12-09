@@ -603,6 +603,32 @@ def test_storage_saved_to_a_drive_and_cleaned(journey, tmp_path):  # noqa: F811
         config.save({"stories_root": cfg["stories_root"], "photos_root": cfg["photos_root"], "save_root": cfg.get("save_root", "")})
 
 
+def test_best_parts_of_each_clip(journey):  # noqa: F811
+    from iss import story
+    q = [0.2] * 30 + [0.9] * 10 + [0.2] * 20          # 60 points over 60 s: the picture is best from 30 to 40 s
+    clips = {1: {"id": 1, "kind": "video", "duration": 60.0, "metrics": {"quality_curve": q}},
+             2: {"id": 2, "kind": "video", "duration": 60.0, "best_start": 10.0, "best_end": 14.0, "metrics": {"quality_curve": [0.5] * 60}},
+             3: {"id": 3, "kind": "photo"}, 4: {"id": 4, "kind": "video", "duration": 2.0}}
+    got = story.best_parts([{"clip_id": 1, "length": 4.0, "speed": 1}, {"clip_id": 2, "length": 2.0, "speed": 1},
+                            {"clip_id": 3, "length": 2.0}, {"clip_id": 4, "length": 3.0, "speed": 1}], clips)
+    assert got[0]["from"] in ("quality", "good") and 29.5 <= got[0]["start"] <= 36.5
+    assert got[1]["from"] == "best" and 10.0 <= got[1]["start"] <= 12.0          # inside the best moment, not cut
+    it = [0.0] * 40 + [0.9] * 4 + [0.0] * 16                 # sharp all through, but something happens at 40-44 s
+    act = {5: {"id": 5, "kind": "video", "duration": 60.0, "metrics": {"quality_curve": [0.6] * 60, "interest_curve": it}}}
+    part = story.best_parts([{"clip_id": 5, "length": 4.0, "speed": 1}], act)[0]
+    assert 39.5 <= part["start"] <= 40.5
+    assert got[2]["from"] == "photo" and got[3] == {"start": 0.0, "from": "whole"}
+    twice = story.best_parts([{"clip_id": 2, "length": 2.0, "speed": 1}, {"clip_id": 2, "length": 2.0, "speed": 1}], clips)
+    assert abs(twice[0]["start"] - twice[1]["start"]) >= 1.0                       # a clip used twice: two parts
+    other = story.best_parts([{"clip_id": 2, "length": 2.0, "speed": 1}], clips, taken=[{"clip_id": 2, "start": 11.0, "length": 2.0}])
+    assert abs(other[0]["start"] - 11.0) >= 1.0
+    slow = story.best_parts([{"clip_id": 1, "length": 4.0, "speed": 0.5}], clips)[0]      # half speed: 2 s of film
+    assert 29.5 <= slow["start"] <= 38.5
+    c = TestClient(server.app)
+    r = c.post("/api/clips/best-parts", json={"shots": [{"clip_id": 999999, "length": 2}]}).json()
+    assert r["parts"][0]["from"] == "photo"
+
+
 def test_sound_effects_after_the_end_are_left_out():
     from iss import sfx
     key = sfx.library()[0]["key"]

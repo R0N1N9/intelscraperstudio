@@ -462,8 +462,8 @@ export function install(ctx) {
   const edLevel = () => { const v = localStorage.getItem('iss.edLevel'); return ED_LEVELS.some(([k]) => k === v) ? v : 'layers'; };
   // A photo intro: photos alone for the sixteen counts of the song that lead into its first drop, cut to its beat; the
   // video's own first shot then lands on the drop. A song with no drop: the sixteen counts before the first shot.
-  async function photoIntro(e, kind = 'photo') {
-    const what = kind === 'photo' ? 'photo' : 'video clip';
+  async function photoIntro(e, kind = 'photo', air = false) {
+    const what = (air || airOnly() ? 'aerial ' : '') + (kind === 'photo' ? 'photo' : 'video clip');
     const had = e.segs.filter((s) => s.intro);
     if (had.length) {
       e.segs = e.segs.filter((s) => !s.intro); if (e.introWas) { e.lane = e.introWas.lane; e.sync = e.introWas.sync; } e.introWas = null; e.sel = 0; drawEditor();
@@ -471,7 +471,7 @@ export function install(ctx) {
     }
     if (!e.track_id) { toast('Choose a song first: the intro is cut to its beat.'); return; }
     const w = e.win, used = new Set(e.segs.map((s) => s.clip_id));
-    const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id);
+    const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id) && airOk(c, air);
     let pool = thinPhotos(e, winIn(e).filter(ok));
     if (pool.length < 5) pool = thinPhotos(e, (w?.clips || []).filter(ok));
     if (!pool.length) { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
@@ -500,22 +500,27 @@ export function install(ctx) {
   // each set first (bursts and recomposed shots, as the library sorted them), never two of the same set.
   const CLUSTER_GAP = 120e3;      // ms: photos this close one after another are one cluster
   const clusterCap = (n) => (n <= 5 ? 1 : n <= 15 ? 2 : 3);
+  // Video clips the same way, a little stricter: takes of one spot a minute apart (a drone flown over the same view
+  // again, a shot started twice) are near duplicates, so 1 of up to 3, 2 of up to 10, else 3; the drone's own kept apart.
+  const clusterCapV = (n) => (n <= 3 ? 1 : n <= 10 ? 2 : 3);
   function thinPhotos(e, list) {
     const all = new Map();
-    for (const c of [...(e.win?.clips || []), ...(e.clips || [])]) if (c.kind === 'photo' && Number.isFinite(tOf(c))) all.set(c.id, c);
-    const ps = [...all.values()].sort((x, y) => tOf(x) - tOf(y));
-    const group = new Map(), size = new Map();
-    let g = 0;
-    ps.forEach((c, k) => { if (k && tOf(c) - tOf(ps[k - 1]) > CLUSTER_GAP) g += 1; group.set(c.id, g); size.set(g, (size.get(g) || 0) + 1); });
+    for (const c of [...(e.win?.clips || []), ...(e.clips || [])]) if (Number.isFinite(tOf(c))) all.set(c.id, c);
+    const group = new Map(), size = new Map(), lane = (c) => (c.kind === 'photo' ? 'p' : c.sort === 'drone' ? 'a' : 'v');
+    for (const ln of ['p', 'v', 'a']) {       // photos, video from the ground and video from the air, each clustered on its own
+      const ps = [...all.values()].filter((c) => lane(c) === ln).sort((x, y) => tOf(x) - tOf(y));
+      let g = 0;
+      ps.forEach((c, k) => { if (k && tOf(c) - tOf(ps[k - 1]) > CLUSTER_GAP) g += 1; const key = `${ln}${g}`; group.set(c.id, key); size.set(key, (size.get(key) || 0) + 1); });
+    }
     const usedIn = new Map(), sets = new Set();
-    for (const s of e.segs) { const c = e.byId[s.clip_id]; if (c?.kind === 'photo' && group.has(c.id)) { usedIn.set(group.get(c.id), (usedIn.get(group.get(c.id)) || 0) + 1); sets.add(c.set_id || c.id); } }
+    for (const s of e.segs) { const c = e.byId[s.clip_id]; if (c && group.has(c.id)) { usedIn.set(group.get(c.id), (usedIn.get(group.get(c.id)) || 0) + 1); sets.add(c.set_id || c.similar_to || c.id); } }
     const byG = new Map(), out = [];
-    for (const c of list) { if (c.kind !== 'photo' || !group.has(c.id)) { out.push(c); continue; } const k = group.get(c.id); if (!byG.has(k)) byG.set(k, []); byG.get(k).push(c); }
+    for (const c of list) { if (!group.has(c.id)) { out.push(c); continue; } const k = group.get(c.id); if (!byG.has(k)) byG.set(k, []); byG.get(k).push(c); }
     for (const [k, cs] of byG) {
-      let room = clusterCap(size.get(k)) - (usedIn.get(k) || 0);
+      let room = (k[0] === 'p' ? clusterCap : clusterCapV)(size.get(k)) - (usedIn.get(k) || 0);
       cs.sort((x, y) => (!!x.similar_to - !!y.similar_to) || (y.score || 0) - (x.score || 0));
       const took = [];
-      for (const c of cs) { if (room <= 0) break; const key = c.set_id || c.id; if (sets.has(key)) continue; sets.add(key); took.push(c); room -= 1; }
+      for (const c of cs) { if (room <= 0) break; const key = c.set_id || c.similar_to || c.id; if (sets.has(key) || sets.has(c.id)) continue; sets.add(key); sets.add(c.id); took.push(c); room -= 1; }
       while (room > 0) {      // still room, and the rest all of a set already in: the frame furthest in time from those taken
         const have = [...took, ...e.segs.map((s) => e.byId[s.clip_id]).filter((c) => c && group.get(c.id) === k)];
         const rest = cs.filter((c) => !took.includes(c));
@@ -529,14 +534,18 @@ export function install(ctx) {
     }
     return out;
   }
+  // ---- from the air: drone video and photos. A switch makes everything that brings footage in take only those.
+  const isAir = (c) => c?.sort === 'drone';
+  const airOnly = () => localStorage.getItem('iss.edAir') === '1';
+  const airOk = (c, force) => !(force || airOnly()) || isAir(c);
   // where a clip is entered for a shot of this length: its best moment, never past its end
   const clipIn = (c, len) => (c.kind !== 'video' ? 0 : +Math.max(0, Math.min(+(c.best_start || 0), (c.duration || len) - len)).toFixed(2));
-  async function addPhotos(e, way, kind = 'photo') {
-    if (way === 'intro') return photoIntro(e, kind);
-    const what = kind === 'photo' ? 'photo' : 'video clip';
+  async function addPhotos(e, way, kind = 'photo', air = false) {
+    if (way === 'intro') return photoIntro(e, kind, air);
+    const what = (air || airOnly() ? 'aerial ' : '') + (kind === 'photo' ? 'photo' : 'video clip');
     const w = e.win, used = new Set(e.segs.map((x) => x.clip_id));
-    const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c));
-    const thin = (x) => (kind === 'photo' && way !== 'sets' && way !== 'walk' ? thinPhotos(e, x) : x);
+    const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c)) && airOk(c, air);
+    const thin = (x) => (way !== 'sets' && way !== 'walk' ? thinPhotos(e, x) : x);
     let pool = thin(winIn(e).filter(ok));
     if (pool.length < 4) pool = thin((w?.clips || []).filter(ok));
     if (!pool.length && way !== 'steps') { toast(kind === 'photo' && (w?.clips || []).some(ok) ? 'The photos left from around this time are from clusters that already have their 1 to 3 in the video (no more come from one spot and moment). Drag an end of the time bar, or press Wider, to reach other moments.' : `No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
@@ -722,6 +731,7 @@ export function install(ctx) {
   };
   function addMenu(e, kind, x, y) {
     menuOff();
+    if (kind === 'air') return droneReel(e) ? airMenu(e, x, y) : establishing(e);
     const m = document.createElement('div');
     m.id = 'edMenu'; m.className = 'ed-menu panel'; m.setAttribute('role', 'menu');
     const ways = PH_WAYS.filter(([k]) => k && PH_SAY[kind][k]);
@@ -730,6 +740,76 @@ export function install(ctx) {
     const r = m.getBoundingClientRect();
     m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`; m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
     $$('[data-way]', m).forEach((b) => (b.onclick = () => { menuOff(); addPhotos(e, b.dataset.way, kind).catch((err) => { toast(err.message); drawEditor(); }); }));
+  }
+  // ---- establishing shots: unless the video is a drone reel, a view from the air goes only where it sets the
+  // scene: the opening, the ending, and where the time or the place changes (a new day, hours apart, a new place).
+  // A couple, not a sprinkle: at most one change per 45 seconds of video, three at most, the biggest changes first.
+  const droneReel = (e) => e.segs.length > 0 && e.segs.filter((s) => isAir(e.byId[s.clip_id])).length >= e.segs.length / 2;
+  const CHANGE_GAP = 3 * 36e5;     // hours apart: a change of time
+  function establishing(e) {
+    const had = e.segs.filter((s) => s.added === 'establish');
+    if (had.length) { e.segs = e.segs.filter((s) => s.added !== 'establish'); e.sel = 0; drawEditor(); toast(`${plural(had.length, 'establishing shot')} taken out again.`); return; }
+    if (!e.segs.length) return;
+    const used = new Set(e.segs.map((s) => s.clip_id));
+    let pool = thinPhotos(e, (e.win?.clips || []).filter((c) => isAir(c) && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c))));
+    if (!pool.length) { toast(e.win?.loading ? 'Still looking for footage from this time. Try again in a moment.' : 'No drone footage from around this time that is not already in the video. Press Wider on the time bar to reach further.'); return; }
+    const total = e.segs.reduce((a, s) => a + s.length, 0), beat = beatOf(e).sec;
+    const tAt = (i) => tOf(e.byId[e.segs[i]?.clip_id]);
+    const changes = [];
+    for (let i = 1; i < e.segs.length; i++) {
+      const a = tAt(i - 1), b = tAt(i), ca = e.byId[e.segs[i - 1].clip_id], cb = e.byId[e.segs[i].clip_id];
+      if (!Number.isFinite(a) || !Number.isFinite(b) || e.segs[i].pin) continue;
+      const day = new Date(a).toDateString() !== new Date(b).toDateString();
+      const km = ca?.lat != null && cb?.lat != null ? farKm(ca, cb) : 0;
+      if (day || b - a > CHANGE_GAP || km > NEW_PLACE_KM) changes.push({ i, size: (day ? 2 : 0) + (b - a) / CHANGE_GAP + km / NEW_PLACE_KM, why: km > NEW_PLACE_KM ? 'a new place' : day ? 'a new day' : 'hours later', lo: a, hi: b });
+    }
+    const room = Math.min(3, Math.floor(total / 45));
+    const keep = changes.sort((x, y) => y.size - x.size).slice(0, room);
+    const spots = [{ i: 0, why: 'the opening', lo: tAt(0) - 6 * 36e5, hi: tAt(0) }, ...keep, { i: e.segs.length, why: 'the ending', lo: tAt(e.segs.length - 1), hi: tAt(e.segs.length - 1) + 6 * 36e5 }];
+    const pick = (sp) => {      // drone video first, then a drone photo: shot in the change itself, else the nearest within six hours
+      const mid = (sp.lo + sp.hi) / 2, near = (c) => (tOf(c) >= sp.lo && tOf(c) <= sp.hi ? 0 : Math.min(Math.abs(tOf(c) - sp.lo), Math.abs(tOf(c) - sp.hi)));
+      for (const kind of ['video', 'photo']) {
+        const cs = pool.filter((c) => c.kind === kind && near(c) <= 6 * 36e5);
+        if (cs.length) return cs.sort((x, y) => (near(x) > 0) - (near(y) > 0) || (y.score || 0) - (x.score || 0) || Math.abs(tOf(x) - mid) - Math.abs(tOf(y) - mid))[0];
+      }
+      return null;
+    };
+    const got = [];
+    for (const sp of spots) {
+      const c = pick(sp);
+      if (!c) continue;
+      pool = pool.filter((x) => x !== c && !(x.kind === c.kind && Math.abs(tOf(x) - tOf(c)) < CLUSTER_GAP));     // its flight gives no second one
+      got.push({ sp, c });
+    }
+    if (!got.length) { toast('No drone footage shot near the opening, the ending or the changes of time and place (within six hours). Press Wider on the time bar to reach further.'); return; }
+    for (const { sp, c } of got.sort((x, y) => y.sp.i - x.sp.i)) {     // from the end, so the places before stay where they are
+      let len = (c.kind === 'video' ? 8 : 4) * beat;              // whole bars, so every cut after stays on the beat
+      if (c.kind === 'video' && c.duration > 0) while (len > 4 * beat + 1e-6 && len > c.duration) len -= 4 * beat;
+      e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c);
+      e.segs.splice(sp.i, 0, { clip_id: c.id, start: clipIn(c, len), length: +len.toFixed(2), label: 'Establishing', added: 'establish', fresh: true, mute: true });
+    }
+    e.sel = 0; drawEditor();
+    const where = got.sort((x, y) => x.sp.i - y.sp.i).map(({ sp, c }) => `${sp.why} (${c.kind === 'video' ? 'drone clip' : 'drone photo'})`);
+    toast(`${plural(got.length, 'establishing shot')} from the air: ${where.join(', ')}. Each lasts whole bars, so the cuts after stay on the beat; the best of each flight, never two from one. Press ✈ Establishing shots again to take them out, or Undo.`);
+  }
+  // Aerials: the same places to put footage, with drone video only, or drone photos. The best of each flight only:
+  // takes of one view a minute apart, and frames the library found alike, come in once.
+  function airMenu(e, x, y) {
+    const used = new Set(e.segs.map((s) => s.clip_id));
+    const free = (kind) => thinPhotos(e, (e.win?.clips || []).filter((c) => c.kind === kind && isAir(c) && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c))));
+    const nv = free('video').length, np = free('photo').length;
+    const m = document.createElement('div');
+    m.id = 'edMenu'; m.className = 'ed-menu panel'; m.setAttribute('role', 'menu');
+    const AIR_WAYS = [['places', 'One opening each new place', 'a view from above sets the scene'], ['days', 'One opening each new day', ''], ['intro', 'Intro: the 16 counts before the first drop', 'quick cuts from the air'], ['drops', 'A burst into each drop', ''], ['breaks', 'Held over each breakdown', 'slow, wide views where the song goes quiet'], ['outro', 'Outro: after the last shot', 'pull away at the end']];
+    const it = (k, kind, n, note, off) => `<button role="menuitem" data-airway="${k}" data-airkind="${kind}" ${off ? 'disabled' : ''}><span>${n}</span>${note ? `<small class="dim">${note}</small>` : ''}</button>`;
+    m.innerHTML = `<b>Add aerials · ${plural(nv, 'drone clip')}, ${plural(np, 'drone photo')} to choose from</b>`
+      + AIR_WAYS.map(([k, n, note]) => it(k, 'video', n, note, !nv)).join('')
+      + `<hr>` + [['places', 'Drone photos: one opening each new place'], ['breaks', 'Drone photos: held over each breakdown'], ['between', 'Drone photos: between the shots, where they were taken']].map(([k, n]) => it(k, 'photo', n, '', !np)).join('')
+      + `<hr><small class="dim" style="padding:4px 10px;display:block;max-width:340px">The best of each flight only: takes of one view a minute apart, and frames the library found alike, come in once. Switch on “From the air” beside Bring in to make More scenes, + Photos and + Video cuts bring in drone footage only.</small>`;
+    document.body.append(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`; m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+    $$('[data-airway]', m).forEach((b) => (b.onclick = () => { menuOff(); addPhotos(e, b.dataset.airway, b.dataset.airkind, true).catch((err) => { toast(err.message); drawEditor(); }); }));
   }
   // Where the video starts in the song as the editor has it now.
   const songAt = (e) => (e.lane && e.lane.track_id === e.track_id ? e.lane.offset : e.track_id === e.track0 ? e.offset0 || 0 : 0);
@@ -887,7 +967,7 @@ export function install(ctx) {
     const first = ts.length ? Math.min(...ts) : w.sel[0], last = ts.length ? Math.max(...ts) : w.sel[1];
     return all.filter((c) => { const t = tOf(c); return Number.isFinite(t) && (how === 'after' ? t >= first : how === 'before' ? t <= last : how === 'out' ? t < w.sel[0] || t > w.sel[1] : true); });
   };
-  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return thinPhotos(e, winPool(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo))); };
+  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return thinPhotos(e, winPool(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo) && airOk(c))); };
   function winHtml(e) {
     const w = e.win;
     if (!w || w.none) return '';
@@ -898,8 +978,8 @@ export function install(ctx) {
     const what = kinds.video && kinds.photo ? 'video clips and photos' : kinds.video ? 'video clips' : 'photos';
     return `<div class="panel ed-win" id="edWin">
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
-        <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button><select class="input sm" id="edFrom" style="width:auto" aria-label="Where More scenes looks" title="Where More scenes looks for footage. Outside the chosen time it reaches as far as the bar shows: press Wider to see further.">${WIN_FROM.map(([k, n]) => `<option value="${k}" ${winFrom(e) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></span>
-        <span class="ed-add"><span class="dim">Add where they fit</span><button class="btn sm key" data-addmenu="photo" title="Photos at the places that suit them: an intro, a burst into each drop, over a breakdown, an outro, at a new day or place, a set played a frame to the beat. Opens a list to choose from.">+ Photos ▾</button><button class="btn sm key" data-addmenu="video" title="Quick cuts of video at the places that suit them: an intro, a burst into each drop, one shot cut in steps, over a breakdown, an outro, at a new day or place. Opens a list to choose from.">+ Video cuts ▾</button><button class="chip ${phMoment() ? 'on' : ''}" id="edPhMoment" aria-pressed="${phMoment()}" title="On: each place gets photos taken at that point of the trip, between the shots either side of it. Off: the best photos of the chosen time, wherever they were taken.">From that moment</button></span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button><button class="chip ${airOnly() ? 'on' : ''}" id="edAirOnly" aria-pressed="${airOnly()}" title="On: More scenes, + Photos and + Video cuts bring in drone footage only (video and photos from the air).">✈ From the air</button><select class="input sm" id="edFrom" style="width:auto" aria-label="Where More scenes looks" title="Where More scenes looks for footage. Outside the chosen time it reaches as far as the bar shows: press Wider to see further.">${WIN_FROM.map(([k, n]) => `<option value="${k}" ${winFrom(e) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></span>
+        <span class="ed-add"><span class="dim">Add where they fit</span><button class="btn sm key" data-addmenu="photo" title="Photos at the places that suit them: an intro, a burst into each drop, over a breakdown, an outro, at a new day or place, a set played a frame to the beat. Opens a list to choose from.">+ Photos ▾</button><button class="btn sm key" data-addmenu="video" title="Quick cuts of video at the places that suit them: an intro, a burst into each drop, one shot cut in steps, over a breakdown, an outro, at a new day or place. Opens a list to choose from.">+ Video cuts ▾</button>${droneReel(e) ? `<button class="btn sm key" data-addmenu="air" title="A drone reel: drone video and photos where they work: opening each new place or day, an intro, into the drops, over the breakdowns, an outro. Only the best of each flight comes in: near-identical takes and frames come in once.">✈ Aerials ▾</button>` : `<button class="btn sm key ${e.segs.some((s) => s.added === 'establish') ? 'on' : ''}" data-addmenu="air" title="A couple of views from the air where they set the scene: the opening, the ending, and where the time or the place changes (a new day, hours later, a new place), the biggest changes first. Drone video first, else a drone photo; the best of each flight, never two from one. Press again to take them out.">✈ Establishing shots</button>`}<button class="chip ${phMoment() ? 'on' : ''}" id="edPhMoment" aria-pressed="${phMoment()}" title="On: each place gets photos taken at that point of the trip, between the shots either side of it. Off: the best photos of the chosen time, wherever they were taken.">From that moment</button></span>
         <button class="btn sm key" id="edFiner" title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video. With none left inside, it takes the nearest from just outside.">+ More scenes${free ? ` (${free} left)` : ' (nearest outside)'}</button>
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
         <button class="btn sm" id="edWider" title="Shows twice as much time on the bar, to reach months further back or forward">Wider</button><button class="btn sm" id="edTighter" title="Shows the chosen time close up">Closer</button></span></div>
@@ -914,7 +994,7 @@ export function install(ctx) {
     let free = winFree(e).sort((x, y) => tOf(x) - tOf(y)), beyond = false;
     if (!free.length && winFrom(e) === 'in' && !e.win?.loading) {      // nothing left inside the chosen time: the nearest outside it
       const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(), w0 = e.win, far0 = (c) => { const t = tOf(c); return t < w0.sel[0] ? w0.sel[0] - t : t - w0.sel[1]; };
-      free = thinPhotos(e, (w0?.clips || []).filter((c) => Number.isFinite(tOf(c)) && c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo))).sort((x, y) => far0(x) - far0(y)).slice(0, Math.max(3, Math.ceil(e.segs.length * 0.25))).sort((x, y) => tOf(x) - tOf(y));
+      free = thinPhotos(e, (w0?.clips || []).filter((c) => Number.isFinite(tOf(c)) && c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo) && airOk(c))).sort((x, y) => far0(x) - far0(y)).slice(0, Math.max(3, Math.ceil(e.segs.length * 0.25))).sort((x, y) => tOf(x) - tOf(y));
       beyond = free.length > 0;
     }
     if (quiet && !free.length) return 0;
@@ -976,6 +1056,9 @@ export function install(ctx) {
   }
   addEventListener('keydown', (ev) => {
     const e = state.ed;
+    if ((ev.key === 'z' || ev.key === 'Z') && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && e && location.hash.startsWith('#editor/') && !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && !ev.target.isContentEditable) {
+      const u = $('#edUndo'); if (u && !u.disabled) { ev.preventDefault(); u.click(); } return;
+    }
     if ((ev.key === 'm' || ev.key === 'M') && !ev.ctrlKey && !ev.metaKey && !ev.altKey && e && location.hash.startsWith('#editor/') && $('#edStrip') && !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && !ev.target.isContentEditable) {
       const p = pickOf(e); muteShots(e, p.size ? [...p] : e.segs[e.sel] ? [e.segs[e.sel]] : []); return;
     }
@@ -1147,6 +1230,87 @@ export function install(ctx) {
       };
     });
   }
+  // ---- the best part of each clip, for the chosen shots: their place and length stay, where they start in the clip moves
+  async function bestParts(e, list) {
+    const shots = e.segs.filter((s) => list.includes(s) && e.byId[s.clip_id]?.kind === 'video');
+    if (!shots.length) { toast('Choose video shots: photos have no parts to pick.'); return; }
+    const taken = e.segs.filter((s) => !shots.includes(s) && e.byId[s.clip_id]?.kind === 'video').map((s) => ({ clip_id: s.clip_id, start: s.start, length: s.length, speed: s.speed || 1 }));
+    try {
+      const r = await api('/clips/best-parts', { method: 'POST', body: { shots: shots.map((s) => ({ clip_id: s.clip_id, start: s.start, length: s.length, speed: s.speed || 1 })), taken } });
+      const by = { mine: 0, best: 0, good: 0, quality: 0, whole: 0 };
+      let moved = 0;
+      shots.forEach((s, k) => { const p = r.parts[k]; if (!p || p.from === 'photo') return; by[p.from] += 1; if (Math.abs((s.start || 0) - p.start) > 0.05) moved += 1; s.start = p.start; });
+      drawEditor();
+      const say = [[by.mine, 'a moment you marked'], [by.best, 'the best moment the analysis found'], [by.good, 'another good moment'], [by.quality, 'the stretch with the best picture'], [by.whole, 'the whole clip (it is no longer than the shot)']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(', ');
+      const photos = list.length - shots.length;
+      toast(`${plural(shots.length, 'shot')} now ${shots.length === 1 ? 'plays' : 'play'} the best part of ${shots.length === 1 ? 'its' : 'their'} clip${moved < shots.length ? ` (${moved} moved; the others already did)` : ''}: ${say}. Places and lengths stay, so the cuts stay on the beat. A clip used twice shows two different parts.${photos ? ` ${plural(photos, 'photo')} left as ${photos === 1 ? 'it is' : 'they are'}.` : ''} Undo takes it back.`);
+    } catch (err) { toast(err.message); }
+  }
+  // ---- fewer cuts: pieces of one video side by side become one shot; runs of very quick cuts are thinned.
+  // The total time stays, so every cut after them stays on the beat. Pinned shots are never joined or taken out.
+  const QUICK = 1.0;
+  async function fewerCuts(e, list) {
+    const on = new Set(list.length ? list : e.segs);
+    const room = (s, len) => { const c = e.byId[s.clip_id]; return c?.kind !== 'video' || !(c.duration > 0) || len * (s.speed || 1) <= c.duration + 0.01; };
+    const vid = (s) => e.byId[s.clip_id]?.kind === 'video';
+    const joined = new Set();
+    let joins = 0, thinned = 0, long = 0;
+    // 1. one video cut into pieces in a row (or with one quick shot of something else between them): one shot
+    for (let i = 0; i < e.segs.length - 1; i++) {
+      const a = e.segs[i];
+      if (!on.has(a) || a.pin || !vid(a)) continue;
+      for (const gap of [1, 2]) {
+        const b = e.segs[i + gap], mid = gap === 2 ? e.segs[i + 1] : null;
+        if (!b || !on.has(b) || b.pin || b.clip_id !== a.clip_id || (b.speed || 1) !== (a.speed || 1)) continue;
+        if (mid && (!on.has(mid) || mid.pin || mid.length >= QUICK || a.length >= 2 * QUICK || b.length >= 2 * QUICK)) continue;
+        const len = +(a.length + b.length + (mid ? mid.length : 0)).toFixed(3);
+        if (!room(a, len)) { long += 1; continue; }
+        a.length = len;
+        if (!a.words && b.words) a.words = b.words;
+        if (mid) e.pick?.delete(mid);
+        e.pick?.delete(b);
+        e.segs.splice(i + 1, gap);
+        joined.add(a); joins += gap; i -= 1;
+        break;
+      }
+    }
+    // 2. runs of three or more very quick cuts: every second one goes, its time to the shot before it (or after it)
+    const drop = [];
+    for (let i = 0; i < e.segs.length; ) {
+      let j = i;
+      while (j < e.segs.length && on.has(e.segs[j]) && e.segs[j].length < QUICK) j++;
+      if (j - i >= 3) for (let k = i + 1; k < j; k += 2) drop.push(k);
+      i = Math.max(j, i + 1);
+    }
+    for (const k of drop.reverse()) {
+      const s = e.segs[k], before = e.segs[k - 1], after = e.segs[k + 1];
+      if (s.pin) continue;
+      const to = !before.pin && room(before, before.length + s.length) ? before : after && on.has(after) && !after.pin && room(after, after.length + s.length) ? after : null;
+      if (!to) continue;
+      to.length = +(to.length + s.length).toFixed(3);
+      e.pick?.delete(s);
+      e.segs.splice(k, 1); thinned += 1;
+      if (vid(to)) joined.add(to);
+    }
+    if (!joins && !thinned) { toast(long ? `${plural(long, 'pair')} of pieces of one video side by side, but together they run longer than the clip, so they cannot play as one shot. Shorten them first (♩ Counts), or remove one.` : `No cuts to take out${list.length ? ' among the chosen shots' : ''}: no video is cut into pieces side by side and there is no run of three or more quick cuts (under ${QUICK} s each). Pinned shots are left as they are.`); return; }
+    for (const s of joined) {       // a longer shot may run past its clip from where it started: start earlier
+      const c = e.byId[s.clip_id];
+      if (c?.kind === 'video' && c.duration > 0) s.start = +Math.max(0, Math.min(s.start || 0, c.duration - s.length * (s.speed || 1))).toFixed(2);
+    }
+    e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1));
+    drawEditor();
+    const say = [joins && `${plural(joins, 'cut')} inside one video taken out (its pieces now play as one shot)`, thinned && `${plural(thinned, 'quick cut')} thinned out of fast runs (the time went to the shot beside each)`].filter(Boolean).join('; ');
+    const vids = [...joined].filter((s) => e.segs.includes(s));
+    if (vids.length) {
+      try {
+        const taken = e.segs.filter((s) => !vids.includes(s) && vid(s)).map((s) => ({ clip_id: s.clip_id, start: s.start, length: s.length, speed: s.speed || 1 }));
+        const r = await api('/clips/best-parts', { method: 'POST', body: { shots: vids.map((s) => ({ clip_id: s.clip_id, start: s.start, length: s.length, speed: s.speed || 1 })), taken } });
+        vids.forEach((s, k) => { const p = r.parts[k]; if (p && p.from !== 'photo') s.start = p.start; });
+        drawEditor();
+      } catch { /* the joined shots keep where they started */ }
+    }
+    toast(`${say}. The video is as long as before, so every cut after these stays on the beat.${vids.length ? ' The longer shots now play the best part of their clip at their new length.' : ''} Undo takes it back.`);
+  }
   // ---- how many counts (beats of the song) a shot lasts
   const COUNTS = [1, 2, 4, 8, 16];
   const beatOf = (e) => { const t = state.tracks.find((x) => x.id === e.track_id); return t && t.bpm > 30 ? { sec: 60 / t.bpm, bpm: Math.round(t.bpm) } : { sec: 0.5, bpm: 0 }; };
@@ -1260,6 +1424,8 @@ export function install(ctx) {
       ${vids.length ? it('mute', vids.every((q) => q.mute) ? 'Sound on: the camera’s own' : 'Mute: no camera sound', 'M') : ''}
       ${FINER.map(([k, name, say]) => it('fine-' + k, `✂ Cut finer: ${name.toLowerCase()}`, say)).join('')}<hr>
       ${it('vary', list.length > 1 ? '♪ Cut these by the instruments' : '♪ Cut its cluster by the instruments', e.track_id ? (list.length > 1 ? 'only these, on their stretch of the song' : clusterOf(e, i).length > 1 ? `the ${clusterOf(e, i).length} shots taken together` : 'none: taken on its own') : 'needs a song', !e.track_id || (list.length < 2 && clusterOf(e, i).length < 2))}
+      ${vids.length ? it('best', list.length > 1 ? '★ Use their best parts' : '★ Use its best part', 'the clip’s best moment at this length') : ''}
+      ${list.length > 1 ? it('fewer', '⇥ Fewer cuts', 'join pieces of one video, thin quick runs') : ''}
       ${it('counts', '♩ How many counts…', list.length > 1 ? 'each, or shared between them' : `now ${+(s.length / beatOf(e).sec).toFixed(1)}`)}
       ${it('cluster', '⊞ Choose its cluster', (() => { const c = clusterOf(e, i).length; return c > 1 ? `${c} shots taken together` : 'none: taken on its own'; })(), clusterOf(e, i).length < 2)}<hr>
       ${it('pin', list.every((q) => q.pin) ? 'Unpin' : 'Pin: keep when the cut is reworked')}
@@ -1278,6 +1444,8 @@ export function install(ctx) {
       else if (k === 'dup') { e.segs.splice(i + 1, 0, JSON.parse(JSON.stringify({ ...s, pin: false }))); e.sel = i + 1; drawEditor(); }
       else if (k === 'rm') { e.pick = new Set(list); pickRemove(e); }
       else if (k === 'counts') countsMenu(e, list, x, y);
+      else if (k === 'best') bestParts(e, list);
+      else if (k === 'fewer') fewerCuts(e, list);
       else if (k === 'vary') { e.pick = new Set(list.length > 1 ? list : clusterOf(e, i)); drawEditor(); $('#edVary')?.click(); }
       else if (k === 'cluster') { const c = clusterOf(e, i); e.pick = new Set(c); drawEditor(); toast(`${plural(c.length, 'shot')} taken together chosen (shots ${e.segs.indexOf(c[0]) + 1} to ${e.segs.indexOf(c[c.length - 1]) + 1}). Press ♪ Vary the cuts by the instruments to cut only these by the song, set how many counts they last with ♩ Counts, or drag, slow or remove them together.`); }
     }));
@@ -1304,7 +1472,7 @@ export function install(ctx) {
     const sc = sel && e.byId[sel.clip_id];
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
-        <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="ed-saved" id="edSaved" aria-live="polite"></span><a class="btn ghost" href="#stories" title="Back to Videos. Your changes are saved as you make them and are here when you come back.">Close</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''}</button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="ed-saved" id="edSaved" aria-live="polite"></span><a class="btn ghost" href="#stories" title="Back to Videos. Your changes are saved as you make them and are here when you come back.">Close</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''} <kbd>Ctrl Z</kbd></button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
         <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render.">Regenerate…</button>
@@ -1329,7 +1497,7 @@ export function install(ctx) {
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}
       ${songLane(e, total)}</div></div></div>
-      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickCounts" title="How many counts (beats of the song) the chosen shots last: each the same, or a number of counts shared between them. The shots after them move by whole counts, so they stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute, cut finer, how many counts, and to choose a whole cluster. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by their quality rating: not rated yet, rated poorly, just good, keepers, or under a score; photos, videos or both. Pinned shots are kept.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickBest" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Each chosen video shot plays the best part of its clip at its length and speed: a moment you marked first, then the best moment the analysis found, then other good moments, then the stretch with the best picture. Places and lengths stay. A clip used twice shows two different parts.">★ Best parts</button><button class="btn sm" id="edPickFewer" ${picked.size > 1 ? '' : 'disabled'} title="Fewer cuts among the chosen shots: pieces of one video side by side (or with one quick shot between them) play as one shot, and in runs of three or more quick cuts every second one goes, its time to the shot beside it. The video stays as long, so the cuts after stay on the beat. Pinned shots stay.">⇥ Fewer cuts</button><button class="btn sm" id="edPickCounts" title="How many counts (beats of the song) the chosen shots last: each the same, or a number of counts shared between them. The shots after them move by whole counts, so they stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute, cut finer, best parts, how many counts, and to choose a whole cluster. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by their quality rating: not rated yet, rated poorly, just good, keepers, or under a score; photos, videos or both. Pinned shots are kept.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
@@ -1460,6 +1628,7 @@ export function install(ctx) {
       $$('[data-addmenu]').forEach((b) => (b.onclick = () => { const r = b.getBoundingClientRect(); addMenu(e, b.dataset.addmenu, r.left, r.bottom + 4); }));
       $('#edPhMoment').onclick = () => { localStorage.setItem('iss.edPhMoment', phMoment() ? '0' : '1'); drawEditor(); };
       $('#edFrom').onchange = (ev) => { w.from = ev.target.value; drawEditor(); };
+      if ($('#edAirOnly')) $('#edAirOnly').onclick = () => { localStorage.setItem('iss.edAir', airOnly() ? '0' : '1'); drawEditor(); toast(airOnly() ? 'From the air: More scenes, + Photos and + Video cuts now bring in drone footage only.' : 'Footage from the ground and the air again.'); };
       $$('.ed-kinds [data-kind]').forEach((b) => (b.onclick = () => {
         const k = winKinds(), other = b.dataset.kind === 'video' ? 'photo' : 'video';
         k[b.dataset.kind] = !k[b.dataset.kind];
@@ -1601,6 +1770,8 @@ export function install(ctx) {
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); const nt = state.tracks.find((x) => x.id === e.track_id); e.songUse = nt && nt.duration > 10 && e.track_id !== (e.cutFor ?? e.track0) ? { track_id: e.track_id, a: 0, b: nt.duration } : null; drawEditor(); if (e.track_id && e.track_id !== (e.cutFor ?? e.track0)) toast(e.songUse ? `New song chosen: all of it, ${fmtDur(nt.duration)}. Press “Cut to the new song” to fit the video to the whole song (more scenes are brought in to fill it), or first drag the box on the song bar under the timeline to take only part.` : 'New song chosen. Press “Cut to the new song” to move the cuts onto its beat.'); };
     if ($('#edPickMute')) $('#edPickMute').onclick = () => muteShots(e, [...e.pick]);
     if ($('#edBursts')) $('#edBursts').onclick = (ev) => { ev.currentTarget.disabled = true; addPhotos(e, 'sprinkle', 'photo').catch((err) => toast(err.message)).finally(() => drawEditor()); };
+    if ($('#edPickBest')) $('#edPickBest').onclick = () => bestParts(e, [...pickOf(e)]);
+    if ($('#edPickFewer')) $('#edPickFewer').onclick = () => fewerCuts(e, [...pickOf(e)]);
     if ($('#edPickCounts')) $('#edPickCounts').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); countsMenu(e, [...pickOf(e)], r.left, r.bottom + 4); };
     if ($('#edPickFiner')) $('#edPickFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };
     if ($('#edCutFiner')) $('#edCutFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };

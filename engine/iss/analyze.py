@@ -121,14 +121,25 @@ def move_curve(vel: np.ndarray, conf: np.ndarray, fps: float, width: int) -> lis
 
 
 def _velocity(frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The camera's move between frames, read from the whole frame and from four strips along its edges, and the
+    middle value of the five taken: a subject moving through the middle of a steady shot (a person crossing, a car
+    passing) moves the whole-frame reading, but not the edges, so it is not taken for the camera shaking."""
     n = len(frames)
     vel, conf = np.zeros((n, 2), np.float32), np.zeros(n, np.float32)
     if n > 1:
         f32 = frames.astype(np.float32)
-        win = cv2.createHanningWindow((frames.shape[2], frames.shape[1]), cv2.CV_32F)
+        h, w = frames.shape[1:]
+        win = cv2.createHanningWindow((w, h), cv2.CV_32F)
+        tw, th = max(16, w // 4), max(16, h // 4)
+        strips = [(slice(0, h), slice(0, tw)), (slice(0, h), slice(w - tw, w)), (slice(0, th), slice(0, w)), (slice(h - th, h), slice(0, w))]
+        wins = [cv2.createHanningWindow((s[1].stop - s[1].start, s[0].stop - s[0].start), cv2.CV_32F) for s in strips]
         for i in range(1, n):
             (dx, dy), r = cv2.phaseCorrelate(f32[i - 1], f32[i], win)
-            vel[i], conf[i] = (dx, dy), r
+            xs, ys, rs = [dx], [dy], [r]
+            for s, sw in zip(strips, wins):
+                (sx, sy), sr = cv2.phaseCorrelate(np.ascontiguousarray(f32[i - 1][s]), np.ascontiguousarray(f32[i][s]), sw)
+                xs.append(sx), ys.append(sy), rs.append(sr)
+            vel[i], conf[i] = (float(np.median(xs)), float(np.median(ys))), float(np.median(rs))
         vel[0], conf[0] = vel[1], conf[1]
     return vel, conf
 
@@ -165,6 +176,66 @@ def moves_waiting() -> int:
                    if "moves" not in (r["metrics"] or {}))
 
 
+def interest_curve(frames: np.ndarray, vel: np.ndarray) -> np.ndarray:
+    """How much is happening in the picture, frame by frame, 0..1: something moving in it once the camera's own move
+    is taken out (a person walking, a wave breaking, a car passing), and detail in the middle of the frame, where a
+    subject usually is. A sharp, steady view of an empty wall scores low; the moment the subject crosses it scores
+    high."""
+    n = len(frames)
+    if n == 0:
+        return np.zeros(0, np.float32)
+    h, w = frames.shape[1:]
+    y0, y1, x0, x1 = h // 6, h - h // 6, w // 6, w - w // 6
+    f = frames.astype(np.float32)
+    act = np.zeros(n, np.float32)
+    for i in range(1, n):
+        dx, dy = float(vel[i][0]), float(vel[i][1])
+        prev = cv2.warpAffine(f[i - 1], np.float32([[1, 0, dx], [0, 1, dy]]), (w, h), borderMode=cv2.BORDER_REFLECT)
+        d = np.abs(f[i][y0:y1, x0:x1] - prev[y0:y1, x0:x1])
+        act[i] = float(np.mean(d > 18))          # share of the middle of the picture that changed by itself
+    if n > 1:
+        act[0] = act[1]
+    mid = np.array([cv2.Laplacian(x[y0:y1, x0:x1], cv2.CV_32F).std() for x in f], np.float32)
+    whole = np.array([cv2.Laplacian(x, cv2.CV_32F).std() for x in f], np.float32) + 1e-3
+    centre = np.clip((mid / whole - 0.8) / 0.6, 0, 1)   # the middle holds more detail than the frame as a whole
+    move = np.clip(act / 0.12, 0, 1)
+    k = max(3, int(round(len(frames) / max(1.0, len(frames) / 8))) | 1)
+    return np.clip(_moving_avg(0.65 * move + 0.35 * centre, min(k, 5)), 0, 1)
+
+
+def measure_interest(progress: Progress = _noop, ids: list[int] | None = None) -> dict:
+    """Measure what happens in the picture of clips analyzed before this was kept (all, or only `ids`), so their
+    best parts can follow the action. Reads each file once; changes no file."""
+    with db.session() as con:
+        todo = [c for c in db.rows(con.execute("SELECT id, path, width, height, duration, metrics FROM clips WHERE kind='video' AND status='analyzed'"))
+                if "interest_curve" not in (c["metrics"] or {}) and (ids is None or c["id"] in set(ids))]
+    done = missing = 0
+    for i, c in enumerate(todo):
+        progress(i, len(todo), f"What happens in the picture · {Path(c['path']).name}")
+        if not Path(c["path"]).exists():
+            missing += 1
+            continue
+        try:
+            frames, _ = read_frames(c["path"], c["width"] or 0, c["height"] or 0, c["duration"] or 0.0)
+            vel, conf = _velocity(frames)
+            vel[conf <= 0.03] = 0
+            m = {**(c["metrics"] or {}), "interest_curve": [round(float(x), 3) for x in _resample(interest_curve(frames, vel), 60)]}
+        except Exception:  # noqa: BLE001 - one unreadable file does not stop the rest
+            missing += 1
+            continue
+        with db.session() as con:
+            con.execute("UPDATE clips SET metrics=? WHERE id=?", (db.dumps(m), c["id"]))
+        done += 1
+    progress(len(todo), len(todo), f"Measured what happens in {done} clips")
+    return {"measured": done, "not_read": missing}
+
+
+def interest_waiting() -> int:
+    with db.session() as con:
+        return sum(1 for r in db.rows(con.execute("SELECT metrics FROM clips WHERE kind='video' AND status='analyzed'"))
+                   if "interest_curve" not in (r["metrics"] or {}))
+
+
 def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) -> dict:
     n = len(frames)
     if n == 0:
@@ -178,16 +249,7 @@ def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) 
     lo = (frames <= 6).mean(axis=(1, 2))
 
     # Camera motion between samples. Smooth motion (pans, drone moves) is fine; jitter is shake.
-    vel = np.zeros((n, 2), np.float32)
-    conf = np.zeros(n, np.float32)
-    if n > 1:
-        win = cv2.createHanningWindow((frames.shape[2], frames.shape[1]), cv2.CV_32F)
-        for i in range(1, n):
-            (dx, dy), r = cv2.phaseCorrelate(f32[i - 1], f32[i], win)
-            vel[i] = (dx, dy)
-            conf[i] = r
-        vel[0] = vel[1]
-        conf[0] = conf[1]
+    vel, conf = _velocity(frames)   # read at the edges too, so a subject moving in the middle is not shake
     moves = move_curve(vel, conf, fps, frames.shape[2]) if n > 1 else []
     reliable = conf > 0.03
     vel[~reliable] = 0
@@ -221,11 +283,12 @@ def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) 
     blocked = float(np.mean((mean < 0.07) & (std < 0.05))) > 0.6
     expo_frames = np.clip(1 - np.maximum(0, e_lo - mean) / e_lo - np.maximum(0, mean - e_hi) / (1 - e_hi), 0, 1)
     q = focus_frames * np.clip(1 - jit_local / 3.5, 0, 1) * expo_frames
+    interest = interest_curve(frames, vel)
 
-    # Best moment: the window with the highest average quality.
+    # Best moment: the window with the highest average quality, leaning to where something happens in the picture.
     win_s = duration if duration < 3 else float(np.clip(duration * 0.35, 3, 8))
     ls = max(1, min(n, int(round(win_s * fps))))
-    c = np.concatenate([[0], np.cumsum(q)])
+    c = np.concatenate([[0], np.cumsum(q * (0.55 + 0.45 * interest))])
     sums = c[ls:] - c[:-ls]
     i0 = int(np.argmax(sums)) if len(sums) else 0
     a, b = i0, min(n, i0 + ls)
@@ -255,6 +318,7 @@ def measure(frames: np.ndarray, fps: float, log_profile: bool, duration: float) 
         "blocked": blocked, "best_start": best_start, "best_end": best_end, "best_frame": mid,
         "sample_fps": round(fps, 2), "frames": n,
         "quality_curve": [round(float(x), 3) for x in _resample(q, 60)], "moves": moves,
+        "interest_curve": [round(float(x), 3) for x in _resample(interest, 60)],
     }
 
 

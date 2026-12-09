@@ -106,6 +106,18 @@ async def _lifespan(_app):
                     config.save({"moves_v": 1})
         except Exception:
             pass
+        try:  # best parts follow what happens in the picture, which older clips never had measured: measure it once
+            if int(config.load().get("interest_v") or 0) < 1:
+                if analyze.interest_waiting():
+                    def _interest(progress):
+                        res = analyze.measure_interest(progress)
+                        config.save({"interest_v": 1})
+                        return res
+                    jobs.submit("analyze", "Measuring what happens in each clip (once, so best parts follow the action)", _interest)
+                else:
+                    config.save({"interest_v": 1})
+        except Exception:
+            pass
         try:  # how each drone clip moves (orbit, hover, rise, yaw), for the clips that were never read
             if drone.waiting():
                 jobs.submit("analyze", "Reading how drone clips move (orbits and hovers are kept, yaw pans left out)", drone.measure)
@@ -1623,6 +1635,26 @@ def _moments_of(cid: int) -> dict:
     return {"id": cid, "name": c["src_name"], "duration": c["duration"], "fps": c["fps"], "thumb": bool(c.get("thumb")),
             "quality_curve": (c.get("metrics") or {}).get("quality_curve") or [], **story.clip_moments(c),
             "slow": (story.speed_idea(c) or {}).get("why") if (story.speed_idea(c) or {}).get("kind") == "slow" else None}
+
+
+class BestPartsIn(BaseModel):
+    shots: list[dict]                   # [{clip_id, length, speed, start}]: the shots to set
+    taken: list[dict] = []              # the other shots of the edit, so a clip used twice shows two parts
+
+
+@app.post("/api/clips/best-parts")
+def best_parts(body: BestPartsIn):
+    """Where each video shot should start to show its clip's best part, at the shot's length and speed."""
+    if len(body.shots) > 2000:
+        raise HTTPException(400, "Too many shots at once")
+    ids = sorted({int(s["clip_id"]) for s in [*body.shots, *body.taken] if str(s.get("clip_id", "")).isdigit()})
+    clips: dict[int, dict] = {}
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(part))})", part)):
+                clips[c["id"]] = c
+    return {"parts": story.best_parts(body.shots, clips, body.taken)}
 
 
 @app.get("/api/clips/{cid}/moments")

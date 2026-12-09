@@ -55,6 +55,7 @@ def _defaults() -> dict:
         "story_fps": 30,            # 24 | 30 | 60: frames a second videos are made at
         "story_musicality": "balanced",  # calm | balanced | lively: quick cuts into the song's big moments
         "story_moves": True,    # cut from a shot that pans out into one that pans in the same way
+        "interest_v": 0,        # 1 once older clips have had what happens in their picture measured
         "moves_v": 0,           # 1 once the clips analyzed before camera moves were kept have had theirs measured
         "story_variety": True,  # keep look-alike shots, and two drone shots, from sitting next to each other
         # A camera shutter sound as each photo comes in, for photo compilations made in bulk.

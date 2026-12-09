@@ -648,6 +648,84 @@ def clip_moments(c: dict) -> dict:
     return {"mine": mine, "best": best, "auto": auto}
 
 
+def best_parts(shots: list[dict], clips: dict[int, dict], taken: list[dict] | None = None) -> list[dict]:
+    """Where each video shot should start in its clip to show the clip's best part at the shot's length and speed:
+    a moment you marked first, then the analysis's best moment, then its other good moments, each by how good the
+    picture is across it; failing those, the stretch of the clip whose picture is best. A clip used more than once
+    gives a different part each time, apart from the parts `taken` by its other shots. Returns, for each shot,
+    {"start", "from": mine | best | good | quality | whole | photo}."""
+    used: dict[int, list[tuple[float, float]]] = {}
+    for t in taken or []:
+        c = clips.get(t.get("clip_id"))
+        if c and c.get("kind") == "video":
+            a = float(t.get("start") or 0)
+            used.setdefault(c["id"], []).append((a, a + float(t.get("length") or 0) * float(t.get("speed") or 1)))
+    out = []
+    for s in shots:
+        c = clips.get(s.get("clip_id"))
+        if not c or c.get("kind") != "video":
+            out.append({"start": float(s.get("start") or 0), "from": "photo"})
+            continue
+        dur = float(c.get("duration") or 0)
+        need = float(s.get("length") or 0) * float(s.get("speed") or 1)
+        if dur <= 0 or need >= dur - 0.05:
+            out.append({"start": 0.0, "from": "whole"})
+            used.setdefault(c["id"], []).append((0.0, dur))
+            continue
+        a, why = _best_start(c, dur, need, used.get(c["id"], []))
+        used.setdefault(c["id"], []).append((a, a + need))
+        out.append({"start": a, "from": why})
+    return out
+
+
+def part_curve(c: dict) -> list[float]:
+    """How worth showing each moment of a clip is, 0..1, along its 60 measured points: the picture (sharp, steady,
+    well exposed) and what happens in it (something moving once the camera's move is taken out, detail in the
+    middle of the frame). A clip measured before the second was kept goes by the picture alone."""
+    m = c.get("metrics") or {}
+    q = [float(x) for x in (m.get("quality_curve") or [])]
+    it = [float(x) for x in (m.get("interest_curve") or [])]
+    if q and len(it) == len(q):
+        return [x * (0.55 + 0.45 * y) for x, y in zip(q, it)]
+    return q
+
+
+def _best_start(c: dict, dur: float, need: float, used: list[tuple[float, float]]) -> tuple[float, str]:
+    """Where a part of `need` seconds of a clip shows the most, tried every quarter second along the whole clip.
+    Each place is scored on four things: how much of a moment you marked it holds (by far the most weight), how
+    much of the analysis's best moment and of its other good moments, how worth showing the picture is across it
+    (see part_curve), and how much of it lies in one smooth camera move, so a pan or a follow is not cut through
+    the middle. The part is not centred on a moment: it slides to wherever the action peaks, inside or around it."""
+    q = part_curve(c)
+    mo = clip_moments(c)
+    runs = calm_runs(c, smooth_device(c)) or []
+
+    def mean(a: float) -> float:
+        if not q:
+            return 0.5
+        i = max(0, int(a / dur * len(q)))
+        j = min(len(q), max(i + 1, int(round((a + need) / dur * len(q)))))
+        part = q[i:j]
+        return sum(part) / len(part) if part else 0.5
+
+    def cover(a: float, ws) -> float:   # the most of one window this part holds, 0..1
+        return max([max(0.0, min(a + need, w[1]) - max(a, w[0])) / max(0.25, min(need, w[1] - w[0])) for w in ws] or [0.0])
+
+    peak = max(q) if q else 1.0
+    steps = [round(k * 0.25, 2) for k in range(int((dur - need) / 0.25) + 1)] or [0.0]
+    free = [a for a in steps if all(min(a + need, y) - max(a, x) < 0.5 * min(need, y - x) for x, y in used)] or steps
+    best = mo["best"] and [mo["best"]] or []
+    scored = []
+    for a in free:
+        mine, bst, gd = cover(a, mo["mine"]), cover(a, best), cover(a, mo["auto"])
+        smooth = cover(a, runs) if runs else 0.0
+        s = 3.0 * mine + 0.8 * bst + 0.4 * gd + 1.2 * (mean(a) / max(peak, 1e-6)) + 0.35 * smooth
+        why = "mine" if mine >= 0.5 else "best" if bst >= 0.5 else "good" if gd >= 0.5 else "quality"
+        scored.append((s, -a, a, why))
+    s, _, a, why = max(scored)
+    return a, why
+
+
 def _segment(c: dict, base: float = BASE_SEG) -> dict:
     if c["kind"] == "photo":
         return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
