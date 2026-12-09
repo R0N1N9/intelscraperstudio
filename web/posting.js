@@ -741,6 +741,67 @@ export function install(ctx) {
     m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`; m.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
     $$('[data-way]', m).forEach((b) => (b.onclick = () => { menuOff(); addPhotos(e, b.dataset.way, kind).catch((err) => { toast(err.message); drawEditor(); }); }));
   }
+  // ---- the B track: every file from the chosen time that is not in the video, in the order shot. Drag one up onto
+  // the strip (the A track, the one that is rendered) to use it there; drag a shot down onto it to take it out.
+  const bOn = () => localStorage.getItem('iss.edB') !== '0';
+  const B_SHOW = [['', 'All'], ['video', 'Video'], ['photo', 'Photos'], ['drone', 'Drone']];
+  function bList(e) {
+    const used = new Set(e.segs.map((s) => s.clip_id)), show = e.bShow || '';
+    const all = winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c))
+      && (!show || (show === 'drone' ? isAir(c) : c.kind === show)));
+    return (e.bDup ? all : thinPhotos(e, all)).sort((x, y) => tOf(x) - tOf(y));
+  }
+  function bTrack(e) {
+    const on = bOn(), list = on ? bList(e) : [];
+    const day = (c) => new Date(tOf(c)).toDateString();
+    const head = `<div class="ed-bhead"><button class="chip ${on ? 'on' : ''}" id="edBOn" aria-pressed="${on}" title="Show or hide the B track: the footage from the chosen time that is not in the video, to drag into it.">B track</button>${on ? `<span class="dim">${e.win?.loading ? 'Looking…' : `${plural(list.length, 'file')} from the chosen time, not in the video`}</span>${B_SHOW.map(([k, l]) => `<button class="chip ${(e.bShow || '') === k ? 'on' : ''}" data-bshow="${k}">${l}</button>`).join('')}<button class="chip ${e.bDup ? 'on' : ''}" id="edBDup" aria-pressed="${!!e.bDup}" title="Off: only the best of each take (shots of one spot a minute or two apart, frames the library found alike). On: every file.">Near-duplicates</button><span class="dim ed-bhint">Drag onto the strip above to use it; double-click puts it where it was shot. Drag a shot down here to take it out.</span>` : '<span class="dim">Hidden: footage you could drag in</span>'}</div>`;
+    if (!on) return `<div class="ed-btrack off">${head}</div>`;
+    const items = list.slice(0, 400).map((c, k) => `${k && day(c) !== day(list[k - 1]) ? `<i class="ed-bday">${new Date(tOf(c)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</i>` : ''}<button class="ed-bitem ${c.kind === 'photo' ? 'ph' : ''} ${isAir(c) ? 'air' : ''}" draggable="true" data-bclip="${c.id}" style="background-image:url(/api/clips/${c.id}/thumb)" title="${esc(c.src_name || '')} · ${new Date(tOf(c)).toLocaleString()}${c.kind === 'video' ? ` · ${fmtDur(c.duration || 0)}` : ''}${c.score != null ? ` · score ${c.score}` : ''}${isAir(c) ? ' · from the air' : ''}"><span>${c.kind === 'video' ? fmtDur(c.duration || 0) : '◻'}${isAir(c) ? ' ✈' : ''}</span></button>`).join('');
+    return `<div class="ed-btrack" id="edBTrack">${head}<div class="ed-bitems" id="edBItems">${items || `<span class="dim" style="padding:10px">${e.win?.loading ? 'Looking for footage from this time…' : 'Everything from the chosen time is in the video. Drag an end of the time bar, or press Wider, to reach more.'}</span>`}${list.length > 400 ? `<span class="dim" style="padding:10px">and ${list.length - 400} more: narrow the time bar to see them</span>` : ''}</div></div>`;
+  }
+  function bInsert(e, id, at) {
+    const c = (e.win?.clips || []).find((x) => x.id === id) || e.byId[id];
+    if (!c) return;
+    const beat = beatOf(e).sec;
+    let len = (c.kind === 'video' ? 4 : 2) * beat;     // a bar of video, two counts of a photo: the cuts after move by whole counts
+    if (c.kind === 'video' && c.duration > 0) while (len > beat + 1e-6 && len > c.duration) len -= beat;
+    if (at == null) { const t = tOf(c); at = e.segs.findIndex((s) => tOf(e.byId[s.clip_id]) > t); if (at < 0) at = e.segs.length; }
+    e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c);
+    e.segs.splice(at, 0, { clip_id: c.id, start: clipIn(c, len), length: +len.toFixed(2), label: 'B track', added: 'b', fresh: true, ...(isAir(c) ? { mute: true } : {}) });
+    e.sel = at; drawEditor();
+    toast(`${c.kind === 'video' ? 'Clip' : 'Photo'} in as shot ${at + 1}, ${+(len / beat).toFixed(1)} counts long: drag its edge to make it longer or shorter. The cuts after it moved by whole counts.`);
+  }
+  function wireB(e, v) {
+    if ($('#edBOn')) $('#edBOn').onclick = () => { localStorage.setItem('iss.edB', bOn() ? '0' : '1'); drawEditor(); };
+    if (!bOn()) return;
+    $$('[data-bshow]', v).forEach((b) => (b.onclick = () => { e.bShow = b.dataset.bshow; drawEditor(); }));
+    if ($('#edBDup')) $('#edBDup').onclick = () => { e.bDup = !e.bDup; drawEditor(); };
+    $$('[data-bclip]', v).forEach((b) => {
+      b.ondragstart = (ev) => { e.dragB = +b.dataset.bclip; ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'b'); };
+      b.ondragend = () => { e.dragB = null; };
+      b.ondblclick = () => bInsert(e, +b.dataset.bclip);
+    });
+    const box = $('#edBTrack');
+    if (box) {
+      box.ondragover = (ev) => { if (e.dragBlk != null) { ev.preventDefault(); box.classList.add('over'); } };
+      box.ondragleave = () => box.classList.remove('over');
+      box.ondrop = (ev) => {
+        ev.preventDefault(); box.classList.remove('over');
+        const from = e.dragBlk; e.dragBlk = null; if (from == null) return;
+        const grabbed = e.segs[from], p = pickOf(e);
+        const out = p.has(grabbed) && p.size > 1 ? e.segs.filter((s) => p.has(s)) : [grabbed];
+        if (out.some((s) => s.pin)) { toast('A pinned shot stays in the video: unpin it first.'); return; }
+        e.segs = e.segs.filter((s) => !out.includes(s)); for (const s of out) p.delete(s);
+        e.sel = Math.max(0, Math.min(from, e.segs.length - 1)); drawEditor();
+        toast(`${plural(out.length, 'shot')} taken out of the video, back on the B track. Undo brings ${out.length === 1 ? 'it' : 'them'} back.`);
+      };
+    }
+    const strip = $('#edStrip');
+    if (strip) {        // dropped on the strip but not on a shot: at the end
+      strip.ondragover = (ev) => { if (e.dragB != null) ev.preventDefault(); };
+      strip.ondrop = (ev) => { if (e.dragB == null || ev.target.closest('[data-blk]')) return; ev.preventDefault(); const id = e.dragB; e.dragB = null; bInsert(e, id, e.segs.length); };
+    }
+  }
   // ---- establishing shots: unless the video is a drone reel, a view from the air goes only where it sets the
   // scene: the opening, the ending, and where the time or the place changes (a new day, hours apart, a new place).
   // A couple, not a sprinkle: at most one change per 45 seconds of video, three at most, the biggest changes first.
@@ -1497,6 +1558,7 @@ export function install(ctx) {
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}
       ${songLane(e, total)}</div></div></div>
+      ${e.win && !e.win.none ? bTrack(e) : ''}
       <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickBest" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Each chosen video shot plays the best part of its clip at its length and speed: a moment you marked first, then the best moment the analysis found, then other good moments, then the stretch with the best picture. Places and lengths stay. A clip used twice shows two different parts.">★ Best parts</button><button class="btn sm" id="edPickFewer" ${picked.size > 1 ? '' : 'disabled'} title="Fewer cuts among the chosen shots: pieces of one video side by side (or with one quick shot between them) play as one shot, and in runs of three or more quick cuts every second one goes, its time to the shot beside it. The video stays as long, so the cuts after stay on the beat. Pinned shots stay.">⇥ Fewer cuts</button><button class="btn sm" id="edPickCounts" title="How many counts (beats of the song) the chosen shots last: each the same, or a number of counts shared between them. The shots after them move by whole counts, so they stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cuts only the chosen shots again on a tighter pattern of the song: syncopated (off the beat), on every beat, or on every half-beat. Opens a list to choose from.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Double-click plays from that shot. Drag to reorder (all chosen move together). Right-click for speed, slow motion, mute, cut finer, best parts, how many counts, and to choose a whole cluster. <kbd>⌫</kbd> removes, <kbd>M</kbd> mutes. ◐ can play in slow motion.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hold the mouse over a shot to see what it is: photo or video, when and where it was shot, its timing and more.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by their quality rating: not rated yet, rated poorly, just good, keepers, or under a score; photos, videos or both. Pinned shots are kept.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
@@ -1599,11 +1661,13 @@ export function install(ctx) {
         e.pick = new Set([...(e.sweepHad || []), ...e.segs.slice(a, z + 1)]);
         $$('[data-blk]', v).forEach((x) => x.classList.toggle('pk', e.pick.has(e.segs[+x.dataset.blk])));
       };
-      b.ondragover = (ev) => { if (e.dragBlk != null) { ev.preventDefault(); const r = b.getBoundingClientRect(); b.classList.toggle('drop-l', ev.clientX < r.left + r.width / 2); b.classList.toggle('drop-r', ev.clientX >= r.left + r.width / 2); } };
+      b.ondragover = (ev) => { if (e.dragBlk != null || e.dragB != null) { ev.preventDefault(); const r = b.getBoundingClientRect(); b.classList.toggle('drop-l', ev.clientX < r.left + r.width / 2); b.classList.toggle('drop-r', ev.clientX >= r.left + r.width / 2); } };
       b.ondragleave = () => b.classList.remove('drop-l', 'drop-r');
       b.ondragend = () => { e.dragBlk = null; };
       b.ondrop = (ev) => {
-        ev.preventDefault(); const from = e.dragBlk; e.dragBlk = null; if (from == null) return;
+        ev.preventDefault(); b.classList.remove('drop-l', 'drop-r');
+        if (e.dragB != null) { const id = e.dragB, r0 = b.getBoundingClientRect(); e.dragB = null; bInsert(e, id, +b.dataset.blk + (ev.clientX >= r0.left + r0.width / 2 ? 1 : 0)); return; }
+        const from = e.dragBlk; e.dragBlk = null; if (from == null) return;
         const r = b.getBoundingClientRect(), to = +b.dataset.blk + (ev.clientX >= r.left + r.width / 2 ? 1 : 0);
         const grabbed = e.segs[from], p = pickOf(e);
         const moving = p.has(grabbed) && p.size > 1 ? e.segs.filter((s) => p.has(s)) : [grabbed];      // all chosen go together, in their order
@@ -1612,6 +1676,7 @@ export function install(ctx) {
         if (moving.length > 1) toast(`${plural(moving.length, 'shot')} moved together.`);
       };
     });
+    wireB(e, v);
     $('#edPlayAll').onclick = () => playAll(e);
     if (!e.sweepWired) { e.sweepWired = true; addEventListener('pointerup', () => { if (state.ed !== e || e.sweep == null) return; const did = e.swept; e.sweep = null; e.swept = false; if (did) { e.justSwept = true; setTimeout(() => { e.justSwept = false; }, 0); drawEditor(); } }); }
     $$('.ed-row', v).forEach((row) => (row.oncontextmenu = (ev) => { if (ev.target.closest('input,select')) return; ev.preventDefault(); shotMenu(e, +row.dataset.i, ev.clientX, ev.clientY); }));

@@ -841,3 +841,17 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 #stoBody{color:var(--fg)}
 .sto-tab td.mono{white-space:nowrap}
 .sto-tab td:last-child{white-space:nowrap}
+
+/* the B track: footage from the chosen time, to drag into the video */
+.ed-btrack{margin:8px 0 4px;border:1px dashed var(--line,#333);border-radius:10px;padding:6px 8px}
+.ed-btrack.off{border-style:none;padding:2px 0}
+.ed-btrack.over{border-color:var(--accent,#e0a43a);background:rgba(224,164,58,.06)}
+.ed-bhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px}
+.ed-bhint{margin-left:auto;font-size:12px}
+.ed-bitems{display:flex;gap:3px;overflow-x:auto;padding:6px 0 2px;align-items:stretch;min-height:52px}
+.ed-bitem{flex:0 0 78px;height:46px;border:1px solid transparent;border-radius:5px;background:#222 center/cover;cursor:grab;position:relative;padding:0}
+.ed-bitem span{position:absolute;left:3px;bottom:2px;font-size:10.5px;background:rgba(0,0,0,.6);color:#fff;padding:0 4px;border-radius:3px}
+.ed-bitem.ph{flex-basis:46px}
+.ed-bitem.air{border-color:rgba(120,190,255,.7)}
+.ed-bitem:hover,.ed-bitem:focus-visible{border-color:var(--accent,#e0a43a)}
+.ed-bday{flex:0 0 auto;writing-mode:vertical-rl;transform:rotate(180deg);font-size:10.5px;font-style:normal;color:var(--dim,#888);padding:0 2px;border-left:1px solid var(--line,#333)}
