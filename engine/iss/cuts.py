@@ -164,14 +164,48 @@ def generate(track: dict, a: float = 0.0, b: float | None = None, level: str = "
             "bpm": round(60.0 / period, 1), "read": read}
 
 
+# ---------------------------------------------------------------- slow motion, sprinkled
+
+SPRINKLE_SHARE = 3      # about one in this many of the shots that can be slowed smoothly is
+SPRINKLE_MIN = 0.8      # seconds: a shot shorter than this on screen is left alone, slow motion would not read
+
+
+def sprinkle(segments: list[dict], clips: dict[int, dict], fps: float = 30.0) -> list[dict]:
+    """Which shots to play in slow motion: [{"i": place in `segments`, "speed"}], a few and not all.
+
+    Only video filmed with frames to spare (60 a second in a 30 video, and so on), so it stays smooth. The shots
+    with the most movement in them go first, a held shot before a quick one, and never two in a row, so the slow
+    shots sit between shots at full speed. Their place and length in the video stay: the cuts do not move."""
+    can = []
+    for i, s in enumerate(segments):
+        c = clips.get(s.get("clip_id")) or {}
+        shot_at = float(c.get("fps") or 0)
+        if c.get("kind") != "video" or float(s.get("speed") or 1) != 1 or shot_at / fps < 1.95 or float(s.get("length") or 0) < SPRINKLE_MIN:
+            continue
+        m = c.get("metrics") if isinstance(c.get("metrics"), dict) else {}
+        move = float(m.get("movement_px") or 0)
+        can.append((move * (1 + min(float(s["length"]), 4.0) / 4), float(c.get("score") or 0), i, max(SLOW_FLOOR, round(fps / shot_at, 3))))
+    want = max(1, round(len(can) / SPRINKLE_SHARE)) if can else 0
+    taken: dict[int, float] = {}
+    for _, _, i, sp in sorted(can, key=lambda x: (-x[0], -x[1], x[2])):
+        if len(taken) >= want:
+            break
+        if i - 1 in taken or i + 1 in taken:
+            continue
+        taken[i] = sp
+    return [{"i": i, "speed": taken[i]} for i in sorted(taken)]
+
+
 # ---------------------------------------------------------------- the shots you have, cut to another song
 
 REFIT_SKIP = 0.6        # a quick cut jumps this far forward inside its shot
 REFIT_MIN = 0.4         # no shot is made shorter than this when one is split to make room
+SHORT_CLIP = 4.0        # seconds: a clip no longer than this, filmed at 50 frames a second or more, plays in slow motion
+SLOW_FLOOR = 0.25       # and never slower than a quarter speed
 
 
 def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: float | None = None,
-          level: str | None = None) -> dict:
+          level: str | None = None, fps: float = 30.0) -> dict:
     """The same shots, in the same order, retimed onto another song.
 
     The video keeps its length (or the song's, when that is shorter). Cuts are made from the song itself at the
@@ -247,7 +281,7 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         del segs[min(can, key=lambda i: (clips[segs[i]["clip_id"]].get("score") or 0, -i))]
         dropped += 1
 
-    out, slowed, jumps = [], 0, 0
+    out, slowed, jumps, smooth = [], 0, 0, 0
     for s, u in zip(segs, units):
         c = clips[s["clip_id"]]
         a, b = u["pieces"][0][0], u["pieces"][-1][1]
@@ -256,6 +290,10 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
             out.append({**base, "start": 0.0, "length": round(b - a, 2), "speed": 1})
             continue
         sp = float(s.get("speed") or 1)
+        shot_at = float(c.get("fps") or 0)
+        if sp == 1 and 0 < float(c.get("duration") or 0) <= SHORT_CLIP and shot_at >= 50 and shot_at / fps >= 1.95:
+            sp = max(SLOW_FLOOR, round(fps / shot_at, 3))       # a very short clip with frames to spare: smooth slow motion
+            smooth += 1
         long_ = float(c.get("duration") or 0) or (float(s.get("start") or 0) + (b - a) * sp)
         start = float(s.get("start") or 0)
         pieces = u["pieces"]
@@ -291,6 +329,8 @@ def refit(segments: list[dict], clips: dict[int, dict], track: dict, offset: flo
         notes.append(f"{split} long stretches split on the half, so every shot has a place")
     if dropped:
         notes.append(f"{dropped} of the weakest shots left out: the song has no room for them at this length")
+    if smooth:
+        notes.append(f"{smooth} very short clips filmed at 50 frames a second or more play in smooth slow motion")
     if slowed:
         notes.append(f"{slowed} short clips slowed to fill their place")
     return {"segments": out, "offset": round(offset, 2), "total": round(sum(x["length"] for x in out), 2), "level": level, "notes": notes}

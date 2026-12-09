@@ -107,6 +107,7 @@ export function install(ctx) {
       title: plan.title || d.story.title, track_id: plan.track?.id || 0,
       fps: plan.render?.fps || null, aspect: plan.render?.aspect || '16:9', look: plan.render?.look || '', bars: !!plan.render?.bars, even: !!plan.render?.even, sync: plan.sync || 'off',
       camera_sound: plan.render?.camera_sound !== false, shutter: !!plan.render?.shutter, sel: 0,
+      photo_style: ['card', 'full'].includes(plan.render?.photo_style) ? plan.render.photo_style : state.status?.config?.photo_style === 'full' ? 'full' : 'card',
       music_in: plan.render?.music_in || 'quick', music_out: plan.render?.music_out || 'soft', songs: (plan.tracks || []).length > 1 ? 'several' : 'one',
       sfx: (plan.sfx || []).map((x) => ({ key: x.key, at: x.at, length: x.length, volume: x.volume })), sfx_auto: false,
       manySongs: new Set((plan.tracks || []).map((x) => x.id)).size > 1,
@@ -306,7 +307,7 @@ export function install(ctx) {
     const verdict = { keep: 'a keeper', review: 'a close call', reject: 'rejected' }[c.final || c.verdict] || '';
     return `<b style="font-weight:500">${c.score != null ? `Score ${Math.round(c.score)}` : 'Not scored'}${verdict ? `, ${verdict}` : ''}.</b> ${esc((c.reasons || []).join('. '))}${(c.reasons || []).length ? '.' : ''} ${job} ${again}`;
   };
-  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
+  const editBody = (e) => ({ title: e.title, segments: e.segs.map(({ clip_id, start, length, speed, words, pin, dip, rise, tone }) => ({ clip_id, start, length, speed: speed || 1, words: (words || []).filter((w) => w.text), pin: !!pin, dip: dip || 0, rise: rise || 0, tone: tone || null })), track_id: e.track_id || null, music: e.lane && e.lane.track_id === e.track_id && e.sync === 'off' ? [{ start: 0, end: e.segs.reduce((a, s) => a + s.length, 0), track_id: e.track_id, offset: e.lane.offset }] : null, aspect: e.aspect, fps: e.fps || null, look: e.look || null, bars: !!e.bars, even: !!e.even, title_auto: !!e.title_auto, outro: !!e.outro, sync: e.track_id ? e.sync : 'off', camera_sound: e.camera_sound, shutter: e.shutter, photo_style: e.photo_style || 'card', songs: e.songs, music_in: e.music_in, music_out: e.music_out, sfx: e.sfx, sfx_auto: e.sfx_auto });
   // ---- the time the footage comes from: a bar over the shots. Its two ends are dragged to reach further back or
   // forward (hours, days, months); More scenes brings in shots from inside it, each where it belongs in time.
   const DAY = 864e5;
@@ -352,6 +353,7 @@ export function install(ctx) {
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
         <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button></span>
         <button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
+        ${(() => { const ph = e.segs.filter((s) => e.byId[s.clip_id]?.kind === 'photo').length, vd = e.segs.length - ph; return ph && vd ? `<button class="btn sm" data-allout="photo" title="Takes every photo out of the video and leaves the video clips. Undo brings them back.">− All photos (${ph})</button><button class="btn sm" data-allout="video" title="Takes every video clip out and leaves the photos. Undo brings them back.">− All videos (${vd})</button>` : ''; })()}
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
         <button class="btn sm" id="edWider" title="Shows twice as much time on the bar, to reach months further back or forward">Wider</button><button class="btn sm" id="edTighter" title="Shows the chosen time close up">Closer</button></span></div>
       <div class="ed-win-bar" id="edWinBar" title="Each column is footage shot at that time; bright where it is in the video. Drag either end of the box to take footage from earlier or later; drag it past the edge to reach further.">
@@ -373,7 +375,8 @@ export function install(ctx) {
       const room = c.kind === 'video' ? Math.max(0.5, (c.best_end || c.duration || usual) - start) : usual;
       let at = e.segs.findIndex((s) => tOf(e.byId[s.clip_id]) > tOf(c));
       if (at < 0) at = e.segs.length;
-      e.segs.splice(at, 0, { clip_id: c.id, start, length: +Math.max(0.5, Math.min(usual, room, 30)).toFixed(2), label: e.segs[Math.min(at, e.segs.length - 1)]?.label || '', fresh: true });
+      const slow = c.kind === 'video' && (c.duration || 0) <= 4 && (c.fps || 0) >= 50 ? Math.max(0.25, slowTo(e, c)) : 1;      // very short, filmed fast: smooth slow motion
+      e.segs.splice(at, 0, { clip_id: c.id, start, length: +Math.max(0.5, Math.min(usual, room / slow, 30)).toFixed(2), ...(slow < 1 ? { speed: slow } : {}), label: e.segs[Math.min(at, e.segs.length - 1)]?.label || '', fresh: true });
     }
     drawEditor();
     const secs = e.segs.reduce((a, s) => a + s.length, 0);
@@ -491,6 +494,7 @@ export function install(ctx) {
         <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render new version.">Regenerate…</button>
         <button class="btn sm key" id="edLen" title="Pick a new length on a slider. Longer brings in more footage from around that time and more good moments; shorter leaves out the weakest shots. The timeline here changes as you watch; nothing is written until you press Render new version. It starts from the saved video, not from changes you have not rendered yet.">Extend / shorten…</button>
         <button class="btn sm primary" data-recut ${e.track_id && e.segs.length ? '' : 'disabled'} title="Keeps your shots in their order and moves every cut onto the beat of the song chosen beside this button: long shots where it is calm, quick cuts where it builds, a held shot after them. The part of the song that suits this length is chosen for you. Undo puts the old cuts back.">♪ ${e.track_id && e.track_id !== (e.cutFor ?? e.track0) ? 'Cut everything to the new song' : 'Cut everything to the beat'}</button>
+        <button class="btn sm" id="edSprinkle" ${e.segs.some((s) => s.sprinkle || slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="${e.segs.some((s) => s.sprinkle) ? 'Puts the sprinkled shots back to the speed they were filmed at.' : 'Plays a few of the shots marked ◐ (filmed at 60 frames a second or more) in smooth slow motion: the ones with the most movement first, never two in a row. The cuts stay where they are.'}">◐ ${e.segs.some((s) => s.sprinkle) ? 'Slow motion off' : 'Sprinkle slow motion'}</button>
         <select class="input sm" id="edSongTop" style="width:auto;max-width:230px" aria-label="Song" title="The song under this video. Choose another, then press Cut everything to the beat."><option value="0">No music</option>${songs.map((t) => `<option value="${t.id}" ${e.track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${Math.round(t.bpm || 0)} BPM</option>`).join('')}</select>
         <select class="input sm" id="edLevel" style="width:auto" aria-label="Musicality" title="How the cuts follow the song. The song’s own: every eight beats are measured against the rest of the song, with long holds where it is quiet, a cut on the bar or every two beats as it fills, and cuts on the beat at its drops, never the same way twice in a row. Changing this cuts the same shots again.">${ED_LEVELS.map(([k, n]) => `<option value="${k}" ${edLevel() === k ? 'selected' : ''}>Musicality: ${n}</option>`).join('')}</select>
         <button class="btn sm" id="edCutOpen" title="Play the song and tap where each cut goes">Cut to the song</button>
@@ -502,7 +506,7 @@ export function install(ctx) {
       <div class="panel ed-strip" id="edStrip" title="The whole video, to scale. Click a shot to select it; Ctrl-click or Shift-click to choose several; drag one onto another to move it there.">${e.segs.map((s, i) => `<button class="ed-blk ${i === e.sel ? 'on' : ''} ${picked.has(s) ? 'pk' : ''} ${s.fresh ? 'fresh' : ''} ${e.byId[s.clip_id]?.kind === 'photo' ? 'ph' : ''}" data-blk="${i}" draggable="true" style="flex:${Math.max(0.2, s.length)} 1 0;background-image:url(/api/clips/${s.clip_id}/thumb)" aria-label="Shot ${i + 1}, ${s.length} seconds${s.pin ? ', pinned' : ''}"><span>${i + 1}${s.speed && s.speed !== 1 ? ` · ${s.speed}×` : ''}${s.pin ? ' · pinned' : ''}</span>${slowTo(e, e.byId[s.clip_id]) < 1 ? `<i class="slo ${s.speed && s.speed < 1 ? 'on' : ''}" title="Filmed at ${Math.round(e.byId[s.clip_id].fps)} frames a second: plays smoothly up to ${speedSay(slowTo(e, e.byId[s.clip_id]))}. Right-click to slow it.">◐</i>` : ''}</button>`).join('')}</div>
       <div class="ed-rule"><div class="ed-scale mono dim"><span>0:00</span><span>${fmtDur(total / 2)}</span><span>${fmtDur(total)}</span></div>
       ${songRuler(e, total)}</div>
-      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch. Drag to reorder (all chosen move together). Right-click for speed. <kbd>⌫</kbd> removes. ◐ can play in slow motion.</span>'}<button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>Choose all</button></div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">On the strip: click a shot, <kbd>Ctrl</kbd>-click to add one, <kbd>Shift</kbd>-click or <kbd>Shift</kbd>-drag for a stretch, <kbd>Ctrl</kbd>-drag to add a stretch. Drag to reorder (all chosen move together). Right-click for speed. <kbd>⌫</kbd> removes. ◐ can play in slow motion.</span>'}<button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>Choose all</button></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video"></video>` : `<img src="/api/clips/${sc.id}/thumb" alt="">`) : '<div class="ph dim">Add a clip to start</div>'}</div>
@@ -561,6 +565,7 @@ export function install(ctx) {
           <div class="field"><label for="edIn2">The music comes in</label><select class="input" id="edIn2" ${e.track_id ? '' : 'disabled'}>${MUSIC_IN.map(([k, n]) => `<option value="${k}" ${e.music_in === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="field"><label for="edOut2">The music goes out</label><select class="input" id="edOut2" ${e.track_id ? '' : 'disabled'}>${MUSIC_OUT.map(([k, n]) => `<option value="${k}" ${e.music_out === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div class="row-sw"><span>Keep the camera sound</span><button class="switch" role="switch" id="edCam" aria-checked="${e.camera_sound}" aria-label="Keep the camera sound"></button></div>
+          <div class="row-sw"><span title="Each photo is shown smaller, in the middle of a white background, like a print in a frame. Off: photos fill the screen and move gently.">Photos as a framed print on white</span><button class="switch" role="switch" id="edCard" aria-checked="${e.photo_style !== 'full'}" aria-label="Photos as a framed print on white"></button></div>
           <div class="row-sw"><span>Shutter sound as each photo comes in</span><button class="switch" role="switch" id="edShutter" aria-checked="${e.shutter}" aria-label="Shutter sound as each photo comes in"></button></div>
           <div class="sep"></div>
           <div class="stack" style="gap:8px"><b style="font-weight:500">Sound effects</b>
@@ -592,14 +597,14 @@ export function install(ctx) {
       $$('[data-wk]', row).forEach((inp) => (inp.onchange = () => { const key = inp.dataset.wk; x.words[k][key] = key === 'at' ? Math.max(0, +inp.value || 0) : key === 'hold' ? (inp.value === '' ? null : Math.max(0.3, +inp.value || 3)) : inp.value; if (key === 'role') x.words[k].place = inp.value === 'stamp' ? 'corner' : 'center'; drawEditor(); }));
       $('[data-wrm]', row).onclick = () => { x.words.splice(k, 1); drawEditor(); }; });
     $$('[data-blk]', v).forEach((b) => {
-      b.ondragstart = (ev) => { if (ev.shiftKey || e.sweep != null) { ev.preventDefault(); return; } e.dragBlk = +b.dataset.blk; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', 'shot'); };
+      b.ondragstart = (ev) => { if (ev.shiftKey || ev.ctrlKey || ev.metaKey || e.sweep != null) { ev.preventDefault(); return; } e.dragBlk = +b.dataset.blk; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', 'shot'); };
       b.oncontextmenu = (ev) => { ev.preventDefault(); shotMenu(e, +b.dataset.blk, ev.clientX, ev.clientY); };
-      b.onpointerdown = (ev) => { if (ev.shiftKey && ev.button === 0) { e.sweep = +b.dataset.blk; e.swept = false; } };
+      b.onpointerdown = (ev) => { if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && ev.button === 0) { e.sweep = +b.dataset.blk; e.swept = false; e.sweepHad = ev.shiftKey ? new Set() : new Set(pickOf(e)); } };
       b.onpointerenter = () => {       // Shift held and dragged across: everything from where it began to here is chosen
         if (e.sweep == null || e.sweep === +b.dataset.blk && !e.swept) return;
         e.swept = true; const a = Math.min(e.sweep, +b.dataset.blk), z = Math.max(e.sweep, +b.dataset.blk);
-        e.pick = new Set(e.segs.slice(a, z + 1));
-        $$('[data-blk]', v).forEach((x) => x.classList.toggle('pk', +x.dataset.blk >= a && +x.dataset.blk <= z));
+        e.pick = new Set([...(e.sweepHad || []), ...e.segs.slice(a, z + 1)]);
+        $$('[data-blk]', v).forEach((x) => x.classList.toggle('pk', e.pick.has(e.segs[+x.dataset.blk])));
       };
       b.ondragover = (ev) => { if (e.dragBlk != null) { ev.preventDefault(); const r = b.getBoundingClientRect(); b.classList.toggle('drop-l', ev.clientX < r.left + r.width / 2); b.classList.toggle('drop-r', ev.clientX >= r.left + r.width / 2); } };
       b.ondragleave = () => b.classList.remove('drop-l', 'drop-r');
@@ -625,6 +630,12 @@ export function install(ctx) {
     if ($('#edWin')) {
       const w = e.win, bar = $('#edWinBar'), box = $('#edWinSel');
       $('#edFiner').onclick = () => winFiner(e);
+      $$('[data-allout]').forEach((b) => (b.onclick = () => {
+        const kind = b.dataset.allout, is = (s) => (e.byId[s.clip_id]?.kind === 'photo') === (kind === 'photo');
+        const n = e.segs.filter(is).length;
+        e.segs = e.segs.filter((s) => !is(s)); pickOf(e); e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
+        toast(`${plural(n, kind === 'photo' ? 'photo' : 'video clip')} taken out. Undo brings ${n === 1 ? 'it' : 'them'} back.${e.track_id ? ' Press Cut everything to the beat to fit what is left to the song.' : ''}`);
+      }));
       $$('.ed-kinds [data-kind]').forEach((b) => (b.onclick = () => {
         const k = winKinds(), other = b.dataset.kind === 'video' ? 'photo' : 'video';
         k[b.dataset.kind] = !k[b.dataset.kind];
@@ -759,6 +770,17 @@ export function install(ctx) {
     window.songFinder($('#edSong'));
     $('#edSongTop').onchange = (ev) => { $('#edSong').value = ev.target.value; $('#edSong').onchange({ target: $('#edSong') }); };
     $('#edSong').onchange = (ev) => { e.track_id = +ev.target.value; e.lane = null; cutStop(); drawEditor(); if (e.track_id && e.track_id !== (e.cutFor ?? e.track0)) toast('New song chosen. Press “Cut to the new song” to move the cuts onto its beat.'); };
+    if ($('#edSprinkle')) $('#edSprinkle').onclick = async (ev) => {
+      const had = e.segs.filter((s) => s.sprinkle);
+      if (had.length) { had.forEach((s) => { delete s.sprinkle; delete s.speed; }); drawEditor(); toast(`${plural(had.length, 'shot')} back to the speed they were filmed at.`); return; }
+      ev.target.disabled = true;
+      try {
+        const r = await api(`/stories/${e.id}/slowmo`, { method: 'POST', body: { segments: editBody(e).segments, fps: outFps(e) } });
+        for (const x of r.slow) if (e.segs[x.i]) { e.segs[x.i].speed = x.speed; e.segs[x.i].sprinkle = true; }
+        drawEditor();
+        toast(r.slow.length ? `${plural(r.slow.length, 'shot')} of the ${r.can} filmed fast now in smooth slow motion, the ones with most movement first. The cuts have not moved. Press again to undo, or right-click any shot to change its speed.` : 'No shot here can be slowed smoothly: none is long enough on screen and filmed at twice the video’s frame rate.');
+      } catch (err) { toast(err.message); drawEditor(); }
+    };
     if ($('#edLevel')) $('#edLevel').onchange = (ev) => {       // a new musicality: the same shots are cut again straight away
       localStorage.setItem('iss.edLevel', ev.target.value);
       const b = $('[data-recut]', v);
@@ -767,7 +789,7 @@ export function install(ctx) {
     $$('[data-recut]', v).forEach((b) => (b.onclick = async () => {
       b.disabled = true; b.textContent = 'Listening to the song…';
       try {
-        const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id, level: edLevel() || null } });
+        const r = await api(`/stories/${e.id}/refit`, { method: 'POST', body: { segments: editBody(e).segments, track_id: e.track_id, level: edLevel() || null, fps: outFps(e) } });
         const labels = Object.fromEntries(e.segs.map((s) => [s.clip_id, s.label]));
         e.segs = r.segments.map((s) => ({ clip_id: s.clip_id, start: +(+s.start).toFixed(2), length: +(+s.length).toFixed(2), speed: s.speed || 1, label: labels[s.clip_id] || '', words: s.words || [], pin: !!s.pin, dip: s.dip || 0, rise: s.rise || 0, tone: s.tone || null }));
         e.sel = 0; e.sync = 'off'; e.lane = { track_id: e.track_id, offset: r.offset, total: r.total }; e.cutFor = e.track_id; e.draft = r.notes;
@@ -796,6 +818,7 @@ export function install(ctx) {
       $('[data-hear]', row).onclick = () => { const a = new Audio(`/api/sfx/audio?key=${encodeURIComponent(x.key)}`); a.volume = Math.min(1, x.volume || 0.5); a.play().catch(() => {}); };
     });
     $('#edCam').onclick = (ev) => { e.camera_sound = !e.camera_sound; ev.target.setAttribute('aria-checked', e.camera_sound); };
+    $('#edCard').onclick = (ev) => { e.photo_style = e.photo_style === 'full' ? 'card' : 'full'; ev.target.setAttribute('aria-checked', e.photo_style !== 'full'); };
     $('#edShutter').onclick = (ev) => { e.shutter = !e.shutter; ev.target.setAttribute('aria-checked', e.shutter); };
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;

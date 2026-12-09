@@ -430,3 +430,22 @@ def test_cuts_follow_the_songs_own_musicality(journey):  # noqa: F811
     body = {"segments": [{"clip_id": s["clip_id"], "start": 0, "length": 5} for s in segs], "track_id": 1}
     assert c.post("/api/stories/1/refit", json={**body, "level": "song"}).json()["level"] == "song"
     assert c.post("/api/stories/1/refit", json={**body, "level": "wild"}).status_code == 400
+
+
+def test_slow_motion_for_short_fast_clips_and_sprinkled(journey):  # noqa: F811
+    clips = {1: {"id": 1, "kind": "video", "duration": 2.0, "fps": 60, "score": 70, "metrics": {"movement_px": 1.0}},
+             2: {"id": 2, "kind": "video", "duration": 20.0, "fps": 60, "score": 70, "metrics": {"movement_px": 9.0}},
+             3: {"id": 3, "kind": "video", "duration": 20.0, "fps": 30, "score": 90, "metrics": {"movement_px": 20.0}},
+             4: {"id": 4, "kind": "video", "duration": 20.0, "fps": 60, "score": 70, "metrics": {"movement_px": 8.0}},
+             5: {"id": 5, "kind": "photo", "duration": 0, "fps": None, "score": 70, "metrics": {}}}
+    segs = [{"clip_id": i, "start": 0.0, "length": 2.0, "speed": 1} for i in (1, 2, 4, 3, 5, 2, 1, 4)]
+    got = cuts.sprinkle(segs, clips, 30)
+    at = [x["i"] for x in got]
+    assert at and len(at) < 6 and all(b - a > 1 for a, b in zip(at, at[1:]))          # a few, never two in a row
+    assert all(clips[segs[i]["clip_id"]]["fps"] == 60 and x["speed"] == 0.5 for i, x in zip(at, got))  # only what was filmed fast
+    assert 1 in at or 5 in at                                                          # the one with most movement is in
+    assert cuts.sprinkle([{"clip_id": 3, "start": 0, "length": 2.0}], clips, 30) == []
+    r = cuts.refit([{"clip_id": 1, "start": 0.0, "length": 3.0, "speed": 1}, {"clip_id": 2, "start": 0.0, "length": 3.0, "speed": 1},
+                    {"clip_id": 3, "start": 0.0, "length": 3.0, "speed": 1}], clips, _song(), fps=30)
+    by = {s["clip_id"]: s["speed"] for s in r["segments"]}
+    assert by[1] <= 0.5 and by[2] == 1 and by[3] == 1 and any("slow motion" in n for n in r["notes"])   # only the very short one

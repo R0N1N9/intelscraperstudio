@@ -2285,6 +2285,7 @@ class RefitIn(BaseModel):
     segments: list[SegIn]
     track_id: int
     level: str | None = None    # song (the song's own musicality) | calm | balanced | lively; none: nearest to the shots there are
+    fps: float | None = None    # the frame rate the video is made at, to know which clips can be slowed smoothly
 
 
 @app.post("/api/stories/{story_id}/refit")
@@ -2297,12 +2298,34 @@ def story_refit(story_id: int, body: RefitIn):
     clips: dict[int, dict] = {}
     with db.session() as con:
         for i in range(0, len(ids), 500):
-            for c in db.rows(con.execute(f"SELECT id, kind, duration, score FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])):
+            for c in db.rows(con.execute(f"SELECT id, kind, duration, score, fps FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])):
                 clips[c["id"]] = c
     try:
-        return cuts_lib.refit([s.model_dump() for s in body.segments], clips, t, level=body.level or None)
+        out_fps = float(body.fps or config.load().get("story_fps") or 30)
+        return cuts_lib.refit([s.model_dump() for s in body.segments], clips, t, level=body.level or None,
+                              fps=out_fps if 10 <= out_fps <= 120 else 30.0)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+class SprinkleIn(BaseModel):
+    segments: list[SegIn]
+    fps: float | None = None
+
+
+@app.post("/api/stories/{story_id}/slowmo")
+def story_slowmo(story_id: int, body: SprinkleIn):
+    """Which of the editor's shots to play in slow motion: a few of those filmed fast, the ones with most movement
+    first, never two in a row. Nothing is saved."""
+    ids = sorted({s.clip_id for s in body.segments})
+    clips: dict[int, dict] = {}
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            for c in db.rows(con.execute(f"SELECT id, kind, duration, score, fps, metrics FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])):
+                clips[c["id"]] = c
+    out_fps = float(body.fps or config.load().get("story_fps") or 30)
+    fast = sum(1 for s in body.segments if (clips.get(s.clip_id) or {}).get("kind") == "video" and float((clips.get(s.clip_id) or {}).get("fps") or 0) / out_fps >= 1.95)
+    return {"slow": cuts_lib.sprinkle([s.model_dump() for s in body.segments], clips, out_fps if 10 <= out_fps <= 120 else 30.0), "can": fast}
 
 
 def _draft(plan: dict) -> dict:
