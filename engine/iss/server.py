@@ -2080,14 +2080,14 @@ def story_full_plan(story_id: int):
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
         if not st:
             raise HTTPException(404, "No such video")
-        clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, fps, width, height, lat, lon, place, reasons, "
+        clips = db.rows(con.execute("SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, fps, width, height, set_id, similar_to, lat, lon, place, reasons, "
                                     "best_start, best_end, recorded_at, path FROM clips WHERE shoot_id=? ORDER BY recorded_at",
                                     (st["shoot_id"],)))
         # a story cut from a selection across shoots: the clips it uses from elsewhere belong in the editor too
         used = sorted({s["clip_id"] for sc in (st["plan"] or {}).get("scenes", []) for s in sc["segments"]} - {c["id"] for c in clips})
         for i in range(0, len(used), 500):
             clips += db.rows(con.execute(
-                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, fps, width, height, lat, lon, place, reasons, best_start, best_end, "
+                "SELECT id, src_name, kind, camera, duration, score, verdict, user_verdict, status, fps, width, height, set_id, similar_to, lat, lon, place, reasons, best_start, best_end, "
                 f"recorded_at, path FROM clips WHERE id IN ({','.join('?' * len(used[i:i + 500]))})", used[i:i + 500]))
         clips.sort(key=lambda c: c["recorded_at"] or "")
     for c in clips:
@@ -2120,7 +2120,7 @@ def story_nearby(story_id: int, hours: float = 12, limit: int = 600, since: str 
         if day_a or day_b:
             span, h = ((day_a.isoformat() if day_a else "1900-01-01"), (day_b.isoformat() if day_b else "2999-01-01")), 48.0
         clips = db.rows(con.execute(
-            "SELECT c.id, c.src_name, c.kind, c.camera, c.duration, c.score, c.verdict, c.user_verdict, c.status, c.fps, c.width, c.height, c.lat, c.lon, c.place, c.best_start, "
+            "SELECT c.id, c.src_name, c.kind, c.camera, c.duration, c.score, c.verdict, c.user_verdict, c.status, c.fps, c.width, c.height, c.set_id, c.similar_to, c.lat, c.lon, c.place, c.best_start, "
             "c.best_end, c.recorded_at, c.path, c.thumb, s.name AS shoot FROM clips c LEFT JOIN shoots s ON s.id=c.shoot_id "
             "WHERE c.status='analyzed' AND datetime(c.recorded_at) BETWEEN datetime(?, ?) AND datetime(?, ?) "
             "ORDER BY datetime(c.recorded_at), c.id", (span[0], f"-{h} hours", span[1], f"+{h} hours")))

@@ -391,8 +391,8 @@ export function install(ctx) {
     if (!e.track_id) { toast('Choose a song first: the intro is cut to its beat.'); return; }
     const w = e.win, used = new Set(e.segs.map((s) => s.clip_id));
     const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id);
-    let pool = winIn(e).filter(ok);
-    if (pool.length < 5) pool = (w?.clips || []).filter(ok);
+    let pool = thinPhotos(e, winIn(e).filter(ok));
+    if (pool.length < 5) pool = thinPhotos(e, (w?.clips || []).filter(ok));
     if (!pool.length) { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
     const offset = e.lane && e.lane.track_id === e.track_id ? e.lane.offset : e.track_id === e.track0 ? e.offset0 || 0 : 0;
     const r = await api(`/stories/${e.id}/intro`, { method: 'POST', body: { track_id: e.track_id, offset, drop: true } });
@@ -415,6 +415,39 @@ export function install(ctx) {
   const farKm = (a, b) => { const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r; return Math.hypot(x, y) * 6371; };
   const NEW_PLACE_KM = 20;
   const phMoment = () => localStorage.getItem('iss.edPhMoment') !== '0';
+  // ---- photos taken in a cluster (one spot, one moment, often dozens): only 1 to 3 of each come in, the best of
+  // each set first (bursts and recomposed shots, as the library sorted them), never two of the same set.
+  const CLUSTER_GAP = 120e3;      // ms: photos this close one after another are one cluster
+  const clusterCap = (n) => (n <= 5 ? 1 : n <= 15 ? 2 : 3);
+  function thinPhotos(e, list) {
+    const all = new Map();
+    for (const c of [...(e.win?.clips || []), ...(e.clips || [])]) if (c.kind === 'photo' && Number.isFinite(tOf(c))) all.set(c.id, c);
+    const ps = [...all.values()].sort((x, y) => tOf(x) - tOf(y));
+    const group = new Map(), size = new Map();
+    let g = 0;
+    ps.forEach((c, k) => { if (k && tOf(c) - tOf(ps[k - 1]) > CLUSTER_GAP) g += 1; group.set(c.id, g); size.set(g, (size.get(g) || 0) + 1); });
+    const usedIn = new Map(), sets = new Set();
+    for (const s of e.segs) { const c = e.byId[s.clip_id]; if (c?.kind === 'photo' && group.has(c.id)) { usedIn.set(group.get(c.id), (usedIn.get(group.get(c.id)) || 0) + 1); sets.add(c.set_id || c.id); } }
+    const byG = new Map(), out = [];
+    for (const c of list) { if (c.kind !== 'photo' || !group.has(c.id)) { out.push(c); continue; } const k = group.get(c.id); if (!byG.has(k)) byG.set(k, []); byG.get(k).push(c); }
+    for (const [k, cs] of byG) {
+      let room = clusterCap(size.get(k)) - (usedIn.get(k) || 0);
+      cs.sort((x, y) => (!!x.similar_to - !!y.similar_to) || (y.score || 0) - (x.score || 0));
+      const took = [];
+      for (const c of cs) { if (room <= 0) break; const key = c.set_id || c.id; if (sets.has(key)) continue; sets.add(key); took.push(c); room -= 1; }
+      while (room > 0) {      // still room, and the rest all of a set already in: the frame furthest in time from those taken
+        const have = [...took, ...e.segs.map((s) => e.byId[s.clip_id]).filter((c) => c && group.get(c.id) === k)];
+        const rest = cs.filter((c) => !took.includes(c));
+        if (!rest.length) break;
+        const far = (c) => Math.min(...have.map((h) => Math.abs(tOf(h) - tOf(c))), Infinity);
+        const c = rest.reduce((x, y) => (far(y) > far(x) ? y : x));
+        if (have.length && far(c) < 3000) break;       // nothing left but frames seconds from one already in
+        took.push(c); room -= 1;
+      }
+      out.push(...took);
+    }
+    return out;
+  }
   // where a clip is entered for a shot of this length: its best moment, never past its end
   const clipIn = (c, len) => (c.kind !== 'video' ? 0 : +Math.max(0, Math.min(+(c.best_start || 0), (c.duration || len) - len)).toFixed(2));
   async function addPhotos(e, way, kind = 'photo') {
@@ -422,9 +455,10 @@ export function install(ctx) {
     const what = kind === 'photo' ? 'photo' : 'video clip';
     const w = e.win, used = new Set(e.segs.map((x) => x.clip_id));
     const ok = (c) => c.kind === kind && c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c));
-    let pool = winIn(e).filter(ok);
-    if (pool.length < 4) pool = (w?.clips || []).filter(ok);
-    if (!pool.length && way !== 'steps') { toast(`No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
+    const thin = (x) => (kind === 'photo' && way !== 'sets' && way !== 'walk' ? thinPhotos(e, x) : x);
+    let pool = thin(winIn(e).filter(ok));
+    if (pool.length < 4) pool = thin((w?.clips || []).filter(ok));
+    if (!pool.length && way !== 'steps') { toast(kind === 'photo' && (w?.clips || []).some(ok) ? 'The photos left from around this time are from clusters that already have their 1 to 3 in the video (no more come from one spot and moment). Drag an end of the time bar, or press Wider, to reach other moments.' : `No ${what}s from around this time that are not already in the video. Drag an end of the time bar, or press Wider, to reach more.`); return; }
     const total0 = e.segs.reduce((x, y) => x + y.length, 0);
     const offset = e.lane && e.lane.track_id === e.track_id ? e.lane.offset : e.track_id === e.track0 ? e.offset0 || 0 : 0;
     let song = null;
@@ -663,9 +697,11 @@ export function install(ctx) {
     const r2 = (x) => Math.round(x * 100) / 100;
     const out = [], pick = new Set();
     const taken = new Set(e.segs.map((s) => s.clip_id));
-    const photoNear = (c) => {      // the unused photo taken closest in time to this one
+    let nearPool = null;
+    const photoNear = (c) => {      // the unused photo taken closest in time to this one, no more than 1 to 3 of a cluster
+      nearPool ||= thinPhotos(e, (e.win?.clips || []).filter((x) => x.kind === 'photo' && x.usable && x.final !== 'reject' && !taken.has(x.id)));
       let best = null;
-      for (const x of e.win?.clips || []) if (x.kind === 'photo' && x.usable && x.final !== 'reject' && !taken.has(x.id) && (!best || Math.abs(tOf(x) - tOf(c)) < Math.abs(tOf(best) - tOf(c)))) best = x;
+      for (const x of nearPool) if (!taken.has(x.id) && (!best || Math.abs(tOf(x) - tOf(c)) < Math.abs(tOf(best) - tOf(c)))) best = x;
       if (best) { taken.add(best.id); e.byId[best.id] = e.byId[best.id] || best; if (!e.clips.some((x) => x.id === best.id)) e.clips.push(best); }
       return best;
     };
@@ -744,7 +780,7 @@ export function install(ctx) {
     const first = ts.length ? Math.min(...ts) : w.sel[0], last = ts.length ? Math.max(...ts) : w.sel[1];
     return all.filter((c) => { const t = tOf(c); return Number.isFinite(t) && (how === 'after' ? t >= first : how === 'before' ? t <= last : how === 'out' ? t < w.sel[0] || t > w.sel[1] : true); });
   };
-  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return winPool(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)); };
+  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return thinPhotos(e, winPool(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo))); };
   function winHtml(e) {
     const w = e.win;
     if (!w || w.none) return '';
@@ -771,7 +807,7 @@ export function install(ctx) {
     let free = winFree(e).sort((x, y) => tOf(x) - tOf(y)), beyond = false;
     if (!free.length && winFrom(e) === 'in' && !e.win?.loading) {      // nothing left inside the chosen time: the nearest outside it
       const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(), w0 = e.win, far0 = (c) => { const t = tOf(c); return t < w0.sel[0] ? w0.sel[0] - t : t - w0.sel[1]; };
-      free = (w0?.clips || []).filter((c) => Number.isFinite(tOf(c)) && c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)).sort((x, y) => far0(x) - far0(y)).slice(0, Math.max(3, Math.ceil(e.segs.length * 0.25))).sort((x, y) => tOf(x) - tOf(y));
+      free = thinPhotos(e, (w0?.clips || []).filter((c) => Number.isFinite(tOf(c)) && c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo))).sort((x, y) => far0(x) - far0(y)).slice(0, Math.max(3, Math.ceil(e.segs.length * 0.25))).sort((x, y) => tOf(x) - tOf(y));
       beyond = free.length > 0;
     }
     if (quiet && !free.length) return 0;
