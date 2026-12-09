@@ -340,7 +340,17 @@ export function install(ctx) {
   const ED_LEVELS = [['song', 'The song’s own'], ['calm', 'Calm'], ['balanced', 'Balanced'], ['lively', 'Lively'], ['', 'Closest to my cuts']];
   const edLevel = () => { const v = localStorage.getItem('iss.edLevel'); return ED_LEVELS.some(([k]) => k === v) ? v : 'song'; };
   const winKinds = () => { let k = null; try { k = JSON.parse(localStorage.getItem('iss.edKinds') || 'null'); } catch (err) { k = null; } return k && (k.video || k.photo) ? { video: !!k.video, photo: !!k.photo } : { video: true, photo: false }; };
-  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)); };
+  // Where More scenes looks: inside the chosen time unless told otherwise. The first and last shot are those of the video as it stands.
+  const WIN_FROM = [['in', 'Inside the chosen time'], ['after', 'From the first shot onwards'], ['before', 'Up to the last shot'], ['out', 'Outside the chosen time, nearest first'], ['all', 'Inside and outside']];
+  const winFrom = (e) => (WIN_FROM.some(([k]) => k === e.win?.from) ? e.win.from : 'in');
+  const winPool = (e) => {
+    const w = e.win, how = winFrom(e), all = w?.clips || [];
+    if (how === 'in') return winIn(e);
+    const ts = e.segs.map((s) => tOf(e.byId[s.clip_id])).filter(Number.isFinite);
+    const first = ts.length ? Math.min(...ts) : w.sel[0], last = ts.length ? Math.max(...ts) : w.sel[1];
+    return all.filter((c) => { const t = tOf(c); return Number.isFinite(t) && (how === 'after' ? t >= first : how === 'before' ? t <= last : how === 'out' ? t < w.sel[0] || t > w.sel[1] : true); });
+  };
+  const winFree = (e) => { const used = new Set(e.segs.map((s) => s.clip_id)), k = winKinds(); return winPool(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && (c.kind === 'video' ? k.video : k.photo)); };
   function winHtml(e) {
     const w = e.win;
     if (!w || w.none) return '';
@@ -351,7 +361,7 @@ export function install(ctx) {
     const what = kinds.video && kinds.photo ? 'video clips and photos' : kinds.video ? 'video clips' : 'photos';
     return `<div class="panel ed-win" id="edWin">
       <div class="ed-win-head"><span><span class="eyebrow">Footage from</span> <b id="edWinSay">${winSay(w.sel[0], w.sel[1])}</b> <span class="dim" id="edWinCount">· ${w.loading ? 'looking…' : `${plural(inside.length, 'file')} shot then, ${inside.filter((c) => used.has(c.id)).length} in the video`}</span></span>
-        <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button></span>
+        <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="ed-kinds" title="What More scenes brings in. Rejected files are never brought in."><span class="dim">Bring in</span><button class="chip ${kinds.video ? 'on' : ''}" data-kind="video" aria-pressed="${kinds.video}">Videos</button><button class="chip ${kinds.photo ? 'on' : ''}" data-kind="photo" aria-pressed="${kinds.photo}">Photos</button><select class="input sm" id="edFrom" style="width:auto" aria-label="Where More scenes looks" title="Where More scenes looks for footage. Outside the chosen time it reaches as far as the bar shows: press Wider to see further.">${WIN_FROM.map(([k, n]) => `<option value="${k}" ${winFrom(e) === k ? 'selected' : ''}>${n}</option>`).join('')}</select></span>
         <button class="btn sm key" id="edFiner" ${free ? '' : 'disabled'} title="Brings in more ${what} from inside this time, the best first, each put where it belongs by when it was filmed. Press again for more still. ${free} not yet in the video.">+ More scenes${free ? ` (${free} left)` : ''}</button>
         ${(() => { const ph = e.segs.filter((s) => e.byId[s.clip_id]?.kind === 'photo').length, vd = e.segs.length - ph; return ph && vd ? `<button class="btn sm" data-allout="photo" title="Takes every photo out of the video and leaves the video clips. Undo brings them back.">− All photos (${ph})</button><button class="btn sm" data-allout="video" title="Takes every video clip out and leaves the photos. Undo brings them back.">− All videos (${vd})</button>` : ''; })()}
         <button class="btn sm" id="edCoarser" ${e.segs.length > 3 ? '' : 'disabled'} title="Takes out the weakest shots, a few at a time. Pinned shots, the first and the last stay.">− Fewer</button>
@@ -365,9 +375,14 @@ export function install(ctx) {
   // More scenes: the best of what is left, spread through the time chosen, each placed by when it was filmed.
   function winFiner(e) {
     const free = winFree(e).sort((x, y) => tOf(x) - tOf(y));
-    if (!free.length) { const k = winKinds(); toast(`Every usable ${k.video && k.photo ? 'file' : k.video ? 'video clip' : 'photo'} from this time is already in. Drag an end of the bar to reach further${k.video && k.photo ? '' : k.video ? ', or switch Photos on' : ', or switch Videos on'}.`); return; }
+    if (!free.length) { const k = winKinds(); toast(`Every usable ${k.video && k.photo ? 'file' : k.video ? 'video clip' : 'photo'} ${winFrom(e) === 'in' ? 'from this time' : 'there'} is already in. ${winFrom(e) === 'in' ? 'Drag an end of the bar to reach further, or choose another place to look' : 'Press Wider to see further'}${k.video && k.photo ? '' : k.video ? ', or switch Photos on' : ', or switch Videos on'}.`); return; }
     const n = Math.min(free.length, Math.max(3, Math.ceil(e.segs.length * 0.25)));
-    const got = Array.from({ length: n }, (_, k) => free.slice(Math.floor((k * free.length) / n), Math.floor(((k + 1) * free.length) / n)).sort((x, y) => (y.score || 0) - (x.score || 0))[0]).filter(Boolean);
+    const w = e.win, far = (c) => { const t = tOf(c); return t < w.sel[0] ? w.sel[0] - t : t - w.sel[1]; };
+    const got = winFrom(e) === 'out'
+      ? [...free].sort((x, y) => far(x) - far(y)).slice(0, Math.min(free.length, n * 3)).sort((x, y) => (y.score || 0) - (x.score || 0)).slice(0, n).sort((x, y) => tOf(x) - tOf(y))   // the best of the nearest
+      : Array.from({ length: n }, (_, k) => free.slice(Math.floor((k * free.length) / n), Math.floor(((k + 1) * free.length) / n)).sort((x, y) => (y.score || 0) - (x.score || 0))[0]).filter(Boolean);
+    const gt = got.map(tOf).filter(Number.isFinite);
+    if (gt.length) w.sel = [Math.min(w.sel[0], ...gt.map((t) => t - 6e4)), Math.max(w.sel[1], ...gt.map((t) => t + 6e4))];     // the chosen time grows to hold what came in
     const lens = e.segs.map((s) => s.length).sort((x, y) => x - y), usual = lens.length ? lens[Math.floor(lens.length / 2)] : 3;
     for (const c of got) {
       e.byId[c.id] = e.byId[c.id] || c; if (!e.clips.some((x) => x.id === c.id)) e.clips.push(c);
@@ -636,6 +651,7 @@ export function install(ctx) {
         e.segs = e.segs.filter((s) => !is(s)); pickOf(e); e.sel = Math.max(0, Math.min(e.sel, e.segs.length - 1)); drawEditor();
         toast(`${plural(n, kind === 'photo' ? 'photo' : 'video clip')} taken out. Undo brings ${n === 1 ? 'it' : 'them'} back.${e.track_id ? ' Press Cut everything to the beat to fit what is left to the song.' : ''}`);
       }));
+      $('#edFrom').onchange = (ev) => { w.from = ev.target.value; drawEditor(); };
       $$('.ed-kinds [data-kind]').forEach((b) => (b.onclick = () => {
         const k = winKinds(), other = b.dataset.kind === 'video' ? 'photo' : 'video';
         k[b.dataset.kind] = !k[b.dataset.kind];
