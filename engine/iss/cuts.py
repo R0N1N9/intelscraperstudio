@@ -171,8 +171,12 @@ INTRO_COUNTS = 16
 INTRO_PATTERNS = {"fast": [4, 4, 4, 2, 2], "usual": [4, 4, 2, 2, 2, 1, 1], "slow": [2, 2, 2, 2, 2, 2, 1, 1, 1, 1]}
 
 
-def intro(track: dict, offset: float = 0.0, counts: int = INTRO_COUNTS) -> dict:
-    """Where the cuts of a photo intro fall: {"lengths": seconds for each photo, "offset", "before", "bpm"}.
+def intro(track: dict, offset: float = 0.0, counts: int = INTRO_COUNTS, to_drop: bool = False) -> dict:
+    """Where the cuts of a photo intro fall: {"lengths": seconds for each photo, "offset", "before", "bpm", "to"}.
+
+    With `to_drop`, the intro takes the sixteen counts of the song that lead into its first drop, so the video's own
+    first shot lands on the drop: "to" is "drop", "offset" is where the song now starts and "drop" is where it
+    drops. A song with no drop sixteen counts or more in is handled as below, and "to" is "start".
 
     The intro takes the sixteen counts of the song just before the place the video starts in it (`offset`), so what
     is already cut keeps its place on the song and the song simply starts sixteen counts sooner: "before" is true
@@ -183,18 +187,28 @@ def intro(track: dict, offset: float = 0.0, counts: int = INTRO_COUNTS) -> dict:
     if len(beats) < 8:
         raise ValueError("This song has no beat to cut an intro to")
     period = (beats[-1] - beats[0]) / (len(beats) - 1)
+    pattern = INTRO_PATTERNS["fast" if period < SONG_FAST else "slow" if period > SONG_SLOW else "usual"]
+
+    def edges_from(a: int) -> list[float]:
+        out, at = [_time(beats, a)], 0
+        for size in pattern:
+            at += size
+            out.append(_time(beats, a + at))
+        return out
+
+    if to_drop:
+        first = next((p["a"] for p in shape.parts(song, len(beats)) if p["kind"] == "drop" and p["a"] >= counts), None)
+        if first is not None:
+            edges = edges_from(first - counts)
+            return {"lengths": [round(y - x, 3) for x, y in zip(edges, edges[1:])], "offset": round(edges[0], 3), "before": False,
+                    "bpm": round(60.0 / period, 1), "counts": counts, "to": "drop", "drop": round(edges[-1], 3)}
     k = min(range(len(beats)), key=lambda i: abs(beats[i] - float(offset or 0)))
     before = k >= counts
-    a = k - counts if before else k
-    pattern = INTRO_PATTERNS["fast" if period < SONG_FAST else "slow" if period > SONG_SLOW else "usual"]
-    edges, at = [_time(beats, a)], 0
-    for size in pattern:
-        at += size
-        edges.append(_time(beats, a + at))
+    edges = edges_from(k - counts if before else k)
     if before:
         edges[-1] = max(edges[-2] + MIN_GAP, float(offset))        # it ends exactly where the video began
     return {"lengths": [round(y - x, 3) for x, y in zip(edges, edges[1:])], "offset": round(edges[0], 3), "before": before,
-            "bpm": round(60.0 / period, 1), "counts": counts}
+            "bpm": round(60.0 / period, 1), "counts": counts, "to": "start"}
 
 
 # ---------------------------------------------------------------- slow motion, sprinkled

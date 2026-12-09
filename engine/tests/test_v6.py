@@ -463,6 +463,24 @@ def test_a_photo_intro_takes_sixteen_counts_before_the_video(journey):  # noqa: 
     assert c.post("/api/stories/1/intro", json={"track_id": 999}).status_code == 404
 
 
+def test_an_intro_leads_into_the_first_drop_and_a_title_can_run_across_cuts(journey, monkeypatch):  # noqa: F811
+    from iss import shape
+    song = _song()
+    monkeypatch.setattr(shape, "parts", lambda s, n=None: [{"kind": "intro", "a": 0, "b": 48}, {"kind": "drop", "a": 48, "b": 96}])
+    got = cuts.intro(song, 0.0, to_drop=True)
+    assert got["to"] == "drop" and abs(got["drop"] - 24.0) < 0.05 and abs(got["offset"] - 16.0) < 0.05 and abs(sum(got["lengths"]) - 8.0) < 0.05
+    monkeypatch.setattr(shape, "parts", lambda s, n=None: [{"kind": "groove", "a": 0, "b": 96}])
+    assert cuts.intro(song, 20.0, to_drop=True)["to"] == "start"        # no drop: the sixteen counts before the first shot
+    w = story.clean_words([{"text": "Lisbon", "role": "title", "size": "huge", "carry": "out", "at": 1, "hold": None}, {"text": "x", "size": "nope", "carry": "sideways"}])
+    assert w[0]["size"] == "huge" and w[0]["carry"] == "out" and "size" not in w[1] and "carry" not in w[1]
+    ass = story._words_ass(w[:1], 1920, 1080, 3.0)
+    assert "\\fad(120,0)" in ass                                         # it does not fade out at a cut it runs across
+    c = TestClient(server.app)
+    r = c.post("/api/stories/1/song-parts", json={"track_id": 1, "offset": 0, "total": 30})
+    if r.status_code == 200:
+        assert len(r.json()["beats"]) > 8 and r.json()["first"] == 0
+
+
 def test_a_set_of_photos_as_a_walk_with_the_person_whole(journey, monkeypatch):  # noqa: F811
     import numpy as np
     from iss import trip

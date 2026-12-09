@@ -827,7 +827,12 @@ def clean_words(words) -> list[dict]:
             hold = None if w.get("hold") in (None, "") else max(0.3, float(w["hold"]))
         except (TypeError, ValueError):
             at, hold = 0.0, None
-        out.append({"text": text, "role": role, "place": place, "at": round(at, 3), "hold": hold if hold is None else round(hold, 3)})
+        word = {"text": text, "role": role, "place": place, "at": round(at, 3), "hold": hold if hold is None else round(hold, 3)}
+        if role == "title" and w.get("size") in TITLE_SIZES:
+            word["size"] = w["size"]            # this title alone, whatever Settings says
+        if w.get("carry") in ("in", "out", "both"):
+            word["carry"] = w["carry"]          # the same words run on from the shot before, to the shot after, or both: no fade there
+        out.append(word)
     return out
 
 
@@ -1031,14 +1036,16 @@ def _words_ass(words: list[dict], W: int, H: int, n: float) -> str:
         if w["role"] == "title":
             if caps:
                 text = text.upper()
-            px = title_px(text, W, H, 0.5 if w["place"] in ("left", "right") else 1.0, font=big_font)
+            px = title_px(text, W, H, 0.5 if w["place"] in ("left", "right") else 1.0, size=w.get("size"), font=big_font)
             # no outline (it is drawn, invisibly, so that the blur softens the shadow and leaves the letters crisp)
             size = f"\\fs{px}\\bord1\\shad{max(1, round(px * 0.035))}\\blur{max(1, round(px * 0.03))}"
             if w["place"] == "left":      # kept to the left third or so, beside the subject
                 mr = round(W * 0.5)
             elif w["place"] == "right":
                 ml = round(W * 0.5)
-        lines.append(f"Dialogue: 0,{tm(a)},{tm(b)},{w['role']},,{ml},{mr},0,,{{\\an{an}\\fad(120,280){size}}}{text}\n")
+        carry = w.get("carry")
+        fade = f"\\fad({0 if carry in ('in', 'both') else 120},{0 if carry in ('out', 'both') else 280})"
+        lines.append(f"Dialogue: 0,{tm(a)},{tm(b)},{w['role']},,{ml},{mr},0,,{{\\an{an}{fade}{size}}}{text}\n")
     return head + "".join(lines)
 
 

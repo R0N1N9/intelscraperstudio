@@ -2312,6 +2312,7 @@ def story_refit(story_id: int, body: RefitIn):
 class IntroIn(BaseModel):
     track_id: int
     offset: float = 0.0     # where the video starts in the song now
+    drop: bool = False      # the sixteen counts that lead into the song's first drop, the video starting on it
 
 
 @app.post("/api/stories/{story_id}/intro")
@@ -2321,7 +2322,7 @@ def story_intro(story_id: int, body: IntroIn):
     if not t:
         raise HTTPException(404, "No such song")
     try:
-        return cuts_lib.intro(t, body.offset)
+        return cuts_lib.intro(t, body.offset, to_drop=body.drop)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -2344,7 +2345,11 @@ def story_song_parts(story_id: int, body: PartsIn):
         raise HTTPException(400, "This song has no beat to place photos on")
     parts = [{"kind": p["kind"], "start": round(max(0.0, p["start"] - body.offset), 3), "end": round(min(total, p["end"] - body.offset), 3)}
              for p in got["parts"] if p["end"] - body.offset > 0 and p["start"] - body.offset < total]
-    return {"period": round(60.0 / got["bpm"], 4), "bpm": got["bpm"], "parts": parts,
+    from . import shape
+    song = shape.of_track(t)["beats"]
+    first = next((i for i, x in enumerate(song) if x - body.offset >= -0.02), len(song))
+    beats = [round(max(0.0, x - body.offset), 3) for x in song[first:] if x - body.offset <= total + 0.02]
+    return {"period": round(60.0 / got["bpm"], 4), "bpm": got["bpm"], "parts": parts, "beats": beats, "first": first,
             "drops": [p["start"] for p in parts if p["kind"] == "drop" and p["start"] > 0.5]}
 
 
