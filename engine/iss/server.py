@@ -1018,12 +1018,20 @@ def find_media(q: str = "", start: str | None = None, end: str | None = None, de
 
 
 @app.get("/api/find/map")
-def find_map(months: str | None = None, within: str | None = None):
-    """Where the library was shot, as dots for the map. Positions come from the files; nothing is looked up online."""
+def find_map(months: str | None = None, within: str | None = None, start: str | None = None, end: str | None = None,
+             shoot_id: int | None = None):
+    """Where the library was shot, as dots for the map. Positions come from the files; nothing is looked up online.
+    `start` and `end` (days, both included) or `shoot_id` keep one stretch of time."""
     try:
-        return find.map_points(months, within=within)
+        return find.map_points(months, within=within, start=start, end=end, shoot_id=shoot_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/footage/months")
+def footage_months():
+    """How much was shot in each month, oldest first."""
+    return {"months": find.by_month()}
 
 
 @app.get("/api/find/overview")

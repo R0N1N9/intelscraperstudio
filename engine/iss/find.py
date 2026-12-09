@@ -417,7 +417,23 @@ def _months_label(ms: list[int]) -> str:
     return ", ".join(MONTH_NAMES[m - 1] for m in ms)
 
 
-def map_points(months=None, cell: float = 0.01, within=None) -> dict:
+def by_month() -> list[dict]:
+    """How much was shot in each month, oldest first: videos, photos and seconds of film."""
+    out: dict[str, dict] = {}
+    with db.session() as con:
+        for r in con.execute("SELECT kind, recorded_at, duration FROM clips WHERE recorded_at IS NOT NULL"):
+            d = _local_day(r["recorded_at"])
+            m = out.setdefault(f"{d:%Y-%m}", {"month": f"{d:%Y-%m}", "videos": 0, "photos": 0, "seconds": 0.0})
+            if r["kind"] == "video":
+                m["videos"] += 1
+                m["seconds"] += float(r["duration"] or 0)
+            else:
+                m["photos"] += 1
+    return [{**m, "seconds": round(m["seconds"])} for m in sorted(out.values(), key=lambda m: m["month"])]
+
+
+def map_points(months=None, cell: float = 0.01, within=None, start: str | None = None, end: str | None = None,
+               shoot_id: int | None = None) -> dict:
     """Where the library was shot, for the map: one dot per small square, with how many files and how many of them
     were placed by estimate."""
     ms = read_months(months)
@@ -425,9 +441,23 @@ def map_points(months=None, cell: float = 0.01, within=None) -> dict:
     pos = positions(clips, read_borrow(within))
     grid: dict[tuple[int, int], list] = {}
     placed = est = unplaced = 0
+    try:
+        first = date.fromisoformat(start) if start else None
+        last = date.fromisoformat(end) if end else None
+    except ValueError:
+        raise ValueError("A day is written like 2026-11-03")
     for c in clips:
         if ms and _local_day(c["recorded_at"]).month not in ms:
             continue
+        if shoot_id is not None and c.get("shoot_id") != shoot_id:
+            continue
+        if first or last:       # the days from `start` to `end`, both included
+            if not c.get("recorded_at"):
+                continue
+            day = _local_day(c["recorded_at"])
+            day = day.date() if hasattr(day, "date") else day
+            if (first and day < first) or (last and day > last):
+                continue
         p = pos.get(c["id"])
         if not p:
             unplaced += 1

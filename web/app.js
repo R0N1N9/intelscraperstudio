@@ -521,8 +521,123 @@ function askWhenBody() {
 function askWhenWire(v) {
   const w = askWhen(), keep = () => localStorage.setItem('iss.askWhen', JSON.stringify(w));
   const redraw = () => { const old = $('#askHow', v)?.parentElement; if (old) { old.outerHTML = askWhenHtml(); askWhenWire(v); } };
-  $$('#askHow button', v).forEach((b) => (b.onclick = () => { w.how = b.dataset.how; keep(); redraw(); }));
-  $$('[data-aw]', v).forEach((el) => (el.onchange = () => { const k = el.dataset.aw; w[k] = k === 'photos' ? el.checked : k === 'shoot' || k === 'pm' ? +el.value : el.value; keep(); const s = $('#askSpan', v); if (s) s.textContent = askWhenSay(); }));
+  $$('#askHow button', v).forEach((b) => (b.onclick = () => { w.how = b.dataset.how; keep(); redraw(); drawFoot(v); }));
+  $$('[data-aw]', v).forEach((el) => (el.onchange = () => { const k = el.dataset.aw; w[k] = k === 'photos' ? el.checked : k === 'shoot' || k === 'pm' ? +el.value : el.value; keep(); const s = $('#askSpan', v); if (s) s.textContent = askWhenSay(); drawFoot(v); }));
+}
+// Where the footage is: a column a month (videos and photos), and a heat map of where the chosen time was shot.
+// Positions come from the files themselves and the map ships with the app: nothing is looked up online.
+const FOOT_SORT = [['time', 'By date'], ['videos', 'Most videos'], ['photos', 'Most photos']];
+const footMonthName = (m, long) => new Date(`${m}-15T12:00`).toLocaleDateString(undefined, long ? { month: 'long', year: 'numeric' } : { month: 'short' });
+function footSpan() {
+  const w = askWhen(), sp = askWhenSpan();
+  if (sp && sp[0] && sp[1]) return { a: sp[0], b: sp[1], q: `start=${sp[0]}&end=${sp[1]}` };
+  return w.shoot ? { shoot: w.shoot, q: `shoot_id=${w.shoot}` } : null;
+}
+async function drawFoot(v) {
+  const box = $('#askFoot', v);
+  if (!box) return;
+  const f = (state.foot ||= { sort: localStorage.getItem('iss.footSort') || 'time' });
+  if (!f.months || Date.now() - f.at > 30000) { try { f.months = (await api('/footage/months')).months; f.at = Date.now(); } catch { return; } }
+  if (!f.months.length || !$('#askFoot', v)) { box.hidden = true; return; }
+  const span = footSpan(), w = askWhen();
+  // every month from the first to the last, the empty ones too, so the columns read as a timeline
+  const by = Object.fromEntries(f.months.map((m) => [m.month, m]));
+  let cols = [];
+  const [y0, m0] = f.months[0].month.split('-').map(Number), [y1, m1] = f.months[f.months.length - 1].month.split('-').map(Number);
+  for (let y = y0, m = m0; y < y1 || (y === y1 && m <= m1); m === 12 ? (y++, (m = 1)) : m++) { const k = `${y}-${String(m).padStart(2, '0')}`; cols.push(by[k] || { month: k, videos: 0, photos: 0, seconds: 0 }); }
+  if (f.sort !== 'time') cols = cols.filter((c) => c.videos + c.photos).sort((a, b) => b[f.sort] - a[f.sort] || b.videos + b.photos - (a.videos + a.photos) || (a.month < b.month ? -1 : 1));
+  const top = Math.max(1, ...cols.map((c) => c.videos + c.photos));
+  const inSpan = (c) => span && span.a && c.month >= span.a.slice(0, 7) && c.month <= span.b.slice(0, 7);
+  const H = 96;
+  const col = (c, i) => {
+    const hv = c.videos ? Math.max(3, Math.round((c.videos / top) * H)) : 0, hp = c.photos ? Math.max(3, Math.round((c.photos / top) * H)) : 0;
+    const yr = f.sort !== 'time' || c.month.endsWith('-01') || i === 0;
+    return `<button class="foot-col ${inSpan(c) ? 'on' : ''}" data-fm="${c.month}" ${c.videos + c.photos ? '' : 'tabindex="-1"'} aria-label="${esc(footMonthName(c.month, true))}: ${plural(c.videos, 'video')}, ${plural(c.photos, 'photo')}">
+      <span class="foot-bar" style="height:${H}px">${hp ? `<i class="p" style="height:${hp}px"></i>` : ''}${hv ? `<i class="v" style="height:${hv}px"></i>` : ''}</span>
+      <span class="foot-x">${footMonthName(c.month)}${yr ? `<b>${c.month.slice(0, 4)}</b>` : ''}</span></button>`;
+  };
+  const busiest = [...f.months].sort((a, b) => b.videos + b.photos - (a.videos + a.photos))[0];
+  box.hidden = false;
+  box.innerHTML = `<div class="row-sw" style="gap:8px;flex-wrap:wrap"><span><b style="font-size:13px">Footage by month</b> <span class="dim" style="font-size:12px">· most in ${esc(footMonthName(busiest.month, true))} · click a month to choose it</span></span>
+      <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="foot-key"><i class="v"></i>Videos <i class="p"></i>Photos</span><div class="seg" id="footSort">${FOOT_SORT.map(([k, n]) => `<button data-fs="${k}" class="${f.sort === k ? 'on' : ''}">${n}</button>`).join('')}</div></span></div>
+    <div class="foot-cols" id="footCols">${cols.map(col).join('')}</div>
+    <div class="dim foot-say" id="footSay">Hover a month for what it holds.</div>
+    <div class="foot-map"><canvas id="footMap" aria-label="Heat map of where the chosen footage was shot"></canvas><div class="dim foot-say" id="footMapSay">Finding where this was shot…</div></div>`;
+  const say = $('#footSay', box), idle = say.textContent;
+  $$('.foot-col', box).forEach((b) => {
+    const c = cols.find((x) => x.month === b.dataset.fm);
+    const tell = () => { say.innerHTML = `<b>${esc(footMonthName(c.month, true))}</b> · ${plural(c.videos, 'video')}${c.seconds ? ` (${fmtDur(c.seconds)} of film)` : ''} · ${plural(c.photos, 'photo')}`; };
+    b.onmouseenter = tell; b.onfocus = tell; b.onmouseleave = () => { say.textContent = idle; };
+    b.onclick = () => {
+      if (!(c.videos + c.photos)) return;
+      const [y, m] = c.month.split('-').map(Number);
+      w.how = 'range'; w.from = `${c.month}-01`; w.to = isoDay(new Date(y, m, 0));
+      localStorage.setItem('iss.askWhen', JSON.stringify(w));
+      const old = $('#askHow', v)?.parentElement; if (old) { old.outerHTML = askWhenHtml(); askWhenWire(v); }
+      drawFoot(v);
+    };
+  });
+  $$('[data-fs]', box).forEach((b) => (b.onclick = () => { f.sort = b.dataset.fs; localStorage.setItem('iss.footSort', f.sort); drawFoot(v); }));
+  const on = $('.foot-col.on', box); if (on && f.sort === 'time') on.scrollIntoView({ block: 'nearest', inline: 'center' });
+  footMap(v, span);
+}
+async function footMap(v, span) {
+  const el = $('#footMap', v), say = $('#footMapSay', v);
+  if (!el || !say) return;
+  if (!span) { el.hidden = true; say.textContent = 'Choose a time above to see where it was shot.'; return; }
+  let pts, geo;
+  try {
+    geo = state.geo ||= await (await fetch('/map.json')).json();
+    pts = await api(`/find/map?${span.q}`);
+  } catch { el.hidden = true; say.textContent = 'The map could not be loaded.'; return; }
+  if ($('#footMap', v) !== el || footSpan()?.q !== span.q) return;      // the time changed while it loaded
+  const when = span.a ? askWhenSay() : 'this shoot';
+  if (!pts.placed) {
+    el.hidden = true;
+    say.textContent = pts.unplaced ? `None of the ${plural(pts.unplaced, 'file')} from ${when} has a position. Drone, phone and GPS-enabled camera files carry one; others borrow it from a file shot within the hour.` : `Nothing was shot in ${when}.`;
+    return;
+  }
+  el.hidden = false;
+  const RAD = Math.PI / 180, my = (lat) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-84, Math.min(84, lat)) * RAD) / 2)) / RAD;
+  const W = el.clientWidth, H = el.clientHeight, dpr = window.devicePixelRatio || 1;
+  el.width = Math.round(W * dpr); el.height = Math.round(H * dpr);
+  const g = el.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const P = pts.points, lats = P.map((p) => p[0]), lons = P.map((p) => p[1]);
+  const s = Math.min(...lats), n = Math.max(...lats), wst = Math.min(...lons), est = Math.max(...lons);
+  const clon = (wst + est) / 2, cmy = (my(s) + my(n)) / 2;
+  const z = Math.min(2500, (W * 0.7) / Math.max(est - wst, 0.6), (H * 0.7) / Math.max(my(n) - my(s), 0.6));
+  const X = (lon) => (lon - clon) * z + W / 2, Y = (lat) => (cmy - my(lat)) * z + H / 2;
+  const css = getComputedStyle(document.documentElement), cv = (k, d) => css.getPropertyValue(k).trim() || d;
+  g.fillStyle = cv('--bg', '#111214'); g.fillRect(0, 0, W, H);
+  const k = geo.scale, ring = (r) => { g.moveTo(X(r[0] / k), Y(r[1] / k)); for (let i = 2; i < r.length; i += 2) g.lineTo(X(r[i] / k), Y(r[i + 1] / k)); g.closePath(); };
+  g.beginPath(); geo.lands.forEach((c) => c.r.forEach(ring));
+  g.fillStyle = cv('--raise', '#212226'); g.fill(); g.strokeStyle = cv('--line', '#2d2e33'); g.lineWidth = 1; g.stroke();
+  if (z > 7) { g.beginPath(); geo.states.forEach((c) => c.r.forEach(ring)); g.globalAlpha = 0.6; g.stroke(); g.globalAlpha = 1; }
+  g.beginPath(); geo.lakes.forEach(ring); g.fillStyle = cv('--bg', '#111214'); g.fill();
+  // the heat: one hue, stronger and wider where more was shot; blobs add up where they overlap
+  const most = Math.max(...P.map((p) => p[2]));
+  g.globalCompositeOperation = 'lighter';
+  for (const [lat, lon, cnt] of P) {
+    const x = X(lon), y = Y(lat), t = Math.sqrt(cnt / most), r = 14 + 22 * t;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(232,160,50,${0.3 + 0.5 * t})`); gr.addColorStop(0.5, `rgba(232,140,40,${0.12 + 0.2 * t})`); gr.addColorStop(1, 'rgba(232,140,40,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  }
+  g.globalCompositeOperation = 'source-over';
+  // place names near the footage
+  const floor = z < 5 ? 6e6 : z < 12 ? 2e6 : z < 30 ? 6e5 : z < 80 ? 1.5e5 : 0;
+  g.font = '11px ' + (css.getPropertyValue('--sans').trim() || 'system-ui, sans-serif'); g.textBaseline = 'middle';
+  let shown = 0; const taken = [];
+  for (const c of geo.cities) {
+    if (c[5] < floor || shown > 24) break;
+    const x = X(c[4]), y = Y(c[3]);
+    if (x < 4 || y < 8 || x > W - 60 || y > H - 8 || taken.some((q) => Math.abs(q[0] - x) < 80 && Math.abs(q[1] - y) < 14)) continue;
+    taken.push([x, y]); shown++;
+    g.fillStyle = cv('--mute', '#a09e98'); g.fillRect(x - 1.5, y - 1.5, 3, 3); g.fillText(c[0], x + 5, y);
+  }
+  const peak = P.reduce((a, b) => (b[2] > a[2] ? b : a));
+  const near = geo.cities.map((c) => [Math.hypot(c[3] - peak[0], (c[4] - peak[1]) * Math.cos(peak[0] * RAD)), c]).sort((a, b) => a[0] - b[0])[0];
+  say.innerHTML = `<b>Where ${esc(when)} was shot</b> · ${plural(pts.placed, 'file')} placed${near && near[0] < 1.5 ? `, most near ${esc(near[1][0])}` : ''}${pts.estimated ? ` · ${pts.estimated} without GPS, placed by a drone or phone file shot around the same time, or by their shoot` : ''}${pts.unplaced ? ` · ${plural(pts.unplaced, 'file')} with no position left off` : ''}. Brighter means more was shot there.`;
 }
 async function startStory(shootId, prompt = '', use = '') {
   try { await api(`/shoots/${shootId}/story`, { method: 'POST', body: { ...(prompt.trim() ? { prompt } : {}), ...(use ? { use } : {}) } }); toast('Cutting the story. It appears here when it is done.'); pollJobs(true); }
@@ -1882,6 +1997,7 @@ render.stories = () => {
     ${state.shoots.length ? `<div class="panel pad stack ask">
       <div class="head"><h2>Describe the edit</h2></div>
       ${askWhenHtml()}
+      <div class="foot stack" id="askFoot" hidden></div>
       <textarea class="input" id="askText" rows="2" placeholder="e.g. 45 second vertical reel, fast cuts, drone only, energetic music" aria-label="Describe the edit you want">${esc(state.askText || '')}</textarea>
       <div class="scenes">${PRESETS.map(([n, t]) => `<button class="chip" data-preset="${esc(t)}">+ ${n}</button>`).join('')}</div>
       <div class="row-sw"><div class="scenes" id="askRead"></div><span style="display:flex;gap:8px;flex:none;flex-wrap:wrap"><button class="btn" id="askNow" title="One tap: cuts the video and renders it now, without opening the editor. It appears here when it is done.">Build and render now</button><button class="btn primary" id="askGo" title="Lays the best and good clips of that time on a timeline in the video editor, cut to a song. Nothing is rendered until you press Render there.">Build this edit</button></span></div>
@@ -1906,6 +2022,7 @@ render.stories = () => {
     text.oninput = () => { clearTimeout(readTimer); readTimer = setTimeout(read, state.promptStatus?.model ? 900 : 250); };
     read();
     askWhenWire(v);
+    drawFoot(v);
     $$('[data-preset]', v).forEach((b) => (b.onclick = () => { text.value = [text.value.trim().replace(/[,.]$/, ''), b.dataset.preset].filter(Boolean).join(', '); read(); text.focus(); }));
     const go = async (ev, render) => {
       const body = askWhenBody();
