@@ -728,3 +728,14 @@ def test_recommended_chapters_are_laid_out_for_the_editor(journey):  # noqa: F81
         assert got["id"] and got["title"] == chs[0]["title"]
         again = {x["key"]: x for x in c.get("/api/recommend").json()["chapters"]}[chs[0]["key"]]
         assert [m["id"] for m in again["made"]] == [got["id"]] and not again["made"][0]["rendered"]
+
+
+def test_capacity_rings_and_opening_only_listed_drives(journey):  # noqa: F811
+    c = TestClient(server.app)
+    cap = c.get("/api/storage/capacity").json()
+    assert cap["disks"], "the disk the app keeps its data on is always listed"
+    for d in cap["disks"]:
+        assert d["total"] > 0 and 0 <= d["used"] <= d["total"] and d["app"] + d["footage"] <= d["used"]
+    light = c.get("/api/storage/capacity?light=1").json()
+    assert light["disks"][0]["path"] == cap["disks"][0]["path"] and light["disks"][0]["app"] == 0
+    assert c.post("/api/storage/open", json={"path": "/definitely/not/a/drive"}).status_code == 400

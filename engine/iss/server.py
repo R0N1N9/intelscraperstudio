@@ -2139,6 +2139,25 @@ def storage_drives():
     return {"drives": storage.drives()}
 
 
+@app.get("/api/storage/capacity")
+def storage_capacity(light: bool = False):
+    """How full each disk is: this computer's disks the app keeps things on, and every connected drive. light: for
+    the sidebar, without measuring the app's own folders."""
+    from . import storage
+    return storage.capacity(light=light)
+
+
+@app.post("/api/storage/open")
+def storage_open(body: PathIn):
+    """Open a listed disk or drive in Explorer or Finder."""
+    from . import storage
+    try:
+        storage.open_place(body.path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
 class SaveAllIn(BaseModel):
     folder: str
 

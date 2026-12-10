@@ -2746,11 +2746,91 @@ render.settings = () => {
 };
 
 // ------------------------------------------------------------ settings: save what the app made to a drive, see the room it takes, clean up
+// ---- storage at a glance: a ring per disk, 0 to 100% full, its used part split into what the app made, footage,
+// and everything else; and one bar splitting what the app keeps on this computer into its three kinds.
+const RING = { app: ['#338ced', 'Made by this app'], footage: ['#e76624', 'Footage'], other: ['#7a7a7a', 'Everything else'] };
+function ringSvg(d) {
+  const r = 52, c = 2 * Math.PI * r, gap = 3, total = d.total || 1;
+  const other = Math.max(0, d.used - d.app - d.footage);
+  const parts = [['app', d.app], ['footage', d.footage], ['other', other]].filter(([, b]) => b / total * c > gap + 0.5);
+  let at = 0;
+  const arcs = parts.map(([k, b]) => {
+    const len = (b / total) * c, s = `<circle r="${r}" cx="64" cy="64" fill="none" stroke="${RING[k][0]}" stroke-width="12" stroke-linecap="butt" stroke-dasharray="${Math.max(0.5, len - gap)} ${c}" stroke-dashoffset="${-at}" transform="rotate(-90 64 64)"><title>${RING[k][1]}: ${fmtBytes(b)} (${Math.round((b / total) * 100)}%)</title></circle>`;
+    at += len; return s;
+  }).join('');
+  const pct = Math.round((d.used / total) * 100);
+  return `<svg viewBox="0 0 128 128" class="sto-ring" role="img" aria-label="${pct}% full: ${fmtBytes(d.used)} used of ${fmtBytes(d.total)}"><circle r="${r}" cx="64" cy="64" fill="none" stroke="var(--ring-track,#2a2a2a)" stroke-width="12"><title>Free: ${fmtBytes(d.free)}</title></circle>${arcs}<text x="64" y="57" text-anchor="middle" class="sto-ring-pct">${pct}%</text><text x="64" y="75" text-anchor="middle" class="sto-ring-gb">${fmtBytes(d.used)}</text><text x="64" y="89" text-anchor="middle" class="sto-ring-sub">of ${fmtBytes(d.total)}</text></svg>`;
+}
+function ringCard(d, name, sub) {
+  const full = d.total ? d.used / d.total : 0;
+  const warn = full >= 0.97 ? ['crit', '⛔ Nearly out of room'] : full >= 0.9 ? ['warn', '⚠ Almost full'] : null;
+  const other = Math.max(0, d.used - d.app - d.footage);
+  const leg = [['app', d.app], ['footage', d.footage], ['other', other]].map(([k, b]) => `<span class="sto-leg"><i style="background:${RING[k][0]}"></i>${RING[k][1]}<b class="mono">${fmtBytes(b)}</b></span>`).join('')
+    + `<span class="sto-leg"><i class="free"></i>Free<b class="mono">${fmtBytes(d.free)}</b></span>`;
+  return `<div class="sto-card">${ringSvg(d)}<div class="sto-card-txt"><b>${esc(name)}</b><span class="dim" style="font-size:11.5px;overflow-wrap:anywhere">${esc(sub)}</span><span style="font-size:12.5px"><b>${fmtBytes(d.used)}</b> used of <b>${fmtBytes(d.total)}</b> · ${fmtBytes(d.free)} free</span>${warn ? `<span class="sto-st ${warn[0]}">${warn[1]}</span>` : ''}<div class="sto-legs">${leg}</div></div></div>`;
+}
+function appBar(u) {
+  const ks = [['output', '#338ced', 'Made by the app'], ['cache', '#00a888', 'Made again when needed'], ['kept', '#9887ef', 'Kept: the app needs these']];
+  const by = ks.map(([k, col, name]) => [k, col, name, u.groups.filter((g) => g.kind === k).reduce((a, g) => a + g.bytes, 0)]);
+  const all = by.reduce((a, x) => a + x[3], 0) || 1;
+  const blocks = by.filter((x) => x[3] > 0).map(([k, col, name, b]) => { const pc = (b / all) * 100; return `<div class="sto-seg" style="flex:${b} 1 0;background:${col}" title="${esc(name)}: ${fmtBytes(b)} (${Math.round(pc)}%)">${pc >= 12 ? `${Math.round(pc)}%` : ''}</div>`; }).join('');
+  return `<div class="sto-bar" role="img" aria-label="${by.map((x) => `${x[2]} ${fmtBytes(x[3])}`).join(', ')}">${blocks}</div><div class="sto-legs">${by.map(([, col, name, b]) => `<span class="sto-leg"><i style="background:${col}"></i>${esc(name)}<b class="mono">${fmtBytes(b)}</b></span>`).join('')}</div>`;
+}
+// ---- the sidebar's disks and drives: how full each is, at a glance; click one for what to do with it
+const FILE_APP = /Mac/i.test(navigator.platform || navigator.userAgent) ? 'Finder' : /Win/i.test(navigator.platform || navigator.userAgent) ? 'File Explorer' : 'the file manager';
+async function drawSideDrives() {
+  const box = $('#sideDrives');
+  if (!box) return;
+  let cap;
+  try { cap = await api('/storage/capacity?light=1'); } catch { return; }
+  state.sideCap = cap;
+  const rows = [...cap.disks.map((d, i) => ({ ...d, name: cap.disks.length > 1 ? `This PC ${i + 1}` : 'This PC', local: true })), ...cap.drives.map((d) => ({ ...d, name: d.label || d.path }))];
+  if (!rows.length) { box.innerHTML = ''; return; }
+  const bar = (d) => {
+    const t = d.total || 1, other = Math.max(0, d.used - d.footage - d.app);
+    return `<span class="sd-bar">${[['#e76624', d.footage], ['#338ced', d.app], ['#7a7a7a', other]].filter(([, b]) => b > 0).map(([c, b]) => `<i style="width:${(b / t) * 100}%;background:${c}"></i>`).join('')}</span>`;
+  };
+  box.innerHTML = `<div class="eyebrow nav-label" style="padding-left:0">Drives</div>` + rows.map((d, k) => {
+    const full = d.used / (d.total || 1);
+    return `<button class="sd-row ${full >= 0.9 ? 'warn' : ''}" data-sd="${k}" title="${esc(d.path)} · ${fmtBytes(d.free)} free${d.local ? '' : d.indexed ? ` · ${plural(d.indexed, 'file')} indexed` : ' · not indexed yet'}. Click for what to do with it.">
+      <span class="sd-top"><b>${esc(d.name)}</b><span class="mono">${fmtBytes(d.used)} / ${fmtBytes(d.total)}</span></span>${bar(d)}
+      <span class="sd-sub dim">${full >= 0.97 ? '⛔ ' : full >= 0.9 ? '⚠ ' : ''}${Math.round(full * 100)}% full${d.local ? '' : d.indexed ? ` · ${plural(d.indexed, 'file')} indexed` : ' · not indexed'}</span></button>`;
+  }).join('');
+  $$('[data-sd]', box).forEach((b) => (b.onclick = () => sideDriveMenu(rows[+b.dataset.sd], b)));
+}
+function sideDriveMenu(d, anchor) {
+  $('#sdMenu')?.remove();
+  const m = document.createElement('div');
+  m.id = 'sdMenu'; m.className = 'ed-menu panel'; m.setAttribute('role', 'menu');
+  const it = (k, label, note = '') => `<button role="menuitem" data-sdm="${k}"><span>${label}</span>${note ? `<small class="dim">${note}</small>` : ''}</button>`;
+  m.innerHTML = `<b>${esc(d.name)} · ${fmtBytes(d.free)} free of ${fmtBytes(d.total)}</b>
+    ${d.local ? '' : it('index', d.indexed ? 'Index it again…' : 'Index it…', 'catalog it where it sits; choose to analyze and make videos too')}
+    ${it('open', `Open in ${FILE_APP}`)}
+    ${(d.shoots || []).map((s) => it(`shoot-${s.id}`, `Review: ${esc(s.name)}`, `${plural(s.files, 'file')}: rate, sort, mark moments`)).join('')}
+    ${d.local ? '' : d.indexed ? it('photos', 'Sort its photos', 'genres, places, people; edit and export keepers') + it('make', 'Make videos from it…', 'from what is analyzed') : ''}
+    ${!d.local && d.ok ? it('save', 'Save everything to it', 'the videos and the library copy, in one folder') : ''}
+    ${it('storage', 'Storage in Settings', 'what the app keeps, rings for every drive')}`;
+  document.body.append(m);
+  const r = anchor.getBoundingClientRect(), mr = m.getBoundingClientRect();
+  m.style.left = `${Math.min(r.right + 8, innerWidth - mr.width - 8)}px`; m.style.top = `${Math.max(8, Math.min(r.top, innerHeight - mr.height - 8))}px`;
+  const off = (ev) => { if (!m.contains(ev.target) && !anchor.contains(ev.target)) { m.remove(); removeEventListener('pointerdown', off, true); } };
+  setTimeout(() => addEventListener('pointerdown', off, true), 0);
+  $$('[data-sdm]', m).forEach((b) => (b.onclick = async () => {
+    const k = b.dataset.sdm; m.remove();
+    if (k === 'index') startIndex(d.path);
+    else if (k === 'open') { try { await api('/storage/open', { method: 'POST', body: { path: d.path } }); } catch (e) { toast(e.message); } }
+    else if (k.startsWith('shoot-')) location.hash = `#review/${k.slice(6)}`;
+    else if (k === 'photos') location.hash = '#photos';
+    else if (k === 'make') { try { await api('/index', { method: 'POST', body: { path: d.path, steps: ['stories'] } }); toast('Making videos from what is analyzed on this drive. They appear on the Videos screen.'); pollJobs(true); } catch (e) { toast(e.message); } }
+    else if (k === 'save') { (state.sto ||= { pick: new Set(['preview', 'render', 'sfx', 'dropped']), only: true, dest: '' }).dest = d.path; location.hash = '#settings'; setTimeout(() => $('#stoBox')?.scrollIntoView({ behavior: 'smooth' }), 400); }
+    else if (k === 'storage') { location.hash = '#settings'; setTimeout(() => $('#stoBox')?.scrollIntoView({ behavior: 'smooth' }), 400); }
+  }));
+}
 async function drawStorage() {
   const box = $('#stoBody');
   if (!box) return;
-  let u, dr;
-  try { [u, dr] = await Promise.all([api('/storage'), api('/storage/drives')]); } catch (e) { box.textContent = e.message; return; }
+  let u, dr, cap;
+  try { [u, dr, cap] = await Promise.all([api('/storage'), api('/storage/drives'), api('/storage/capacity').catch(() => null)]); } catch (e) { box.textContent = e.message; return; }
   if (!$('#stoBody')) return;
   const st = (state.sto ||= { pick: new Set(['preview', 'render', 'sfx', 'dropped']), only: true, dest: '' });
   const drives = dr.drives;
@@ -2763,7 +2843,9 @@ async function drawStorage() {
   const chosen = u.groups.filter((g) => st.pick.has(g.key));
   const freeable = chosen.reduce((a, g) => a + (g.kind === 'output' && st.only ? g.saved_bytes : g.bytes), 0);
   const destOk = drives.find((d) => d.path === st.dest);
+  const rings = cap ? [...cap.disks.map((d) => ringCard(d, `This computer · ${cap.computer}`, `${d.path} · holds ${d.roles.join(', ')}`)), ...cap.drives.map((d) => ringCard(d, d.label || d.path, `${d.path}${d.saved ? ' · your saves are here' : ''}${d.ok ? '' : ' · footage indexed from it'}`))].join('') : '';
   box.innerHTML = `
+    ${rings ? `<div class="stack" style="gap:8px"><div class="row-sw"><b style="font-size:13.5px">How full each disk is</b><span class="dim" style="font-size:12px">${cap.drives.length ? `This computer and ${plural(cap.drives.length, 'connected drive')}` : 'No other drive is connected'} · hold the mouse over a ring for sizes</span></div><div class="sto-rings">${rings}</div></div><div class="sep"></div>` : ''}
     <div class="stack" style="gap:8px">
       <b style="font-size:13.5px">Save everything to a drive</b>
       <span class="dim" style="font-size:12.5px">Copies the finished videos, Resolve folders, timeline files, upload kits, exports, exported photos, and a copy of the library (every edit, rendered or not) into one folder, <span class="mono">${esc(u.save_root ? u.save_root.replace(/[\\/]+$/, '') : '…')}/IntelScraperStudio</span>, sorted by kind. Nothing here is moved or deleted; saving again copies only what is new. A drive footage was indexed from is never written to.</span>
@@ -2776,11 +2858,12 @@ async function drawStorage() {
       <span class="dim" style="font-size:12px">${u.save_ok ? (unsaved ? `${fmtBytes(unsaved)} made here is not on the drive yet.` : 'Everything made here is on the drive.') : u.save_root ? 'The drive saved to last is not connected.' : 'Nothing saved to a drive yet.'}${drives.some((d) => !d.ok) ? ' Drives footage was indexed from are listed but cannot be chosen.' : ''}</span>
     </div>
     <div class="sep"></div>
-    <div class="row-sw"><b style="font-size:13.5px">On this computer: ${fmtBytes(u.total)}</b><span class="dim" style="font-size:12.5px">${u.disk ? `${fmtBytes(u.disk.free)} free of ${fmtBytes(u.disk.total)} on this drive` : ''}</span></div>
+    <div class="row-sw"><b style="font-size:13.5px">What the app keeps on this computer: ${fmtBytes(u.total)}</b><span class="dim" style="font-size:12.5px">${u.disk ? `${fmtBytes(u.disk.free)} free of ${fmtBytes(u.disk.total)} on this drive` : ''}</span></div>
+    ${appBar(u)}
     <table class="sto-tab"><thead><tr><th></th><th>What</th><th style="text-align:right">Size</th><th>On the drive</th></tr></thead><tbody>
-      <tr class="sto-h"><td colspan="4">Made by the app (${fmtBytes(sum(outs))})</td></tr>${outs.map((g) => row(g, true)).join('')}
-      <tr class="sto-h"><td colspan="4">Made again when needed (${fmtBytes(sum(caches))})</td></tr>${caches.map((g) => row(g, true)).join('')}
-      <tr class="sto-h"><td colspan="4">Kept: the app needs these (${fmtBytes(sum(kept))})</td></tr>${kept.map((g) => row(g, false)).join('')}
+      <tr class="sto-h"><td colspan="4"><i class="sto-key" style="background:#338ced"></i>Made by the app (${fmtBytes(sum(outs))})</td></tr>${outs.map((g) => row(g, true)).join('')}
+      <tr class="sto-h"><td colspan="4"><i class="sto-key" style="background:#00a888"></i>Made again when needed (${fmtBytes(sum(caches))})</td></tr>${caches.map((g) => row(g, true)).join('')}
+      <tr class="sto-h"><td colspan="4"><i class="sto-key" style="background:#9887ef"></i>Kept: the app needs these (${fmtBytes(sum(kept))})</td></tr>${kept.map((g) => row(g, false)).join('')}
     </tbody></table>
     <div class="row-in" style="flex-wrap:wrap;gap:10px;align-items:center">
       <label class="fd-check" title="Finished videos, Resolve folders and the rest are deleted here only when the same file is on the drive, the same size"><input type="checkbox" id="stoOnly" ${st.only ? 'checked' : ''}> Only what is saved to the drive</label>
@@ -2998,5 +3081,6 @@ const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, 
   window.pageSays?.('stage', `page up${slowOnes.length ? '; slow to load: ' + slowOnes.join(', ') : ''}`);
   pollJobs(); pollSources(); installDrop();
   setInterval(refreshStatus, 5000);
+  drawSideDrives(); setInterval(drawSideDrives, 30000);
   refreshUsage(); setInterval(refreshUsage, 2000);
 })();

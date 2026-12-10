@@ -371,3 +371,98 @@ def clean(keys: list[str], only_saved: bool = True) -> dict:
                 if not Path(p).exists():
                     con.execute("UPDATE clips SET proxy=NULL WHERE id=?", (cid,))
     return {"freed": freed, "removed": removed, "kept": kept, "notes": notes[:10]}
+
+
+def _mount_of(p: Path) -> Path:
+    """The volume a path lives on: its drive letter on Windows, its mount point elsewhere."""
+    p = p.resolve()
+    if os.name == "nt":
+        return Path(p.anchor or str(p))
+    while not os.path.ismount(p) and p.parent != p:
+        p = p.parent
+    return p
+
+
+def _existing(p: Path) -> Path | None:
+    """The path itself, or the nearest folder above it that exists."""
+    try:
+        while not p.exists():
+            if p.parent == p:
+                return None
+            p = p.parent
+        return p
+    except OSError:
+        return None
+
+
+def capacity(app_bytes: int | None = None, light: bool = False) -> dict:
+    """How full each disk is, for the ring gauges in Settings: the disks of this computer that the app keeps things
+    on (its own data, the library, the videos it makes, exported photos), and every connected drive. Each gives
+    total, used and free, and how much of the used room is the app's files and footage. Reads sizes only."""
+    import platform
+    cfg = config.load()
+    with db.session() as con:
+        copied = con.execute("SELECT COALESCE(SUM(src_size), 0) FROM clips WHERE COALESCE(linked, 0)=0").fetchone()[0]
+        linked = dict(con.execute("SELECT source_root, COALESCE(SUM(src_size), 0) FROM clips WHERE linked=1 GROUP BY source_root").fetchall())
+    if app_bytes is None:       # light: for the sidebar, without measuring the app's folders
+        app_bytes = 0 if light else usage()["total"]
+    roles = [("app", "the app's data", config.app_dir()), ("library", "the library", Path(cfg["library_root"])),
+             ("videos", "the videos it makes", Path(cfg["stories_root"])), ("photos", "exported photos", Path(cfg["photos_root"]))]
+    local: dict[str, dict] = {}
+    for key, say, p in roles:
+        e = _existing(p)
+        if not e:
+            continue
+        m = _mount_of(e)
+        try:
+            u = shutil.disk_usage(m)
+        except OSError:
+            continue
+        d = local.setdefault(str(m), {"path": str(m), "total": u.total, "used": u.total - u.free, "free": u.free, "roles": [], "app": 0, "footage": 0})
+        d["roles"].append(say)
+        if key == "app":
+            d["app"] += app_bytes
+        if key == "library":
+            d["footage"] += int(copied or 0)
+    disks = list(local.values())
+    for d in disks:
+        d["footage"] = min(d["footage"], max(0, d["used"] - d["app"]))
+    out_drives = []
+    for d in drives():
+        root = d["path"]
+        if root in local:       # the computer's own disk listed as a drive as well: shown once, as this computer's
+            continue
+        total, free = d["total"], d["free"]
+        saved = 0
+        if cfg.get("save_root"):
+            try:
+                sr = Path(cfg["save_root"])
+                if not light and sr.is_dir() and _mount_of(sr) == Path(root).resolve():
+                    saved = _size(sr / SAVE_DIR)[0]
+            except OSError:
+                saved = 0
+        used = max(0, total - free)
+        foot = min(int(linked.get(root) or 0), used)
+        with db.session() as con:
+            shoots = db.rows(con.execute("SELECT s.id, s.name, COUNT(c.id) AS files FROM shoots s JOIN clips c ON c.shoot_id=s.id "
+                                         "WHERE c.source_root=? GROUP BY s.id ORDER BY s.started_at DESC LIMIT 6", (root,)))
+            indexed = con.execute("SELECT COUNT(*) FROM clips WHERE source_root=?", (root,)).fetchone()[0]
+        out_drives.append({**d, "used": used, "footage": foot, "app": min(saved, max(0, used - foot)), "saved": saved,
+                           "shoots": shoots, "indexed": indexed})
+    return {"computer": platform.node() or "This computer", "disks": disks, "drives": out_drives}
+
+
+def open_place(path: str) -> None:
+    """Open a disk or drive listed by capacity() in Explorer or Finder. Any other path is refused."""
+    import subprocess
+    import sys
+    cap = capacity(light=True)
+    known = {d["path"] for d in cap["disks"]} | {d["path"] for d in cap["drives"]}
+    if path not in known:
+        raise ValueError("Only a disk or drive listed here can be opened")
+    if sys.platform.startswith("win"):
+        subprocess.Popen(["explorer", path])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
