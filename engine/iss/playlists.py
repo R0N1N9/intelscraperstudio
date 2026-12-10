@@ -236,6 +236,17 @@ def _names(t: dict) -> list[tuple[str, str]]:
     return [(n, a) for n, a in dict.fromkeys(out) if n]
 
 
+def same_file(a: str | Path, b: str | Path) -> bool:
+    """Two library entries that point at one file on disk (its path spelled two ways: case, slashes, a link)."""
+    import os
+    if _same_path(a) == _same_path(b):
+        return True
+    try:
+        return os.path.samefile(str(a), str(b))
+    except OSError:
+        return False
+
+
 def library_duplicates() -> dict[int, int]:
     """Songs that are in the music library twice (the same title and artist, the same length to within two
     seconds): each extra copy's id, and the id of the copy that is used. The first one imported whose file is still
@@ -625,6 +636,72 @@ def remove_duplicates() -> dict:
     return {"removed": len(dup)}
 
 
+def missing_songs(fix: bool = True) -> dict:
+    """Songs whose file is no longer where it was. One with another copy still in the library is taken out (its
+    playlist adds and videos move to that copy); one whose file turns up under the same name in a music folder is
+    pointed at it; the rest are lost: neither copy is there. No file is touched."""
+    from . import config
+    with db.session() as con:
+        tracks = db.rows(con.execute("SELECT id, title, path, folder, duration FROM tracks ORDER BY id"))
+    gone = [t for t in tracks if not Path(t["path"]).exists()]
+    out = {"merged": [], "relinked": [], "lost": []}
+    if not gone:
+        return out
+    dup = library_duplicates()
+    by_id = {t["id"]: t for t in tracks}
+    names: dict[str, list[str]] | None = None
+    have = {_same_path(t["path"]) for t in tracks}
+    for t in gone:
+        keep = dup.get(t["id"])
+        if keep and Path(by_id[keep]["path"]).exists():
+            out["merged"].append({"id": t["id"], "title": t["title"], "path": t["path"], "kept": by_id[keep]["path"]})
+            if fix:
+                remove_track(t["id"], keep)
+            continue
+        if names is None:   # read the music folders once, only when a song needs looking for
+            from .music import scan_folder
+            names = {}
+            for f in config.load().get("music_folders") or []:
+                if Path(f).is_dir():
+                    for p in scan_folder(f):
+                        if _same_path(p) not in have:
+                            names.setdefault(p.name.lower(), []).append(str(p))
+        found = names.get(Path(t["path"]).name.lower(), [])
+        if len(found) == 1:
+            out["relinked"].append({"id": t["id"], "title": t["title"], "path": t["path"], "now": found[0]})
+            if fix:
+                _relink(t, found[0])
+                have.add(_same_path(found[0]))
+                names.pop(Path(t["path"]).name.lower(), None)
+            continue
+        out["lost"].append({"id": t["id"], "title": t["title"], "path": t["path"],
+                            "folder_there": Path(t["path"]).parent.is_dir()})
+    if fix and (out["merged"] or out["relinked"]):
+        _foot_cache.clear()
+    return out
+
+
+def _relink(t: dict, now: str) -> None:
+    """Point a song at the file it was moved to, in the library and in every video that uses it."""
+    with db.session() as con:
+        con.execute("UPDATE tracks SET path=?, folder=? WHERE id=?", (now, str(Path(now).parent), t["id"]))
+        for s in db.rows(con.execute("SELECT id, plan FROM stories WHERE track_id=? OR plan LIKE ?", (t["id"], f'%"id":{t["id"]}%'))):
+            plan = s.get("plan")
+            if isinstance(plan, dict):
+                for x in [plan.get("track")] + list(plan.get("tracks") or []):
+                    if isinstance(x, dict) and x.get("id") == t["id"]:
+                        x["path"] = now
+                con.execute("UPDATE stories SET plan=? WHERE id=?", (db.dumps(plan), s["id"]))
+
+
+def remove_lost() -> dict:
+    """Take every song whose file is gone, with no other copy, out of the library. No file is touched."""
+    lost = missing_songs(fix=True)["lost"]
+    for t in lost:
+        remove_track(t["id"])
+    return {"removed": len(lost)}
+
+
 def left_out() -> list[dict]:
     """Songs taken out of the library, newest first."""
     with db.session() as con:
@@ -658,7 +735,12 @@ def duplicate_report() -> dict:
                                      "first_added": (first.get(keep) or {}).get("added_at") or (first.get(keep) or {}).get("added_on"),
                                      "first_playlist": (first.get(keep) or {}).get("playlist"),
                                      "also_added": (first.get(keep) or {}).get("also", [])})
-        g["copies"].append({"id": extra, "path": tracks[extra]["path"]})
+        kept, path = tracks[keep]["path"], tracks[extra]["path"]
+        # safe to delete only when it is a second file and the copy that is used is really there
+        g["copies"].append({"id": extra, "path": path, "same_file": same_file(kept, path), "kept_there": Path(kept).exists(),
+                            "there": Path(path).exists()})
+    for g in groups.values():
+        g["safe"] = [c["path"] for c in g["copies"] if c["there"] and c["kept_there"] and not c["same_file"]]
     return {"songs": list(groups.values()), "copies": len(dup)}
 
 
@@ -673,9 +755,18 @@ def write_duplicates(folder: str | Path) -> dict:
     out.mkdir(exist_ok=True)
     (out / "duplicates.json").write_text(json.dumps({"format": "intelscraperstudio-duplicates", "written": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                                      **rep}, indent=2), encoding="utf-8")
-    lines = ["Songs held more than once. Nothing was moved or deleted; this is a list to go by.", ""]
+    lines = ["Songs held more than once. Nothing was moved or deleted; this is a list to go by.",
+             "KEEP every line marked 'used'. Only a line marked 'copy' is a second file that may go.",
+             "A line marked 'same file' is the one file listed twice: deleting it deletes the only copy.", ""]
     for g in rep["songs"]:
-        lines += [g["title"], f"  used:  {g['kept']}"] + [f"  copy:  {c['path']}" for c in g["copies"]]
+        lines += [g["title"], f"  used:  {g['kept']}"]
+        for c in g["copies"]:
+            if c["same_file"]:
+                lines.append(f"  same file (do not delete):  {c['path']}")
+            elif not c["kept_there"]:
+                lines.append(f"  only copy left (do not delete):  {c['path']}")
+            elif c["there"]:
+                lines.append(f"  copy:  {c['path']}")
         if g["first_added"]:
             lines.append(f"  first added to a playlist: {g['first_added']} ({g['first_playlist']})")
         lines += [f"  also added: {a['added_on']} ({a['playlist']})" for a in g["also_added"]] + [""]

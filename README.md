@@ -655,6 +655,29 @@ can be started again.
 - What a shot is of comes from content search. Without it only drone and high views are known, so only the
   wide opening applies.
 
+### Music library: genres, and songs whose file is gone
+
+- **Genre** chips sit over the song list, one for every genre the song files' own tags carry ("Rock; Indie" is
+  both; "hip hop" and "Hip-Hop" are one). Pick any number: the list shows songs in any of them. *No genre tag*
+  lists the songs whose files carry none.
+- **A deleted extra copy is taken out by itself.** When a song is in the library twice and you delete one file
+  from disk, that copy leaves the library at the next start (or when the Music page opens); its playlist adds,
+  videos and cut marks move to the copy that is left. A song moved to another of your music folders is found
+  again under its new path.
+- **Songs with no copy left** are listed in a red panel: every copy is gone. Put them back from the Recycle Bin
+  or Trash, or press *Take them out of the library* (no file is touched).
+- **The list of doubled songs can no longer cost you both copies.** Two library entries that point at one file
+  (its path spelled two ways: letter case, slashes, a link) are marked *same file (do not delete)* in
+  `duplicates.txt`, and a copy whose used copy is missing is marked *only copy left (do not delete)*. Only
+  lines marked *copy* are second files that may go.
+
+### Where and what: the month chart and the time strip
+
+Choosing a month on the Videos page shows, beside the map of where it was shot, **What it looks like**: up to 12
+examples spread across that time, the best of each stretch, oldest first. Videos are shown on the Videos page and
+photos on the Photos page (picking a stretch on the Photos time strip shows the same map and examples); the switch
+shows the other.
+
 ### Music library: the videos cut to each song
 
 - Under a song that videos use, *N videos cut to this song* opens a list: each video with the part of the song

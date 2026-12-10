@@ -67,6 +67,7 @@ async def _lifespan(_app):
     def _playlist_info():   # Soundify's information files, read again quietly at each start
         try:
             from . import playlists
+            playlists.missing_songs(fix=True)   # copies deleted from disk while the app was closed
             playlists.refresh()
         except Exception:
             pass
@@ -821,6 +822,21 @@ def music_duplicates():
     """Songs the music library holds more than once, with the copy that is used and the first playlist add."""
     from . import playlists
     return {**playlists.duplicate_report(), "folder": config.load().get("soundify_folder") or ""}
+
+
+@app.get("/api/music/missing")
+def music_missing():
+    """Songs whose file is gone: copies with another copy left are taken out, moved files are found again, and the
+    songs with no copy left anywhere are listed."""
+    from . import playlists
+    return playlists.missing_songs(fix=True)
+
+
+@app.post("/api/music/missing/remove")
+def music_missing_remove():
+    """Take the songs with no copy left out of the library. No file is touched."""
+    from . import playlists
+    return playlists.remove_lost()
 
 
 @app.post("/api/music/duplicates/remove")

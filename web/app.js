@@ -563,7 +563,8 @@ async function drawFoot(v) {
       <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="foot-key"><i class="v"></i>Videos <i class="p"></i>Photos</span><div class="seg" id="footSort">${FOOT_SORT.map(([k, n]) => `<button data-fs="${k}" class="${f.sort === k ? 'on' : ''}">${n}</button>`).join('')}</div></span></div>
     <div class="foot-cols" id="footCols">${cols.map(col).join('')}</div>
     <div class="dim foot-say" id="footSay">Hover a month for what it holds.</div>
-    <div class="foot-map"><canvas id="footMap" aria-label="Heat map of where the chosen footage was shot"></canvas><div class="dim foot-say" id="footMapSay">Finding where this was shot…</div></div>`;
+    <div class="foot-where"><div class="foot-map"><canvas id="footMap" aria-label="Heat map of where the chosen footage was shot"></canvas><div class="dim foot-say" id="footMapSay">Finding where this was shot…</div></div>
+    <div class="foot-peek" id="footPeek"></div></div>`;
   const say = $('#footSay', box), idle = say.textContent;
   $$('.foot-col', box).forEach((b) => {
     const c = cols.find((x) => x.month === b.dataset.fm);
@@ -581,8 +582,35 @@ async function drawFoot(v) {
   $$('[data-fs]', box).forEach((b) => (b.onclick = () => { f.sort = b.dataset.fs; localStorage.setItem('iss.footSort', f.sort); drawFoot(v); }));
   const on = $('.foot-col.on', box); if (on && f.sort === 'time') on.scrollIntoView({ block: 'nearest', inline: 'center' });
   footMap(v, span);
+  footPeek(v, span, 'video');
 }
-async function footMap(v, span) {
+
+// A few examples of what was shot in the chosen time, spread across it: the best of each stretch. Videos on the
+// Videos page and photos on the Photos page by default; the switch shows the other.
+const PEEK_N = 12;
+async function footPeek(v, span, dflt, now = footSpan) {
+  const box = $('#footPeek', v);
+  if (!box) return;
+  if (!span) { box.innerHTML = ''; return; }
+  const key = `iss.peek.${dflt}`, kind = localStorage.getItem(key) || dflt;
+  const q = span.a ? `start=${span.a}&end=${span.b}` : '';
+  let items;
+  try { items = (await api(`/find?${q}&kind=${kind}&limit=${span.a ? 1500 : 5000}`)).items; } catch { box.innerHTML = ''; return; }
+  if ($('#footPeek', v) !== box || now()?.q !== span.q) return;      // the time changed while it loaded
+  if (span.shoot) items = items.filter((c) => c.shoot_id === span.shoot);
+  items = items.filter((c) => c.thumb).sort((a, b) => (a.at < b.at ? -1 : 1));
+  const per = Math.max(1, Math.ceil(items.length / PEEK_N)), picks = [];
+  for (let i = 0; i < items.length; i += per) picks.push(items.slice(i, i + per).reduce((a, b) => ((b.score ?? 0) > (a.score ?? 0) ? b : a)));
+  const day = (s) => new Date(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  box.innerHTML = `<div class="row-sw" style="gap:8px"><b style="font-size:12.5px;font-weight:500">What it looks like</b>
+      <div class="seg sm" role="group" aria-label="Show">${[['video', 'Videos'], ['photo', 'Photos']].map(([k, n]) => `<button data-pk="${k}" class="${kind === k ? 'on' : ''}" aria-pressed="${kind === k}">${n}</button>`).join('')}</div></div>
+    ${picks.length ? `<div class="peek-grid">${picks.map((c) => `<figure class="peek" title="${esc(c.name)} · ${esc(day(c.at))}${c.camera ? ' · ' + esc(c.camera) : ''}"><img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">${c.kind === 'video' && c.duration ? `<span>${fmtDur(c.duration)}</span>` : ''}</figure>`).join('')}</div>
+      <div class="dim foot-say">${picks.length < items.length ? `The best of each stretch: ${picks.length} of ${plural(items.length, kind === 'video' ? 'video' : 'photo')}` : plural(items.length, kind === 'video' ? 'video' : 'photo')} from this time, oldest first.</div>`
+    : `<div class="dim foot-say">No ${kind === 'video' ? 'videos' : 'photos'} from this time.</div>`}`;
+  $$('[data-pk]', box).forEach((b) => (b.onclick = () => { localStorage.setItem(key, b.dataset.pk); footPeek(v, span, dflt, now); }));
+}
+
+async function footMap(v, span, now = footSpan) {
   const el = $('#footMap', v), say = $('#footMapSay', v);
   if (!el || !say) return;
   if (!span) { el.hidden = true; say.textContent = 'Choose a time above to see where it was shot.'; return; }
@@ -591,8 +619,8 @@ async function footMap(v, span) {
     geo = state.geo ||= await (await fetch('/map.json')).json();
     pts = await api(`/find/map?${span.q}`);
   } catch { el.hidden = true; say.textContent = 'The map could not be loaded.'; return; }
-  if ($('#footMap', v) !== el || footSpan()?.q !== span.q) return;      // the time changed while it loaded
-  const when = span.a ? askWhenSay() : 'this shoot';
+  if ($('#footMap', v) !== el || now()?.q !== span.q) return;      // the time changed while it loaded
+  const when = span.label || (span.a ? askWhenSay() : 'this shoot');
   if (!pts.placed) {
     el.hidden = true;
     say.textContent = pts.unplaced ? `None of the ${plural(pts.unplaced, 'file')} from ${when} has a position. Drone, phone and GPS-enabled camera files carry one; others borrow it from a file shot within the hour.` : `Nothing was shot in ${when}.`;
@@ -1420,6 +1448,7 @@ render.photos = async () => {
         ${sum.places.length ? '' : `<span class="dim" style="font-size:12px">No photos in a national park or other National Park Service site${sum.with_gps ? '' : ' (none of these photos have GPS)'}.</span>`}</div>
       ${state.pset ? `<div class="scenes"><span class="chip amber">Showing one set of similar shots</span><button class="btn ghost sm" id="pSetOff">Show all</button></div>` : ''}
       <div class="tl" id="pTime" hidden></div>
+      <div class="foot-where" id="pWhere" hidden><div class="foot-map"><canvas id="footMap" aria-label="Heat map of where the chosen photos were taken"></canvas><div class="dim foot-say" id="footMapSay">Finding where these were taken…</div></div><div class="foot-peek" id="footPeek"></div></div>
     </div>
     <div data-jobs="sort vision photos analyze" hidden></div>
     <div class="ai-note">${ICON.spark}<span>Each photo is scored on focus and light, and sorted by genre and by the national park it was taken in, using its GPS or, without GPS, a drone or phone shot from the same shoot taken within an hour. Similar shots (bursts, and the same view recomposed) form a set, and the most pleasing sharp frame is picked. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
@@ -1439,6 +1468,12 @@ render.photos = async () => {
   $$('[data-place]', v).forEach((b) => (b.onclick = () => { state.pplace = b.dataset.place || null; state.psel = 0; render.photos(); }));
   $('#pPicks').onclick = () => { state.ppicks = !state.ppicks; state.psel = 0; render.photos(); };
   timeStrip($('#pTime'), tl.times, state.prange, (r) => { state.prange = r; state.psel = 0; render.photos(); });
+  {   // a time picked on the strip: where it was taken, and a few examples of it
+    const pspan = () => { const r = state.prange; if (!r) return null; const d = (t) => isoDay(new Date(t * 1000)); const say = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); return { a: d(r.a), b: d(r.b), q: `start=${d(r.a)}&end=${d(r.b)}`, label: d(r.a) === d(r.b) ? say(r.a) : `${say(r.a)} to ${say(r.b)}` }; };
+    const sp = pspan();
+    $('#pWhere').hidden = !sp;
+    if (sp) { footMap(v, sp, pspan); footPeek(v, sp, 'photo', pspan); }
+  }
   if ($('#pPeople')) $('#pPeople').onclick = () => { state.ppeople = !state.ppeople; state.psel = 0; render.photos(); };
   $('#pSortBy').onchange = (e) => { state.psort = e.target.value; state.psel = 0; render.photos(); };
   $('#pExport').onclick = () => { state.pexport = !state.pexport; render.photos(); };
@@ -2243,6 +2278,8 @@ render.music = () => {
       <button class="chip ${state.vibe === 'all' ? 'on' : ''}" data-v="all">All <b>${ok.length}</b></button>
       ${Object.entries(VIBES).map(([k, n]) => `<button class="chip ${state.vibe === k ? 'on' : ''}" data-v="${k}">${n} <b>${ok.filter((t) => inCat(t, k)).length}</b></button>`).join('')}
     </div>
+    <div id="musMissing"></div>
+    ${genreRow(ok)}
     <div class="mus-find">
       <input class="input" id="musQ" type="search" value="${esc(state.musQ || '')}" placeholder="Search by song, artist or album" aria-label="Search songs">
       <select class="input" id="musSort" aria-label="Sort by">${[['title', 'Sort: title'], ['artist', 'Sort: artist'], ['album', 'Sort: album'], ['short', 'Sort: shortest first'], ['long', 'Sort: longest first'], ['slow', 'Sort: slowest first'], ['fast', 'Sort: fastest first'], ['calm', 'Sort: calmest first'], ['loud', 'Sort: most energy first']].map(([k, l]) => `<option value="${k}" ${(state.musSort || 'title') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -2268,6 +2305,8 @@ render.music = () => {
   $('#musAutoBox').innerHTML = autoHtml(state.status?.config || {}, 'musAuto'); autoWire('musAuto');
   $('#genGo').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await api('/music/generate', { method: 'POST', body: { vibe: $('#genVibe').value, seconds: +$('#genLen').value } }); toast('Composing. The new track appears in the list when it is done.'); pollJobs(true); } catch (e) { toast(e.message); } };
   $('#musQ').oninput = () => { state.musQ = $('#musQ').value; drawTracks(); };
+  wireGenres();
+  drawMissing();
   $('#musSort').onchange = () => { state.musSort = $('#musSort').value; drawTracks(); };
   $('#musTempo').onchange = () => { state.musTempo = $('#musTempo').value; drawTracks(); };
   $('#musLen').onchange = () => { state.musLen = $('#musLen').value; drawTracks(); };
@@ -2282,6 +2321,24 @@ render.music = () => {
   drawTracks();
 };
 
+// A song's genres, from its own tags: "Rock; Indie" is two. Written one way, so "hip hop" and "Hip-Hop" are one.
+const GENRE_SPLIT = /\s*[;,|\u0000]\s*|\s+\/\s+/;
+const genreKey = (g) => g.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+function songGenres(t) {
+  const raw = String(t.tags?.genre || '').trim();
+  return raw ? [...new Set(raw.split(GENRE_SPLIT).map(genreKey).filter(Boolean))] : [];
+}
+function genreList(list) {
+  const n = new Map(), label = new Map();
+  for (const t of list) for (const raw of String(t.tags?.genre || '').split(GENRE_SPLIT)) {
+    const k = genreKey(raw); if (!k) continue;
+    n.set(k, (n.get(k) || 0) + 1);
+    if (!label.has(k)) label.set(k, raw.trim().replace(/\b\w/g, (c) => c.toUpperCase()));
+  }
+  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, c]) => ({ k, label: label.get(k), n: c }));
+}
+const genreOk = (t) => { const pick = state.musGenres || []; if (!pick.length) return true; const g = songGenres(t); return pick.some((k) => (k === '' ? !g.length : g.includes(k))); };
+
 // The songs to list: the search box looks in the title, artist, album, genre and file name; then filters and order.
 function songsShown(list) {
   const words = (state.musQ || '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -2292,7 +2349,7 @@ function songsShown(list) {
   const by = { title: (a, b) => name(a.tags?.title || a.title).localeCompare(name(b.tags?.title || b.title)), artist: (a, b) => name(a.tags?.artist).localeCompare(name(b.tags?.artist)),
     album: (a, b) => name(a.tags?.album).localeCompare(name(b.tags?.album)), short: (a, b) => (a.duration ?? 1e9) - (b.duration ?? 1e9), long: (a, b) => (b.duration ?? 0) - (a.duration ?? 0),
     slow: (a, b) => (a.bpm ?? 1e9) - (b.bpm ?? 1e9), fast: (a, b) => (b.bpm ?? 0) - (a.bpm ?? 0), calm: (a, b) => energy(a) - energy(b), loud: (a, b) => energy(b) - energy(a) };
-  return list.filter((t) => words.every((w) => text(t).includes(w)) && range(t.bpm, state.musTempo) && range(t.duration, state.musLen)).sort(by[state.musSort || 'title']);
+  return list.filter((t) => words.every((w) => text(t).includes(w)) && range(t.bpm, state.musTempo) && range(t.duration, state.musLen) && genreOk(t)).sort(by[state.musSort || 'title']);
 }
 const inCat = (t, k) => (t.categories || [t.vibe]).includes(k);
 let dragTrack = null;
@@ -2439,7 +2496,7 @@ function drawTracks() {
   state.tshown = Math.max(state.tshown || SONGS_PAGE, Math.ceil((need + 1) / SONGS_PAGE) * SONGS_PAGE);
   const ts = every.slice(0, state.tshown), tleft = every.length - ts.length;
   if ($('#musCount')) $('#musCount').textContent = every.length === inCategory.length ? '' : `${every.length} of ${plural(inCategory.length, 'song')}`;
-  if (inCategory.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No song matches</b><span>Nothing here fits that search and those filters.</span><button class="btn sm" id="musReset">Show all songs</button></div>`; $('#musReset').onclick = () => { state.musQ = state.musTempo = state.musLen = ''; render.music(); }; return; }
+  if (inCategory.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No song matches</b><span>Nothing here fits that search and those filters.</span><button class="btn sm" id="musReset">Show all songs</button></div>`; $('#musReset').onclick = () => { state.musQ = state.musTempo = state.musLen = ''; state.musGenres = []; render.music(); }; return; }
   if (state.tracks.length && !ts.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No ${VIBES[state.vibe]} songs yet</b><span>Open another category and move or copy a song here, or drag a song's name onto this category.</span></div>`; return; }
   if (!state.tracks.length) { el.innerHTML = `<div class="empty" style="border:0"><b>No music yet</b><span>Import the folder with songs you like to edit to. Every song gets its tempo, sections and vibe measured.</span></div>`; return; }
   el.innerHTML = `<div class="trk th"><span></span><span>Song</span><span>Categories</span><span>Tempo</span><span class="len">Length</span><span class="ribbon-h">Sections &amp; energy</span></div>` +
@@ -2985,6 +3042,54 @@ async function refreshShoots() {
   navCount('photos', state.shoots.reduce((a, s) => a + (s.photos || 0), 0), 'photo');
 }
 async function refreshTracks() { state.tracks = await api('/music'); }
+
+// Genre chips over the song list: pick any number; none picked lists every song.
+const GENRES_SHOWN = 14;
+function genreRow(ok) {
+  const gs = genreList(ok);
+  if (!gs.length) return '';
+  const pick = state.musGenres || [];
+  const none = ok.filter((t) => !songGenres(t).length).length;
+  const shown = state.musGenresAll ? gs : gs.slice(0, GENRES_SHOWN).concat(gs.slice(GENRES_SHOWN).filter((g) => pick.includes(g.k)));
+  const more = gs.length - shown.length;
+  return `<div class="scenes" id="musGenres"><span class="dim" style="font-size:12px;min-width:52px">Genre</span>
+    <button class="chip ${pick.length ? '' : 'on'}" data-mg="*" aria-pressed="${!pick.length}">All genres</button>
+    ${shown.map((g) => `<button class="chip ${pick.includes(g.k) ? 'on' : ''}" data-mg="${esc(g.k)}" aria-pressed="${pick.includes(g.k)}">${esc(g.label)} <b>${g.n}</b></button>`).join('')}
+    ${none ? `<button class="chip ${pick.includes('') ? 'on' : ''}" data-mg="" aria-pressed="${pick.includes('')}" title="Songs whose files carry no genre tag">No genre tag <b>${none}</b></button>` : ''}
+    ${more > 0 ? `<button class="lnk" id="mgMore">${plural(more, 'more genre')}</button>` : state.musGenresAll && gs.length > GENRES_SHOWN ? '<button class="lnk" id="mgMore">Fewer</button>' : ''}
+    ${pick.length > 1 ? '<span class="dim" style="font-size:12px">Songs in any of these</span>' : ''}</div>`;
+}
+function wireGenres() {
+  $$('[data-mg]').forEach((b) => (b.onclick = () => {
+    const k = b.dataset.mg, pick = new Set(state.musGenres || []);
+    if (k === '*') pick.clear(); else if (pick.has(k)) pick.delete(k); else pick.add(k);
+    state.musGenres = [...pick]; state.tshown = 0; render.music();
+  }));
+  if ($('#mgMore')) $('#mgMore').onclick = () => { state.musGenresAll = !state.musGenresAll; render.music(); };
+}
+
+// Songs whose file is gone. The server takes out copies that have another copy left and finds moved files again;
+// what is left has no copy anywhere the app knows of.
+async function drawMissing() {
+  const box = $('#musMissing');
+  if (!box || !state.tracks.some((t) => t.missing)) return;
+  let r;
+  try { r = await api('/music/missing'); } catch { return; }
+  if (r.merged.length || r.relinked.length) { await refreshTracks(); drawTracks(); }
+  const said = [r.merged.length ? `${plural(r.merged.length, 'extra copy', 'extra copies')} whose file you deleted ${r.merged.length === 1 ? 'was' : 'were'} taken out of the library; the copy that is left is used instead` : '',
+    r.relinked.length ? `${plural(r.relinked.length, 'song')} that moved ${r.relinked.length === 1 ? 'was' : 'were'} found again in your music folders` : ''].filter(Boolean).join('. ');
+  if (!$('#musMissing')) return;
+  if (!r.lost.length) { $('#musMissing').innerHTML = said ? `<div class="ai-note">${ICON.spark}<span>${esc(said)}.</span></div>` : ''; return; }
+  $('#musMissing').innerHTML = `<div class="panel pad stack" style="gap:8px;border-color:var(--bad)">
+    <b style="font-weight:500">${plural(r.lost.length, 'song')} with no copy left</b>
+    <span class="muted" style="font-size:12.5px">${said ? esc(said) + '. ' : ''}The file${r.lost.length === 1 ? '' : 's'} below ${r.lost.length === 1 ? 'is' : 'are'} gone and the library holds no other copy: every copy was deleted or moved somewhere the app does not read. If ${r.lost.length === 1 ? 'it was' : 'they were'} deleted by mistake, look in the Recycle Bin or Trash and put ${r.lost.length === 1 ? 'it' : 'them'} back, then reopen this page. Otherwise take ${r.lost.length === 1 ? 'it' : 'them'} out of the library.</span>
+    <details><summary class="lnk">Show the songs</summary><div class="stack" style="gap:4px;margin-top:6px">${r.lost.map((t) => `<div style="font-size:12.5px"><b style="font-weight:500">${esc(t.title)}</b> <span class="mono dim">${esc(t.path)}</span>${t.folder_there ? '' : ' <span class="dim">(its folder is not there either: is a drive unplugged?)</span>'}</div>`).join('')}</div></details>
+    <div><button class="btn" id="musLostRm">Take ${r.lost.length === 1 ? 'it' : 'them all'} out of the library</button> <span class="dim" style="font-size:12px">No file is touched.</span></div></div>`;
+  $('#musLostRm').onclick = async (ev) => {
+    ev.currentTarget.disabled = true;
+    try { const x = await api('/music/missing/remove', { method: 'POST' }); await refreshTracks(); render.music(); toast(`Took ${plural(x.removed, 'song')} out of the library`); } catch (e) { toast(e.message); }
+  };
+}
 // Take one song out of the library. Its file is never touched.
 async function removeSong(id) {
   const t = state.tracks.find((x) => x.id === id);

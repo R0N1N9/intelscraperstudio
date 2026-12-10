@@ -398,3 +398,43 @@ def test_song_dates_are_the_first_add_and_copies_count_once(tmp_path, home):
     playlists.import_export(exp)
     with db.session() as con:
         assert [r[0] for r in con.execute("SELECT added_on FROM playlist_songs WHERE title='Undated'")] == [None]
+
+
+def test_songs_whose_file_is_gone_are_tidied_and_one_file_is_never_two_copies(tmp_path, home):
+    import shutil
+    from iss import playlists
+    one, two, three = tmp_path / "one", tmp_path / "two", tmp_path / "three"
+    for d in (one, two, three):
+        d.mkdir()
+    synth_song(one / "Band - Song.wav", 100, 12)
+    shutil.copy(one / "Band - Song.wav", two / "Band - Song.wav")
+    synth_song(one / "Band - Moved.wav", 110, 12)
+    synth_song(one / "Band - Lost.wav", 120, 12)
+    music.import_folder(one)
+    music.import_folder(two)
+    with db.session() as con:
+        ids = {r["path"]: r["id"] for r in con.execute("SELECT id, path FROM tracks")}
+        # the same file also listed under a second spelling of its path: one file, not two copies
+        con.execute("INSERT INTO tracks(path, folder, title, duration, tags, status) SELECT ?, folder, title, duration, tags, status FROM tracks WHERE id=?",
+                    (str(one / "x" / ".." / "Band - Lost.wav"), ids[str(one / "Band - Lost.wav")]))
+    rep = playlists.duplicate_report()
+    same = [c for g in rep["songs"] for c in g["copies"] if c["same_file"]]
+    assert len(same) == 1 and all(str(one / "Band - Lost.wav") not in g["safe"] and str(one / "x" / ".." / "Band - Lost.wav") not in g["safe"] for g in rep["songs"])
+    playlists.write_duplicates(tmp_path)
+    assert "same file (do not delete)" in (tmp_path / "duplicates" / "duplicates.txt").read_text()
+    # the extra copy is deleted from disk, one song moves to another music folder, one is deleted outright
+    (two / "Band - Song.wav").unlink()
+    shutil.move(one / "Band - Moved.wav", three / "Band - Moved.wav")
+    music.import_folder(three)   # the folder it moved to is one of the music folders
+    with db.session() as con:
+        con.execute("DELETE FROM tracks WHERE path=?", (str(three / "Band - Moved.wav"),))   # its new place is not in the library yet
+    (one / "Band - Lost.wav").unlink()
+    got = playlists.missing_songs(fix=True)
+    assert [m["path"] for m in got["merged"]] == [str(two / "Band - Song.wav")]
+    assert [m["now"] for m in got["relinked"]] == [str(three / "Band - Moved.wav")]
+    assert {m["title"] for m in got["lost"]} == {"Band - Lost"} and len(got["lost"]) == 2   # both entries of the one deleted file
+    assert (one / "Band - Song.wav").exists()                                        # the copy kept is never touched
+    assert playlists.remove_lost() == {"removed": 2}
+    with db.session() as con:
+        paths = {r["path"] for r in con.execute("SELECT path FROM tracks")}
+    assert paths == {str(one / "Band - Song.wav"), str(three / "Band - Moved.wav")}
