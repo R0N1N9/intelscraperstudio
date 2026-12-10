@@ -2139,6 +2139,20 @@ def storage_drives():
     return {"drives": storage.drives()}
 
 
+class EstimateIn(BaseModel):
+    seconds: float
+    shots: int = 1
+    aspect: str | None = None
+    fps: int | None = None
+
+
+@app.post("/api/render/estimate")
+def render_estimate(body: EstimateIn):
+    """About how long rendering a video this long, with this many shots, takes on this computer."""
+    render = {k: v for k, v in (("aspect", body.aspect), ("fps", body.fps)) if v}
+    return story.render_estimate(max(0.0, body.seconds), max(0, body.shots), render)
+
+
 @app.get("/api/storage/capacity")
 def storage_capacity(light: bool = False):
     """How full each disk is: this computer's disks the app keeps things on, and every connected drive. light: for

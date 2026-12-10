@@ -2374,8 +2374,74 @@ def render_story(plan: dict, progress: Progress = _noop) -> dict:
             f"SELECT DISTINCT source_root FROM clips WHERE source_root IS NOT NULL AND id IN ({','.join('?' * len(used[i:i + 500]))})",
             used[i:i + 500])}
     out = _output_path(plan, sources)
+    import time as _time
+    t0 = _time.monotonic()
     total, n_parts, skipped = _cut(plan, out, progress)
-    return _save_story(plan, out, total, n_parts, skipped, progress)
+    res = _save_story(plan, out, total, n_parts, skipped, progress)
+    try:
+        _note_render_time(plan, float(total or 0), int(n_parts or 0), _time.monotonic() - t0)
+    except Exception:  # noqa: BLE001 - a note for later estimates; never fails a render
+        pass
+    return res
+
+
+# ---- how long a render takes on this computer: each finished render is noted, and the next estimate scales from them
+RENDER_NOTES = 40
+
+
+def _render_notes_file() -> Path:
+    return config.app_dir() / "render_times.json"
+
+
+def _pixels(render: dict | None) -> tuple[int, int]:
+    w, h = SIZES.get((render or {}).get("aspect") or "16:9", (W, H))
+    return w * h, out_fps(render)
+
+
+def _note_render_time(plan: dict, seconds: float, shots: int, wall: float) -> None:
+    import json
+    if seconds <= 0 or wall <= 0:
+        return
+    px, fps = _pixels(plan.get("render"))
+    f = _render_notes_file()
+    try:
+        notes = json.loads(f.read_text()) if f.exists() else []
+    except (OSError, ValueError):
+        notes = []
+    notes.append({"seconds": round(seconds, 2), "shots": shots, "wall": round(wall, 2), "px": px, "fps": fps,
+                  "gpu": "h264_nvenc" in analyze.h264_encoder()})
+    f.write_text(json.dumps(notes[-RENDER_NOTES:]))
+
+
+def render_estimate(seconds: float, shots: int, render: dict | None = None) -> dict:
+    """About how long rendering a video of `seconds` with `shots` shots takes on this computer, as
+    {"seconds", "low", "high", "basis", "renders"}. Scaled from the renders made here before (by length, pictures a
+    second and number of shots); before there are any, worked out from the graphics card and processor."""
+    import json
+    import statistics
+    px, fps = _pixels(render)
+    load = lambda s, n, p, f: s * (p * f) / (W * H * FPS) + 1.75 * n  # noqa: E731 - work: picture-seconds at 1080p30, plus each shot's setup (measured: a shot costs about as much as 1.75 s of picture)
+    gpu = "h264_nvenc" in analyze.h264_encoder()
+    try:
+        notes = json.loads(_render_notes_file().read_text())
+    except (OSError, ValueError):
+        notes = []
+    notes = [n for n in notes if n.get("gpu", gpu) == gpu and n.get("seconds", 0) > 0 and n.get("wall", 0) > 0]
+    work = load(seconds, shots, px, fps)
+    if notes:
+        rates = [max(0.2, n["wall"] - 4.0) / max(0.1, load(n["seconds"], n.get("shots", 0), n.get("px", W * H), n.get("fps", FPS))) for n in notes[-12:]]
+        rate = statistics.median(rates)
+        spread = 0.2 if len(rates) >= 3 else 0.35
+        basis = f"from your last {len(rates)} render{'s' if len(rates) != 1 else ''} on this computer"
+    else:
+        cores = os.cpu_count() or 4
+        rate = 0.2 if gpu else 0.37 / max(0.25, (cores / 8) ** 0.7)    # seconds of rendering per second of 1080p30 picture
+        spread = 0.5
+        basis = (f"a first guess for this computer ({'its NVIDIA graphics card encodes' if gpu else f'{cores} processor cores encode'}); "
+                 "it gets closer after each render")
+    est = max(3.0, rate * work + 4.0)
+    return {"seconds": round(est), "low": round(max(2.0, est * (1 - spread))), "high": round(est * (1 + spread)), "basis": basis,
+            "renders": len(notes)}
 
 
 def render_draft(plan: dict, progress: Progress = _noop) -> dict:

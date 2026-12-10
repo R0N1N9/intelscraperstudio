@@ -739,3 +739,19 @@ def test_capacity_rings_and_opening_only_listed_drives(journey):  # noqa: F811
     light = c.get("/api/storage/capacity?light=1").json()
     assert light["disks"][0]["path"] == cap["disks"][0]["path"] and light["disks"][0]["app"] == 0
     assert c.post("/api/storage/open", json={"path": "/definitely/not/a/drive"}).status_code == 400
+
+
+def test_render_estimate_learns_from_renders_made_here(journey):  # noqa: F811
+    import json
+    from iss import config, story
+    f = config.app_dir() / "render_times.json"
+    f.unlink(missing_ok=True)
+    first = story.render_estimate(60, 10)
+    assert first["renders"] == 0 and first["low"] < first["seconds"] < first["high"] and "first guess" in first["basis"]
+    f.write_text(json.dumps([{"seconds": 60, "shots": 10, "wall": 64, "px": 1920 * 1080, "fps": 30, "gpu": first["basis"].find("graphics") >= 0}] * 3))
+    learnt = story.render_estimate(60, 10)
+    assert learnt["renders"] == 3 and abs(learnt["seconds"] - 64) <= 2 and "last 3 renders" in learnt["basis"]
+    assert story.render_estimate(120, 10)["seconds"] > learnt["seconds"] and story.render_estimate(60, 40)["seconds"] > learnt["seconds"]
+    r = TestClient(server.app).post("/api/render/estimate", json={"seconds": 60, "shots": 10}).json()
+    assert r["seconds"] == learnt["seconds"]
+    f.unlink()

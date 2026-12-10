@@ -1533,7 +1533,7 @@ export function install(ctx) {
     const sc = sel && e.byId[sel.clip_id];
     v.innerHTML = `
       <div class="head"><div class="t"><span class="eyebrow"><a href="#editor">Video editor</a> · ${plural(e.segs.length, 'clip')} · ${fmtDur(total)}</span><h1>${esc(e.title)}</h1></div>
-        <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="ed-saved" id="edSaved" aria-live="polite"></span><a class="btn ghost" href="#stories" title="Back to Videos. Your changes are saved as you make them and are here when you come back.">Close</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''} <kbd>Ctrl Z</kbd></button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
+        <span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="ed-saved" id="edSaved" aria-live="polite"></span><a class="btn ghost" href="#stories" title="Back to Videos. Your changes are saved as you make them and are here when you come back.">Close</a><button class="btn" id="edUndo" ${e.hist.length ? '' : 'disabled'} title="Takes back the last change to the cut: a trim, a move, a shot added or removed, or a whole Extend or Regenerate">Undo${e.hist.length ? ` (${e.hist.length})` : ''} <kbd>Ctrl Z</kbd></button><button class="btn" id="edPreview" ${e.segs.length ? '' : 'disabled'} title="Renders ten seconds from the selected shot as the finished video would be, with the look, the words on the picture, the fades and the music. Nothing is saved.">Preview 10 seconds</button><span class="ed-eta dim" id="edEta" aria-live="polite"></span><button class="btn primary" id="edRender" ${e.segs.length ? '' : 'disabled'}>Render</button></span></div>
       <div class="ed-tools"><button class="btn sm primary" id="edPlayAll" ${e.segs.length ? '' : 'disabled'} title="Plays every shot in order as it is now, with the song, before you render. A preview: fades, the look and words on the picture show only in the rendered video.">▶ Play the whole edit</button><span class="dim" style="font-size:12.5px">This video:</span>
         <button class="btn sm key" id="edTouch" title="The same cut with a mood (a light colour grade), the clips matched to each other, and cinema bars. Nothing about the cuts or the music changes.">Touch up…</button>
         <button class="btn sm key" id="edFresh" title="A fresh cut of the saved video with the same song and look: the cuts retimed, more footage from around that time, or both. Shots go in the order they were filmed. The timeline here changes as you watch; nothing is written until you press Render.">Regenerate…</button>
@@ -1929,6 +1929,7 @@ export function install(ctx) {
     $('#edCam').onclick = (ev) => { e.camera_sound = !e.camera_sound; ev.target.setAttribute('aria-checked', e.camera_sound); };
     $('#edCard').onclick = (ev) => { e.photo_style = e.photo_style === 'full' ? 'card' : 'full'; ev.target.setAttribute('aria-checked', e.photo_style !== 'full'); };
     $('#edShutter').onclick = (ev) => { e.shutter = !e.shutter; ev.target.setAttribute('aria-checked', e.shutter); };
+    etaFill(e);
     $('#edRender').onclick = async (ev) => {
       ev.target.disabled = true;
       try {
@@ -1939,6 +1940,22 @@ export function install(ctx) {
     };
   }
 
+  // ---- about how long Render takes on this computer, beside the button: scaled from the renders made here before
+  const etaSay = (s) => (s < 55 ? `${Math.max(5, Math.round(s / 5) * 5)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+  async function etaFill(e) {
+    const el = $('#edEta');
+    if (!el || !e.segs.length) return;
+    const total = e.segs.reduce((a, s) => a + s.length, 0), key = `${total.toFixed(1)}|${e.segs.length}|${e.aspect || ''}|${e.fps || ''}`;
+    if (e.etaKey !== key) {
+      e.etaKey = key;
+      try { e.eta = await api('/render/estimate', { method: 'POST', body: { seconds: total, shots: e.segs.length, ...(e.aspect ? { aspect: e.aspect } : {}), ...(+e.fps ? { fps: +e.fps } : {}) } }); }
+      catch { e.eta = null; }
+    }
+    const r = e.eta, now = $('#edEta');
+    if (!now || !r) return;
+    now.textContent = `≈ ${etaSay(r.seconds)} to render`;
+    now.title = `About ${etaSay(r.seconds)} (between ${etaSay(r.low)} and ${etaSay(r.high)}) for ${fmtDur(total)} of video in ${plural(e.segs.length, 'shot')}: ${r.basis}. Each shot adds set-up time, so many quick cuts take longer than a few long shots.`;
+  }
   // ---------------------------------------------------------------- script, subtitles, voiceover
   const TONE_NAMES = { documentary: 'Documentary: calm and observational', vlog: 'Vlog: warm and first person', poetic: 'Poetic: spare and reflective', informative: 'Informative: clear and factual' };
   const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
