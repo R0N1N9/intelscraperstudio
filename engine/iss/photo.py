@@ -25,7 +25,37 @@ PREVIEW = 1600
 CROPS = {"original": None, "4:5": 4 / 5, "1:1": 1.0, "16:9": 16 / 9, "9:16": 9 / 16, "3:2": 3 / 2}
 SIZES = {"full": None, "instagram": 1080, "web": 2048, "small": 1280}
 DEFAULT_EDIT = {"auto": True, "exposure": 0.0, "contrast": 0.0, "saturation": 0.0, "warmth": 0.0,
-                "bw": False, "crop": "original", "straighten": 0.0, "denoise": 0.0}
+                "bw": False, "crop": "original", "straighten": 0.0, "denoise": 0.0, "grade": "none", "grade_amount": 0.8}
+# Colour grades, by mood or by setting. Each is a few plain moves: exposure, warmth, an S-curve for contrast, colour
+# pushed into the shadows and into the highlights, saturation, faded blacks and a vignette. Tints are blue, green, red.
+GRADES = {
+    "natural": {"name": "Natural", "for": "mood", "about": "True to life with a little more depth: a touch of contrast and colour.",
+                "p": {"con": 0.15, "sat": 1.06}},
+    "moody": {"name": "Moody", "for": "mood", "about": "Deep shadows, muted colour and a cool tone, darker at the edges.",
+              "p": {"exp": -0.12, "con": 0.32, "sat": 0.72, "warm": -0.15, "sh": (0.04, 0.01, -0.01), "vig": 0.35}},
+    "cinematic": {"name": "Teal & orange", "for": "mood", "about": "The film look: teal in the shadows, warm skin and highlights.",
+                  "p": {"con": 0.22, "sat": 1.05, "sh": (0.06, 0.03, -0.03), "hi": (-0.04, 0.01, 0.05), "vig": 0.2}},
+    "film": {"name": "Film fade", "for": "mood", "about": "Lifted blacks, soft contrast and gentle warmth, like a print.",
+             "p": {"con": -0.12, "sat": 0.85, "warm": 0.1, "fade": 0.08, "hi": (-0.01, 0.0, 0.02)}},
+    "vintage": {"name": "Warm vintage", "for": "mood", "about": "Faded, warm and a little yellow, with soft edges.",
+                "p": {"sat": 0.8, "warm": 0.3, "fade": 0.06, "sh": (-0.02, 0.02, 0.04), "vig": 0.25}},
+    "bright": {"name": "Bright & airy", "for": "mood", "about": "Light and clean: lifted shadows, soft contrast, pastel colour.",
+               "p": {"exp": 0.15, "con": -0.12, "sat": 0.9, "fade": 0.04, "warm": 0.05}},
+    "bw": {"name": "Black & white", "for": "mood", "about": "Rich monochrome with deep blacks and bright whites.",
+           "p": {"bw": True, "con": 0.35}},
+    "golden": {"name": "Golden hour", "for": "setting", "about": "Warm, glowing light for sunrise and sunset.",
+               "p": {"con": 0.1, "sat": 1.1, "warm": 0.35, "sh": (0.0, 0.01, 0.03), "hi": (-0.03, 0.02, 0.06)}},
+    "alpine": {"name": "Crisp alpine", "for": "setting", "about": "Mountains and snow: clear cool air, crisp blues and whites.",
+               "p": {"con": 0.2, "sat": 1.12, "warm": -0.2, "hi": (0.02, 0.0, -0.01)}},
+    "coastal": {"name": "Coastal", "for": "setting", "about": "Beaches and sea: bright, airy, aqua water.",
+                "p": {"exp": 0.08, "con": 0.05, "sat": 1.08, "warm": -0.05, "fade": 0.03, "sh": (0.03, 0.03, -0.01)}},
+    "forest": {"name": "Forest", "for": "setting", "about": "Woods and trails: deep greens and earthy shadows.",
+               "p": {"con": 0.18, "warm": 0.05, "sh": (-0.01, 0.03, 0.01), "vig": 0.2}},
+    "desert": {"name": "Desert", "for": "setting", "about": "Sand and canyons: warm terracotta under a dusty sky.",
+               "p": {"con": 0.12, "sat": 1.05, "warm": 0.3, "fade": 0.03, "hi": (-0.02, 0.01, 0.03)}},
+    "night": {"name": "Night city", "for": "setting", "about": "City lights: cool blue shadows and colour that pops.",
+              "p": {"con": 0.25, "sat": 1.15, "warm": -0.1, "sh": (0.07, 0.02, -0.02)}},
+}
 GRAIN_OK = 1.6       # noise_level() above this is grain you can see at full size
 STOCK_MIN_MP = 4.0  # the smallest picture the large stock libraries take
 
@@ -154,7 +184,45 @@ def clean_edit(e: dict | None) -> dict:
             out[k] = e[k]
     if (e or {}).get("crop") in CROPS:
         out["crop"] = e["crop"]
+    if (e or {}).get("grade") in GRADES:
+        out["grade"] = e["grade"]
+    try:
+        out["grade_amount"] = round(float(np.clip(float((e or {}).get("grade_amount", 0.8)), 0, 1)), 2)
+    except (TypeError, ValueError):
+        pass
     return out
+
+
+def _grade(f: np.ndarray, key: str, k: float) -> np.ndarray:
+    """One of GRADES on a picture (0..1, blue-green-red), at strength k (0..1)."""
+    p = GRADES[key]["p"]
+    o = f.copy()
+    if p.get("exp"):
+        o = o * 2 ** p["exp"]
+    if p.get("warm"):
+        o = o * np.array([1 - 0.1 * p["warm"], 1.0, 1 + 0.1 * p["warm"]], np.float32)
+    o = np.clip(o, 0, 1)
+    if p.get("con"):
+        s = 0.5 - 0.5 * np.cos(np.pi * o)          # an S-curve that keeps black and white where they are
+        o = np.clip(o + p["con"] * 1.5 * (s - o), 0, 1)
+    luma = (o @ np.array([0.114, 0.587, 0.299], np.float32))[..., None]
+    if p.get("sh"):
+        o = o + (1 - luma) ** 2 * np.array(p["sh"], np.float32)
+    if p.get("hi"):
+        o = o + luma ** 2 * np.array(p["hi"], np.float32)
+    o = _saturate(np.clip(o, 0, 1), 0 if p.get("bw") else p.get("sat", 1.0))
+    if p.get("fade"):
+        o = p["fade"] + o * (1 - p["fade"])
+    if p.get("vig"):
+        h, w = o.shape[:2]
+        y, x = np.ogrid[:h, :w]
+        r = ((x - w / 2) / (w / 2)) ** 2 + ((y - h / 2) / (h / 2)) ** 2
+        o = o * (1 - p["vig"] * np.clip((r - 0.35) / 1.65, 0, 1))[..., None].astype(np.float32)
+    return np.clip(f + (o - f) * k, 0, 1)
+
+
+def grades() -> list[dict]:
+    return [{"key": k, "name": g["name"], "for": g["for"], "about": g["about"]} for k, g in GRADES.items()]
 
 
 def _auto(f: np.ndarray) -> np.ndarray:
@@ -249,6 +317,8 @@ def apply_edit(img: np.ndarray, edit: dict) -> np.ndarray:
         f = _saturate(f, 0)
     elif e["saturation"]:
         f = _saturate(f, 1 + e["saturation"] * 0.8)
+    if e["grade"] in GRADES and e["grade_amount"] > 0:
+        f = _grade(f, e["grade"], e["grade_amount"])
     out = (f * 255 + 0.5).astype(np.uint8)
     if e["auto"]:  # light sharpening for screens
         out = cv2.addWeighted(out, 1.18, cv2.GaussianBlur(out, (0, 0), 1.2), -0.18, 0)
@@ -352,9 +422,16 @@ def touch_up(clip_id: int, save: bool = True) -> dict:
         raise ValueError("This photo has not been analyzed yet")
     e, did = suggest(c)
     if save:
-        with db.session() as con:
-            con.execute("UPDATE clips SET edit=? WHERE id=?", (db.dumps(e), clip_id))
+        _keep_edit(clip_id, e)
     return {"id": clip_id, "edit": e, "changes": did, "stock": stock_report(c, e)}
+
+
+def _keep_edit(clip_id: int, e: dict) -> None:
+    """Save an edit on a photo and on the other file of its RAW + JPEG pair."""
+    from . import series
+    with db.session() as con:
+        for cid in series.with_twins([clip_id]):
+            con.execute("UPDATE clips SET edit=? WHERE id=?", (db.dumps(e), cid))
 
 
 def touch_up_keepers(shoot_id: int | None = None, progress=lambda *a: None) -> dict:
@@ -404,9 +481,90 @@ def preview_jpeg(clip_id: int, edit: dict | None = None) -> bytes:
 def save_edit(clip_id: int, edit: dict) -> dict:
     _clip(clip_id)
     e = clean_edit(edit)
-    with db.session() as con:
-        con.execute("UPDATE clips SET edit=? WHERE id=?", (db.dumps(e), clip_id))
+    _keep_edit(clip_id, e)
     return e
+
+
+CHANGE_SIDE = 900
+CHANGE_FULL = 22.0     # a change this large (in Lab units) shows at full strength
+
+
+def changes(clip_id: int, edit: dict | None = None) -> tuple[bytes, dict]:
+    """Where an edit changed the picture: a dimmed black-and-white copy of the result with the changes painted
+    over it, orange where it was brightened, blue where it was darkened and violet where only the colour moved.
+    With it, how much of the picture each covers."""
+    c = _clip(clip_id)
+    src = c.get("proxy")
+    if not src or not Path(src).exists():
+        raise ValueError("This photo has no preview yet")
+    img = _preview_source(src, Path(src).stat().st_mtime)
+    s = CHANGE_SIDE / max(img.shape[:2])
+    if s < 1:
+        img = cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
+    e = clean_edit(edit if edit is not None else c.get("edit"))
+    before = crop_to(straighten(img, e["straighten"]), e["crop"])
+    after = apply_edit(img, e)
+    if after.shape != before.shape:
+        after = cv2.resize(after, (before.shape[1], before.shape[0]))
+    la, lb = (cv2.cvtColor(x, cv2.COLOR_BGR2LAB).astype(np.float32) for x in (after, before))
+    la[..., 0] *= 100 / 255
+    lb[..., 0] *= 100 / 255
+    dl = cv2.GaussianBlur(la[..., 0] - lb[..., 0], (0, 0), 3)
+    dc = cv2.GaussianBlur(np.hypot(la[..., 1] - lb[..., 1], la[..., 2] - lb[..., 2]), (0, 0), 3)
+    gray = cv2.cvtColor(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR).astype(np.float32) * 0.38
+    up = np.clip(dl / CHANGE_FULL, 0, 1)[..., None]
+    down = np.clip(-dl / CHANGE_FULL, 0, 1)[..., None]
+    hue = np.clip((dc - np.abs(dl)) / CHANGE_FULL, 0, 1)[..., None]
+    out = gray
+    for amt, col in ((hue, (239, 135, 152)), (down, (237, 140, 51)), (up, (36, 102, 231))):   # violet, blue, orange (BGR)
+        out = out * (1 - 0.85 * amt) + np.array(col, np.float32) * 0.85 * amt
+    seen = 4.0   # smaller changes than this are not counted
+    n = dl.size
+    summary = {"brighter": round(float((dl > seen).sum()) / n, 3), "darker": round(float((dl < -seen).sum()) / n, 3),
+               "colour": round(float(((dc > seen) & (np.abs(dl) <= seen)).sum()) / n, 3),
+               "untouched": round(float(((np.abs(dl) <= seen) & (dc <= seen)).sum()) / n, 3),
+               "cropped": before.shape[:2] != img.shape[:2]}
+    return cv2.imencode(".jpg", out.astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 86])[1].tobytes(), summary
+
+
+def touchup_list(shoot_id: int | None = None, limit: int = 300) -> list[dict]:
+    """Photos worth a touch-up, best first: good or kept photos you have not edited, with something to fix
+    (a tilted horizon, dark, clipped highlights, grain at high ISO, a colour cast it cannot measure is left out)."""
+    from . import series
+    w, a = ("AND shoot_id=?", (shoot_id,)) if shoot_id else ("", ())
+    with db.session() as con:
+        rows = db.rows(con.execute(f"SELECT id, path, src_name, camera, recorded_at, score, verdict, user_verdict, metrics, meta, "
+                                   f"edit, thumb, set_id, shoot_id FROM clips WHERE kind='photo' AND status='analyzed' "
+                                   f"AND trashed_at IS NULL {w}", a))
+    pair = series.twins(rows)
+    out = []
+    for r in rows:
+        if r["id"] in pair and series.fmt(r["path"]) == "raw":
+            continue   # a pair is listed once
+        if (r["user_verdict"] or r["verdict"]) == "reject" or (r["set_id"] and r["set_id"] != r["id"]):
+            continue
+        if r["edit"] and clean_edit(r["edit"]) != DEFAULT_EDIT:
+            continue   # already edited
+        m, iso = r["metrics"] or {}, (r["meta"] or {}).get("iso")
+        why = []
+        tilt = m.get("tilt")
+        if isinstance(tilt, (int, float)) and compose.TILT_OK < abs(tilt) <= compose.TILT_MAX:
+            why.append(f"Horizon {abs(tilt):.1f}° off level")
+        if (m.get("brightness") or 0.5) < 0.3 and (m.get("light") or 100) < 75:
+            why.append("Dark: can be brightened")
+        elif (m.get("clipped_highlights") or 0) > 0.03:
+            why.append("Bright parts are close to white")
+        elif (m.get("light") or 100) < 70:
+            why.append("Flat or uneven light")
+        if isinstance(iso, int) and iso >= 3200:
+            why.append(f"Grain from ISO {iso}")
+        if why:
+            out.append({"id": r["id"], "name": r["src_name"], "camera": r["camera"], "at": r["recorded_at"],
+                        "score": r["score"], "keeper": (r["user_verdict"] or r["verdict"]) == "keep", "why": why,
+                        "thumb": bool(r["thumb"]), "twin": pair.get(r["id"]), "shoot_id": r["shoot_id"],
+                        "device": media.device_kind(r["camera"])})
+    out.sort(key=lambda x: (not x["keeper"], -(x["score"] or 0)))
+    return out[:limit]
 
 
 def _export_dir(c: dict) -> Path:

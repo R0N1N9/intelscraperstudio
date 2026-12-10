@@ -5,6 +5,9 @@ own. First the photos you tick are *moved* into a "To delete" folder on the same
 back where it was. Only from that folder, and only when you confirm, are they deleted for good.
 
 A photo is never offered here if you marked it Keep, exported it, or used it in a video.
+
+A RAW + JPEG pair is one photo: both files move together and are deleted together, and if either one is kept,
+exported or used, neither is offered. A JPEG that is only "similar" to its own RAW is not a weak photo.
 """
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import config, db
+from . import config, db, series
 
 HOLD = "To delete - intelscraperstudio"  # scans skip this folder, so nothing in it is indexed again
 CONFIRM = "DELETE"
@@ -60,34 +63,56 @@ def _row(c: dict) -> dict:
             "held_at": c["trashed_at"], "from": (c["trash_from"] or {}).get("path")}
 
 
-def overview(shoot_id: int | None = None) -> dict:
-    """What could go (and why), and what is waiting in the To delete folder."""
+def _spared(c: dict, used: set[int]) -> str | None:
+    if c["user_verdict"] == "keep":
+        return "kept"
+    if c["exported"]:
+        return "exported"
+    if c["id"] in used:
+        return "in_video"
+    if not c["path"] or not Path(c["path"]).exists():
+        return "missing"  # its drive is not plugged in
+    return None
+
+
+def overview(shoot_id: int | None = None, extra: dict[int, str] | None = None) -> dict:
+    """What could go (and why), and what is waiting in the To delete folder. `extra` adds photos found weak
+    elsewhere (the duds of an interval shoot), each with why."""
     where, args = ("AND shoot_id=?", (shoot_id,)) if shoot_id else ("", ())
     with db.session() as con:
         cs = db.rows(con.execute(f"SELECT {_FIELDS} FROM clips WHERE kind='photo' AND status='analyzed' {where} "
                                  "ORDER BY recorded_at, id", args))
         used = _used_in_videos(con)
         names = dict(con.execute("SELECT id, src_name FROM clips WHERE kind='photo'").fetchall())
+    pair = series.twins(cs)
+    by_id = {c["id"]: c for c in cs}
+    extra = extra or {}
     out, held, spared = [], [], {"kept": 0, "exported": 0, "in_video": 0, "missing": 0}
     for c in cs:
         if c["trashed_at"]:
             held.append(_row(c))
             continue
-        weak = c["user_verdict"] == "reject" or c["verdict"] == "reject" or c["similar_to"] is not None
+        tw = by_id.get(pair.get(c["id"])) if pair.get(c["id"]) else None
+        if tw and c["similar_to"] == tw["id"] and c["user_verdict"] != "reject" and c["id"] not in extra \
+                and not (c["verdict"] == "reject" and c["score"] is not None and c["score"] <= 40):
+            continue   # "similar" only to its own RAW or JPEG: the same photo, not a weaker one
+        weak = c["user_verdict"] == "reject" or c["verdict"] == "reject" or c["similar_to"] is not None or c["id"] in extra
         if not weak:
             continue
-        if c["user_verdict"] == "keep":
-            spared["kept"] += 1
-        elif c["exported"]:
-            spared["exported"] += 1
-        elif c["id"] in used:
-            spared["in_video"] += 1
-        elif not c["path"] or not Path(c["path"]).exists():
-            spared["missing"] += 1  # its drive is not plugged in
-        else:
-            r = _row(c)
-            r["pick_name"] = names.get(c["similar_to"]) if c["similar_to"] else None
-            out.append(r)
+        if tw and tw["id"] < c["id"] and any(r["id"] == tw["id"] for r in out):
+            continue   # the pair is already listed, by its other file
+        why = _spared(c, used) or (_spared(tw, used) if tw and not tw["trashed_at"] else None)
+        if why:
+            spared[why] += 1
+            continue
+        r = _row(c)
+        if c["id"] in extra:
+            r["group"], r["why"] = "interval", extra[c["id"]]
+        r["pick_name"] = names.get(c["similar_to"]) if c["similar_to"] else None
+        if tw and not tw["trashed_at"]:
+            r["twin"] = {"id": tw["id"], "name": tw["src_name"], "bytes": _size(tw)}
+            r["bytes"] += r["twin"]["bytes"]
+        out.append(r)
     folders = sorted({str(_hold_root(Path(h["path"]))) for h in held if _hold_root(Path(h["path"]))})
     return {"candidates": out, "held": held, "spared": spared, "folders": folders, "confirm": CONFIRM,
             "bytes": sum(r["bytes"] for r in out), "held_bytes": sum(r["bytes"] for r in held)}
@@ -135,14 +160,26 @@ def _clips(ids: list[int]) -> list[dict]:
                                    [int(i) for i in ids]))
 
 
-def hold(ids: list[int], progress: Progress = lambda *a: None) -> dict:
-    """Move photos into the To delete folder on their own drive. Nothing is deleted; each can be put back."""
-    allowed = {r["id"] for r in overview()["candidates"]}
-    cs = [c for c in _clips(ids) if c["id"] in allowed]
+def hold(ids: list[int], progress: Progress = lambda *a: None, extra: dict[int, str] | None = None) -> dict:
+    """Move photos into the To delete folder on their own drive. Nothing is deleted; each can be put back.
+    The other file of a RAW + JPEG pair goes with it."""
+    cands = overview(extra=extra)["candidates"]
+    allowed = {r["id"] for r in cands} | {r["twin"]["id"] for r in cands if r.get("twin")}
+    twin_of = {r["id"]: r["twin"]["id"] for r in cands if r.get("twin")}
+    twin_of.update({v: k for k, v in list(twin_of.items())})
+    if extra:   # a dud's twin goes for the same reason
+        extra = {**extra, **{twin_of[k]: v for k, v in extra.items() if k in twin_of and twin_of[k] not in extra}}
+    want = []
+    for i in ids:
+        for x in (int(i), twin_of.get(int(i))):
+            if x is not None and x not in want:
+                want.append(x)
+    cs = [c for c in _clips(want) if c["id"] in allowed]
+    ids = want
     moved, failed = 0, []
     for i, c in enumerate(cs):
         progress(i, len(cs), f"Moving {c['src_name']}")
-        group, why = _why(c)
+        group, why = ("interval", extra[c["id"]]) if extra and c["id"] in extra else _why(c)
         was = {"path": c["path"], "backup": None, "user_verdict": c["user_verdict"], "group": group, "why": why}
         try:
             p = Path(c["path"])
@@ -166,9 +203,9 @@ def hold(ids: list[int], progress: Progress = lambda *a: None) -> dict:
 
 
 def restore(ids: list[int]) -> dict:
-    """Put held photos back exactly where they were."""
+    """Put held photos back exactly where they were, both files of a pair."""
     back, failed = 0, []
-    for c in _clips(ids):
+    for c in _clips(series.with_twins(ids)):
         if not c["trashed_at"]:
             continue
         was = c["trash_from"] or {}
@@ -208,7 +245,7 @@ def purge(ids: list[int], confirm: str, progress: Progress = lambda *a: None) ->
     """Delete held photos for good. Only files inside a To delete folder are ever removed."""
     if confirm != CONFIRM:
         raise ValueError(f"Type {CONFIRM} to delete these photos for good")
-    cs = [c for c in _clips(ids) if c["trashed_at"]]
+    cs = [c for c in _clips(series.with_twins(ids)) if c["trashed_at"]]   # a pair is deleted together
     gone, freed, failed = 0, 0, []
     for i, c in enumerate(cs):
         progress(i, len(cs), f"Deleting {c['src_name']}")

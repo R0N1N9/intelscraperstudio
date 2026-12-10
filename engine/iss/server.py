@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import cuts as cuts_lib
-from . import __version__, analyze, brief, cleanup, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -1650,7 +1650,8 @@ def set_verdict(cid: int, body: VerdictIn):
     if body.verdict not in ("keep", "reject", None):
         raise HTTPException(400, "verdict must be keep, reject or null")
     with db.session() as con:
-        con.execute("UPDATE clips SET user_verdict=? WHERE id=?", (body.verdict, cid))
+        for x in series.with_twins([cid]):   # both files of a RAW + JPEG pair
+            con.execute("UPDATE clips SET user_verdict=? WHERE id=?", (body.verdict, x))
     return {"ok": True}
 
 
@@ -1664,7 +1665,7 @@ def set_verdicts(body: VerdictsIn):
     """Keep or reject many clips or photos at once."""
     if body.verdict not in ("keep", "reject", None):
         raise HTTPException(400, "verdict must be keep, reject or null")
-    ids = list(dict.fromkeys(body.ids))[:20000]
+    ids = series.with_twins(list(dict.fromkeys(body.ids))[:20000])   # both files of a RAW + JPEG pair
     with db.session() as con:
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
@@ -3222,16 +3223,70 @@ def site_preview(rel: str = ""):
 @app.get("/api/photos/{cid}/preview")
 def photo_preview(cid: int, auto: bool | None = None, exposure: float | None = None, contrast: float | None = None,
                   saturation: float | None = None, warmth: float | None = None, bw: bool | None = None,
-                  crop: str | None = None, straighten: float | None = None, denoise: float | None = None):
+                  crop: str | None = None, straighten: float | None = None, denoise: float | None = None,
+                  grade: str | None = None, grade_amount: float | None = None):
     """The photo at screen size. With no settings given, the saved edit is shown."""
     given = {k: v for k, v in dict(auto=auto, exposure=exposure, contrast=contrast, saturation=saturation,
                                    warmth=warmth, bw=bw, crop=crop, straighten=straighten,
-                                   denoise=denoise).items() if v is not None}
+                                   denoise=denoise, grade=grade, grade_amount=grade_amount).items() if v is not None}
     try:
         data = photo.preview_jpeg(cid, given or None)
     except ValueError as e:
         raise HTTPException(404, str(e))
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/photos/{cid}/changes")
+def photo_changes(cid: int, auto: bool | None = None, exposure: float | None = None, contrast: float | None = None,
+                  saturation: float | None = None, warmth: float | None = None, bw: bool | None = None,
+                  crop: str | None = None, straighten: float | None = None, denoise: float | None = None,
+                  grade: str | None = None, grade_amount: float | None = None, info: bool = False):
+    """Where the edit changed the picture: an image (orange brighter, blue darker, violet colour), or with info,
+    how much of the picture each covers."""
+    given = {k: v for k, v in dict(auto=auto, exposure=exposure, contrast=contrast, saturation=saturation,
+                                   warmth=warmth, bw=bw, crop=crop, straighten=straighten,
+                                   denoise=denoise, grade=grade, grade_amount=grade_amount).items() if v is not None}
+    try:
+        data, summary = photo.changes(cid, given or None)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    if info:
+        return summary
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/photos/grades")
+def photo_grades():
+    """The colour grades, by mood and by setting."""
+    return {"grades": photo.grades()}
+
+
+@app.get("/api/photos/touchups")
+def photo_touchups(shoot: int | None = None):
+    """Photos worth a touch-up: good ones, not edited yet, with something to fix."""
+    return {"photos": photo.touchup_list(shoot)}
+
+
+@app.get("/api/photos/series")
+def photo_series(shoot: int | None = None):
+    """Interval shoots: long runs of frames at a steady beat, with their duds and best frames."""
+    return {"series": series.find_series(shoot)}
+
+
+class SeriesHoldIn(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/photos/series/hold")
+def photo_series_hold(body: SeriesHoldIn):
+    """Move duds of interval shoots (and the other file of each RAW + JPEG pair) to the To delete folder.
+    Only frames found to be duds can go this way; everything can be put back from Clean up."""
+    duds = {f["id"]: f["dud"] for s in series.find_series() for f in s["frames"] if f["dud"]}
+    ids = [i for i in body.ids if i in duds]
+    if not ids:
+        raise HTTPException(400, "None of those are duds of an interval shoot")
+    return jobs.submit("cleanup", f"Moving {len(ids)} duds to the To delete folder",
+                       lambda p: cleanup.hold(ids, p, extra=duds))
 
 
 class EditIn(BaseModel):
@@ -3244,6 +3299,8 @@ class EditIn(BaseModel):
     crop: str = "original"
     straighten: float = 0
     denoise: float = 0
+    grade: str = "none"
+    grade_amount: float = 0.8
 
 
 @app.put("/api/photos/{cid}/edit")
@@ -3430,6 +3487,11 @@ def photo_library(shoot: int | None = None, genre: str | None = None, place: str
         c["near"], c["near_estimated"], c["near_at"] = n.get("near"), n.get("estimated", False), [n["lat"], n["lon"]] if n else None
         c["device"] = (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))
         c["ext"] = Path(c.get("src_name") or "").suffix.lower().lstrip(".")
+    with db.session() as con:   # RAW + JPEG pairs: the other file of each
+        pair = series.twins(db.rows(con.execute("SELECT id, path FROM clips WHERE kind='photo'")))
+    for c in out:
+        c["twin"] = pair.get(c["id"])
+        c["fmt"] = "pair" if c["twin"] else series.fmt(c.get("src_name"))
     return {"photos": out, "total": len(rows)}
 
 
