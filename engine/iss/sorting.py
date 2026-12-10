@@ -35,8 +35,12 @@ GENRES = {
     "aerial": ["an aerial photograph taken from a drone", "a top-down drone photo of the ground", "an aerial view from above"],
     "night sky": ["a night sky photograph with stars", "the milky way over a landscape", "an astrophotography photo",
                   "a photo of the aurora borealis", "star trails in the night sky"],
-    "macro": ["a macro photograph", "an extreme close-up of an insect", "a close-up macro photo of a flower",
-              "a macro photo of a spider"],
+    "macro": ["a macro photograph", "an extreme close-up of an insect", "a macro photo of a spider",
+              "an extreme close-up of water droplets"],
+    "floral": ["a photo of flowers", "a close-up photo of a flower", "a field of wildflowers", "a bouquet of flowers",
+               "a photo of blossoms on a tree", "a flower garden in bloom"],
+    "still life": ["a still life photograph of objects on a table", "a product photo of an object", "a still life of fruit in a bowl",
+                   "a flat lay photo of objects from above", "a photo of a cup of coffee on a table", "a photo of a vintage camera on a desk"],
     "food": ["a photo of food", "a plated dish in a restaurant", "a photo of a dessert", "a photo of breakfast on a table"],
 }
 # People in the picture, whatever its genre: a street scene, a friend in front of a view, a portrait.
@@ -51,9 +55,9 @@ INTEREST = (["a striking photo with a clear, interesting subject", "a dramatic, 
              "an award-winning photograph", "a photo of a rare, unusual moment"],
             ["a dull snapshot of nothing in particular", "a boring, ordinary photo", "a cluttered photo with no clear subject",
              "an accidental photo"])
-VERSION = 3             # raise when sorting learns something new, so the photos already sorted are sorted again once
+VERSION = 4             # raise when sorting learns something new, so the photos already sorted are sorted again once
 GENRE_NAMES = {"landscape": "Landscape", "portrait": "Portraits", "street": "Street", "wildlife": "Wildlife",
-               "architecture": "Architecture", "aerial": "Aerial", "night sky": "Night sky", "macro": "Macro",
+               "architecture": "Architecture", "aerial": "Aerial", "night sky": "Night sky", "macro": "Macro", "floral": "Floral", "still life": "Still life",
                "food": "Food", "other": "Other"}
 MIN_CONFIDENCE = 0.25  # below this the photo goes to "other" rather than a guess
 AESTHETIC = Path(__file__).with_name("data") / "aesthetic_vit_b32.npy"
