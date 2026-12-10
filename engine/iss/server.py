@@ -3255,6 +3255,23 @@ def photo_changes(cid: int, auto: bool | None = None, exposure: float | None = N
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/photos/{cid}/info")
+def photo_info(cid: int):
+    """One photo for the editor: its scores, its edit, its device and the other file of its RAW + JPEG pair."""
+    rows = _photo_rows("id=?", (cid,))
+    if not rows:
+        raise HTTPException(404, "No such photo")
+    c = rows[0]
+    c["device"] = (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c.get("camera")))
+    c["ext"] = Path(c.get("src_name") or "").suffix.lower().lstrip(".")
+    tw = series.twin_of(cid)
+    with db.session() as con:
+        c["twin_name"] = con.execute("SELECT src_name FROM clips WHERE id=?", (tw,)).fetchone()[0] if tw else None
+    c["twin"], c["fmt"] = tw, "pair" if tw else series.fmt(c.get("src_name"))
+    c["edit"] = photo.clean_edit(c.get("edit")) if c.get("edit") else None
+    return c
+
+
 @app.get("/api/photos/grades")
 def photo_grades():
     """The colour grades, by mood and by setting."""

@@ -375,12 +375,34 @@ export function install(ctx) {
     try {
       const res = await api('/find?' + p);
       if (mine !== asked) return;   // a newer choice was made while this one was on its way
+      res.all = res.items;
       f.res = res; f.page = 0;
+      byDevice();
       f.picked = new Set(f.res.items.filter((i) => i.usable).map((i) => i.id));  // what a video can use, to start with
     } catch (e) { if (mine !== asked) return; toast(e.message); }
     f.busy = false;
     draw();
   }
+
+  // What was found, from one kind of device: a dedicated camera unless you choose otherwise (when the search found
+  // camera footage and something else too). Drone, phone and action-camera footage is one click away.
+  const DK = [['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']];
+  function byDevice() {
+    const r = f.res;
+    if (!r?.all) return;
+    const has = new Set(r.all.map((i) => i.device || 'camera'));
+    let k = f.dk === undefined ? (has.has('camera') && has.size > 1 ? 'camera' : '') : f.dk;
+    if (k && !has.has(k)) k = '';
+    r.dkNow = k;
+    r.items = k ? r.all.filter((i) => (i.device || 'camera') === k) : r.all;
+  }
+  const dkChips = (r) => {
+    if (!r?.all) return '';
+    const n = (k) => r.all.filter((i) => (i.device || 'camera') === k).length;
+    const kinds = DK.filter(([k]) => n(k));
+    if (kinds.length < 2) return '';
+    return `<div class="scenes" id="fdDk" role="group" aria-label="Which device"><span class="dim" style="font-size:12px">From</span>${kinds.map(([k, l]) => `<button class="chip ${r.dkNow === k ? 'on' : ''}" data-dk="${k}" aria-pressed="${r.dkNow === k}">${l} <b>${n(k)}</b></button>`).join('')}<button class="chip ${r.dkNow ? '' : 'on'}" data-dk="" aria-pressed="${!r.dkNow}">Every device <b>${r.all.length}</b></button></div>`;
+  };
 
   function drawResults() {
     const r = f.res, el = $('#fdResults');
@@ -423,6 +445,7 @@ export function install(ctx) {
         <div class="head" style="align-items:center"><div class="t"><span class="eyebrow">Found</span><h2>${esc(r.title)}</h2>
           <span class="muted" style="font-size:13px">${plural(r.videos, 'video clip')} · ${plural(r.photos, 'photo')} · from ${plural(r.shoots, 'shoot')}${r.total > r.items.length ? ` · showing the first ${r.items.length}` : ''}</span></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">${Object.entries(r.by_device).map(([d, n]) => `<span class="chip">${esc(d)} <b>${n}</b></span>`).join('')}</div></div>
+        ${dkChips(r)}
         ${r.notes.map((n) => `<div class="ai-note">${ICON.spark}<span>${esc(n)}${/not been looked at/.test(n) ? ' <button class="btn sm" id="fdIndex">Look at them now</button>' : ''}</span></div>`).join('')}
         <div data-jobs="lookover vision" hidden></div>
       </div>
@@ -527,6 +550,7 @@ export function install(ctx) {
     const set = (ids) => { keep(); f.picked = new Set(ids); drawResults(); };
     $('#fdAll').onclick = () => set(r.items.filter((i) => i.usable).map((i) => i.id));
     $('#fdNone').onclick = () => set([]);
+    $$('[data-dk]', el).forEach((b) => (b.onclick = () => { f.dk = b.dataset.dk; byDevice(); f.page = 0; f.picked = new Set(f.res.items.filter((i) => i.usable).map((i) => i.id)); drawResults(); }));
     // Of pictures that look alike (the same subject against the same background), only one: the app's pick, from the
     // middle of the set and well composed (if that one is not among them, the best-scored of those that are).
     const oneEach = (items) => { const seen = new Set(); return [...items].sort((x, y) => (y.alike_pick ? 1 : 0) - (x.alike_pick ? 1 : 0) || (y.score || 0) - (x.score || 0)).filter((i) => { if (i.alike == null) return true; if (seen.has(i.alike)) return false; seen.add(i.alike); return true; }); };

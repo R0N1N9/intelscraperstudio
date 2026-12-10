@@ -77,13 +77,14 @@ function navCount(view, total, what = 'item') {
 window.navCount = navCount;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'cleanup', 'stories', 'recommended', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'touchups', 'intervals', 'photoedit', 'cleanup', 'stories', 'recommended', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 // The new menu: five sections, each holding the screens it replaced as tabs. The classic menu lists every screen.
 const GROUPS = [
-  { name: 'Library', views: [['studio', 'Overview'], ['review', 'Review clips'], ['photos', 'Photos']], also: ['cleanup'] },
+  { name: 'Library', views: [['studio', 'Overview'], ['review', 'Review clips']] },
   { name: 'Music', views: [['music', 'Songs & playlists']] },
   { name: 'Make', views: [['find', 'Find & build'], ['plan', 'Plan with Claude'], ['tribute', 'A person'], ['roll', 'A-roll & B-roll']] },
   { name: 'Videos', views: [['stories', 'All videos'], ['recommended', 'Recommended'], ['editor', 'Editor']], also: ['script'] },
+  { name: 'Photos', views: [['photos', 'All photos'], ['touchups', 'Touch-ups'], ['intervals', 'Interval shoots'], ['photoedit', 'Editor']], also: ['cleanup'] },
   { name: 'Publish', views: [['approve', 'Approve posts'], ['blog', 'Blog & portfolio'], ['schedule', 'Schedule']] },
 ];
 function drawLayout(view) {
@@ -1364,10 +1365,32 @@ addEventListener('keydown', (e) => {
 });
 
 // ------------------------------------------------------------ photos
-const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original', straighten: 0, denoise: 0 };
+const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original', straighten: 0, denoise: 0, grade: 'none', grade_amount: 0.8 };
 const CROPS = [['original', 'Original'], ['4:5', '4:5 Instagram portrait'], ['1:1', '1:1 square'], ['3:2', '3:2'], ['16:9', '16:9 wide'], ['9:16', '9:16 story']];
+// RAW + JPEG: a camera set to both writes two files for each press. They are one photo (an edit, a Keep or a delete
+// reaches both), shown once by its JPEG unless you ask for every file.
+const RAW_EXT = new Set(['arw', 'dng', 'cr2', 'cr3', 'nef', 'raf', 'rw2', 'orf', 'srw', 'pef']);
+const isRaw = (c) => RAW_EXT.has(c.ext);
+const PFMT = [['', 'RAW and JPEG'], ['pair', 'Shot as RAW + JPEG'], ['raw-only', 'RAW only (no JPEG)'], ['jpeg-only', 'JPEG only (no RAW)'], ['raw', 'Every RAW file'], ['jpeg', 'Every JPEG file']];
+const fmtOk = (c) => {
+  const f = state.pfmt || '';
+  if (!f) return !(c.fmt === 'pair' && isRaw(c));                 // each pair once, by its JPEG
+  if (f === 'pair') return c.fmt === 'pair' && !isRaw(c);
+  if (f === 'raw-only') return c.fmt === 'raw';
+  if (f === 'jpeg-only') return c.fmt === 'jpeg';
+  if (f === 'raw') return isRaw(c);
+  if (f === 'jpeg') return c.fmt === 'jpeg' || (c.fmt === 'pair' && !isRaw(c));
+  return true;
+};
+const devOk = (c, dev) => !dev || (dev.startsWith('kind:') ? c.device === dev.slice(5) : c.camera === dev);
+// a dedicated camera first: until you choose, photos from one are shown when there are others too
+function pDevDefault(list) {
+  if (state.pdev !== undefined) return;
+  const kinds = new Set(list.map((c) => c.device));
+  state.pdev = kinds.has('camera') && kinds.size > 1 ? 'kind:camera' : null;
+}
 const pVisible = () => state.photos.filter((c) => (state.pfilter === 'all' || c.final === state.pfilter) && (!state.pset || c.set_id === state.pset)
-  && (!state.pdev || (state.pdev.startsWith('kind:') ? c.device === state.pdev.slice(5) : c.camera === state.pdev)) && (!state.pext || c.ext === state.pext) && (!state.pnear || c.near === state.pnear));
+  && devOk(c, state.pdev) && (!state.pext || c.ext === state.pext) && (!state.pnear || c.near === state.pnear) && fmtOk(c));
 const tally = (list, key) => [...list.reduce((m, c) => (c[key] ? m.set(c[key], (m.get(c[key]) || 0) + 1) : m), new Map())].sort((a, b) => b[1] - a[1]);
 let previewTimer = 0;
 
@@ -1402,6 +1425,7 @@ render.photos = async () => {
   if (state.psort && state.psort !== 'date') q.set('sort', state.psort);
   const [lib, sum, tl] = await Promise.all([api('/photos?' + q), api('/photos/summary?' + sumQ), api('/photos/times?' + timesQ)]);
   state.photos = lib.photos; state.psum = sum;
+  pDevDefault(state.photos);
   if (state.pset && !state.photos.some((c) => c.set_id === state.pset)) state.pset = null;
   const n = (f) => state.photos.filter((c) => c.final === f).length;
   state.psel = Math.min(state.psel || 0, Math.max(0, pVisible().length - 1));
@@ -1439,9 +1463,10 @@ render.photos = async () => {
         <span class="row-sw" style="gap:8px;margin-left:auto"><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Order<select class="input sm" id="pSortBy" style="width:auto">${[['date', 'When taken'], ['standout', 'Standouts first'], ['composition', 'Best composition'], ['interest', 'Most interesting subject'], ['looks', 'Best looking'], ['score', 'Sharpest and best lit']].map(([k, l]) => `<option value="${k}" ${(state.psort || 'date') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><span class="dim" style="font-size:12.5px">Best of each set only</span><button class="switch" role="switch" id="pPicks" aria-checked="${!!state.ppicks}" aria-label="Best of each set only"></button></span></div>
       <div class="scenes" id="pMore"><span class="dim" style="font-size:12px;min-width:64px">Show only</span>
         <select class="input sm" id="pDev" aria-label="Device" style="width:auto"><option value="">Every device</option><optgroup label="Kind of device">${tally(state.photos, 'device').map(([k, n]) => `<option value="kind:${k}" ${state.pdev === 'kind:' + k ? 'selected' : ''}>${{ camera: 'Cameras', phone: 'Phones', drone: 'Drones', action: 'Action cameras' }[k] || k} (${n})</option>`).join('')}</optgroup><optgroup label="One device">${tally(state.photos, 'camera').map(([k, n]) => `<option value="${esc(k)}" ${state.pdev === k ? 'selected' : ''}>${esc(k)} (${n})</option>`).join('')}</optgroup></select>
+        ${state.photos.some((c) => c.fmt === 'pair' || isRaw(c)) ? `<select class="input sm" id="pFmt" aria-label="RAW or JPEG" style="width:auto" title="A camera set to RAW + JPEG writes two files for each photo. They are one photo here: an edit, a Keep or a delete reaches both.">${PFMT.map(([k, l]) => `<option value="${k}" ${(state.pfmt || '') === k ? 'selected' : ''}>${l} (${state.photos.filter((c) => { const o = state.pfmt; state.pfmt = k; const ok = fmtOk(c); state.pfmt = o; return ok; }).length})</option>`).join('')}</select>` : ''}
         <select class="input sm" id="pExt" aria-label="File type" style="width:auto"><option value="">Every file type</option>${tally(state.photos, 'ext').map(([k, n]) => `<option value="${esc(k)}" ${state.pext === k ? 'selected' : ''}>${esc(k.toUpperCase())} (${n})</option>`).join('')}</select>
         <select class="input sm" id="pNear" aria-label="Near" style="width:auto" title="The nearest town or city to where each photo was taken. A photo without GPS takes the position of a drone or phone file shot within the hour, as on the Find map."><option value="">Taken anywhere</option>${tally(state.photos, 'near').map(([k, n]) => `<option value="${esc(k)}" ${state.pnear === k ? 'selected' : ''}>Near ${esc(k)} (${n})</option>`).join('')}</select>
-        ${state.pdev || state.pext || state.pnear ? '<button class="btn ghost sm" id="pMoreOff">Clear</button>' : ''}</div>
+        ${state.pdev || state.pext || state.pnear || state.pfmt ? '<button class="btn ghost sm" id="pMoreOff">Clear</button>' : ''}</div>
       <div class="scenes" id="pPlaces"><span class="dim" style="font-size:12px;min-width:64px">Place</span>${placeChip('', 'Anywhere', sum.total)}
         ${parks.length ? placeChip('any-park', 'Any national park', parks.reduce((a, p) => a + p.count, 0)) : ''}
         ${sum.places.map((p) => placeChip(p.name, p.name.replace(/ National Park$/, ''), p.count, `${sum.kind_names[p.kind] || ''}${p.estimated ? ` · ${p.estimated} placed from nearby shots` : ''}`)).join('')}
@@ -1462,8 +1487,8 @@ render.photos = async () => {
   }, ['All photos', 'photo']);
   $$('#pFilters button').forEach((b) => (b.onclick = () => { state.pfilter = b.dataset.f; state.psel = 0; render.photos(); }));
   if ($('#pAlbums')) $('#pAlbums').onclick = albumsDialog;
-  for (const [id, key] of [['pDev', 'pdev'], ['pExt', 'pext'], ['pNear', 'pnear']]) if ($('#' + id)) $('#' + id).onchange = (e) => { state[key] = e.target.value || null; state.psel = 0; state.pmarked?.clear(); render.photos(); };
-  if ($('#pMoreOff')) $('#pMoreOff').onclick = () => { state.pdev = state.pext = state.pnear = null; state.psel = 0; render.photos(); };
+  for (const [id, key] of [['pDev', 'pdev'], ['pExt', 'pext'], ['pNear', 'pnear'], ['pFmt', 'pfmt']]) if ($('#' + id)) $('#' + id).onchange = (e) => { state[key] = e.target.value || null; state.psel = 0; state.pmarked?.clear(); render.photos(); };
+  if ($('#pMoreOff')) $('#pMoreOff').onclick = () => { state.pdev = state.pext = state.pnear = state.pfmt = null; state.psel = 0; render.photos(); };
   $$('[data-genre]', v).forEach((b) => (b.onclick = () => { state.pgenre = b.dataset.genre || null; state.psel = 0; render.photos(); }));
   $$('[data-place]', v).forEach((b) => (b.onclick = () => { state.pplace = b.dataset.place || null; state.psel = 0; render.photos(); }));
   $('#pPicks').onclick = () => { state.ppicks = !state.ppicks; state.psel = 0; render.photos(); };
@@ -1528,7 +1553,7 @@ function drawPhotoDetail() {
   const x = c.exported;
   el.innerHTML = `
     <div class="photo-view"><img id="pImg" alt="${esc(c.src_name)}" src="/api/photos/${c.id}/preview?t=${Date.now()}"><button class="btn sm" id="pCompare" title="Hold to see the original">Hold for original</button></div>
-    <div style="display:flex;gap:8px"><button class="btn primary" style="flex:1;justify-content:center" id="pTouch" title="Works out white balance, tone, a level horizon, grain reduction and sharpening for this photo">${ICON.spark} Auto touch-up</button><button class="btn" style="flex:1;justify-content:center" id="pSide">Before and after</button></div>
+    <div style="display:flex;gap:8px"><button class="btn primary" style="flex:1;justify-content:center" id="pTouch" title="Works out white balance, tone, a level horizon, grain reduction and sharpening for this photo">${ICON.spark} Auto touch-up</button><a class="btn" href="#photoedit/${c.id}" title="Before and after, where it changed, colour grades by mood or setting">Open in the editor</a><button class="btn" style="flex:1;justify-content:center" id="pSide">Before and after</button></div>
     <div id="pDid"></div>
     <div class="head"><div class="t"><b class="mono">${esc(c.src_name)}</b><span class="dim" style="font-size:12px"><button class="linkish" data-camfix="${c.id}" data-cam="${esc(c.camera)}" title="Wrong camera? Click to correct it">${esc(c.camera)}</button> · ${fmtTime(c.recorded_at)}${c.width ? ` · ${c.width}×${c.height}` : ''}</span></div>${c.score != null ? `<span class="score ${scoreCls(c.score)}" style="font-size:13px">${c.score}</span>` : ''}</div>
     ${(c.reasons || []).length ? `<p class="muted" style="font-size:13px">${esc(c.reasons.join('. '))}. Focus ${m.focus} · Light ${m.light}${m.composition != null ? ` · Composition ${m.composition}` : ''}${c.aesthetic != null ? ` · Looks ${Math.round(c.aesthetic)}` : ''}${m.interest != null ? ` · Subject ${Math.round(m.interest)}` : ''}${c.standout != null && m.interest != null ? ` · Standout ${Math.round(c.standout)}` : ''}${m.people >= 0.65 ? ' · People in it' : ''}</p>` : ''}
@@ -2266,6 +2291,227 @@ render.recommended = async () => {
     render.recommended();
   };
 };
+
+// ------------------------------------------------------------ photos: touch-ups, interval shoots, the editor
+// Which kind of device: a dedicated camera first, whenever there is something from one and something else too.
+const PDK = [['camera', 'Camera'], ['drone', 'Drone'], ['phone', 'Phone'], ['action', 'Action camera']];
+function devPick(key, list, of = (x) => x.device) {
+  const has = new Set(list.map((x) => of(x) || 'camera'));
+  if (state[key] === undefined) state[key] = has.has('camera') && has.size > 1 ? 'camera' : '';
+  if (state[key] && !has.has(state[key])) state[key] = '';
+  return state[key];
+}
+function devRow(key, list, of = (x) => x.device) {
+  const n = (k) => list.filter((x) => (of(x) || 'camera') === k).length;
+  const kinds = PDK.filter(([k]) => n(k));
+  if (kinds.length < 2) return '';
+  return `<div class="scenes" role="group" aria-label="Which device"><span class="dim" style="font-size:12px;min-width:52px">From</span>${kinds.map(([k, l]) => `<button class="chip ${state[key] === k ? 'on' : ''}" data-dkey="${key}" data-dval="${k}" aria-pressed="${state[key] === k}">${l} <b>${n(k)}</b></button>`).join('')}<button class="chip ${state[key] ? '' : 'on'}" data-dkey="${key}" data-dval="" aria-pressed="${!state[key]}">Every device <b>${list.length}</b></button></div>`;
+}
+const devWire = (v, again) => $$('[data-dkey]', v).forEach((b) => (b.onclick = () => { state[b.dataset.dkey] = b.dataset.dval; again(); }));
+const FMT_TAG = { pair: 'RAW+JPEG', raw: 'RAW', jpeg: 'JPEG' };
+
+render.touchups = async () => {
+  const v = $('#v-touchups');
+  v.innerHTML = '<div class="head"><div class="t"><h1>Touch-ups</h1></div></div><p class="dim">Looking for photos worth a touch-up…</p>';
+  let r;
+  try { r = await api('/photos/touchups'); } catch (e) { v.innerHTML = `<div class="empty"><b>Could not load</b><span>${esc(e.message)}</span></div>`; return; }
+  if (current() !== 'touchups') return;
+  const dev = devPick('tudev', r.photos), list = r.photos.filter((p) => !dev || (p.device || 'camera') === dev);
+  state.peQueue = list.map((p) => p.id);
+  v.innerHTML = `
+    <div class="head"><div class="t"><span class="eyebrow">${plural(list.length, 'photo')} worth a touch-up</span><h1>Touch-ups</h1></div>
+      ${list.length ? `<button class="btn primary" id="tuAll">${ICON.spark}Touch up all ${list.length}</button>` : ''}</div>
+    <div class="ai-note">${ICON.spark}<span>Good photos you have not edited yet, with something that can be fixed: a tilted horizon, a dark frame, highlights close to white, flat light or grain from a high ISO. Kept photos first, then by score. A touch-up is saved as settings: your original file is never changed, and the RAW and JPEG of one photo get the same edit. Open one in the <b>Editor</b> to see before and after, and where it changed.</span></div>
+    ${devRow('tudev', r.photos)}
+    ${list.length ? `<div class="tu-grid">${list.map((p) => `<div class="tu-card" data-tu="${p.id}">
+      <a class="tu-frame" href="#photoedit/${p.id}" title="Open in the editor">${p.thumb ? `<img src="/api/clips/${p.id}/thumb" alt="" loading="lazy">` : '<div class="ph">No preview</div>'}${p.keeper ? '<span class="badge b-tl">Keeper</span>' : ''}${p.twin ? '<span class="badge b-tr">RAW+JPEG</span>' : ''}</a>
+      <div class="tu-body"><b class="mono">${esc(p.name)}</b><span class="dim">${esc(p.camera || '')} · ${fmtDate(p.at)}</span>
+        <div class="tu-why">${p.why.map((w) => `<span>${esc(w)}</span>`).join('')}</div>
+        <div class="tu-act"><button class="btn sm" data-tuone="${p.id}">${ICON.spark}Touch up</button><a class="btn ghost sm" href="#photoedit/${p.id}">Editor</a></div></div></div>`).join('')}</div>`
+    : `<div class="empty"><b>Nothing to touch up</b><span>${r.photos.length ? 'Nothing from this device needs it. Choose another above.' : 'Every good photo is either edited already or needs nothing. Photos are listed here once they are analyzed.'}</span><a class="btn" href="#photos">All photos</a></div>`}`;
+  devWire(v, render.touchups);
+  const one = async (id) => api(`/photos/${id}/touchup`, { method: 'POST' });
+  $$('[data-tuone]', v).forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Touching up…';
+    try { const x = await one(+b.dataset.tuone); const card = b.closest('.tu-card'); $('.tu-why', card).innerHTML = x.changes.map((c) => `<span class="ok">${esc(c.title)}</span>`).join(''); b.outerHTML = `<span class="dim" style="font-size:12px">Done</span>`; }
+    catch (e) { toast(e.message); b.disabled = false; }
+  }));
+  if ($('#tuAll')) $('#tuAll').onclick = async (ev) => {
+    const b = ev.currentTarget; b.disabled = true;
+    let done = 0;
+    for (const p of list) { b.textContent = `Touching up ${done + 1} of ${list.length}…`; try { await one(p.id); done++; } catch { /* one that fails is left as it was */ } if (current() !== 'touchups') return; }
+    toast(`Touched up ${plural(done, 'photo')}. They are in All photos with their edits; open one in the Editor to compare.`);
+    render.touchups();
+  };
+};
+
+render.intervals = async () => {
+  const v = $('#v-intervals');
+  v.innerHTML = '<div class="head"><div class="t"><h1>Interval shoots</h1></div></div><p class="dim">Looking for interval shoots…</p>';
+  let r;
+  try { r = await api('/photos/series'); } catch (e) { v.innerHTML = `<div class="empty"><b>Could not load</b><span>${esc(e.message)}</span></div>`; return; }
+  if (current() !== 'intervals') return;
+  const all = r.series, dev = devPick('ivdev', all);
+  const fmt = state.ivfmt || '';
+  const okF = (f) => !fmt || f.format === fmt;
+  const ss = all.filter((s) => !dev || (s.device === 'unknown' ? 'camera' : s.device) === dev).map((s) => ({ ...s, shown: s.frames.filter(okF) })).filter((s) => s.shown.length);
+  const duds = ss.flatMap((s) => s.shown.filter((f) => f.dud && !f.kept)), files = (fs) => fs.reduce((a, f) => a + (f.twin ? 2 : 1), 0);
+  const fcount = (k) => all.filter((s) => !dev || (s.device === 'unknown' ? 'camera' : s.device) === dev).reduce((a, s) => a + s.frames.filter((f) => !k || f.format === k).length, 0);
+  v.innerHTML = `
+    <div class="head"><div class="t"><span class="eyebrow">${plural(ss.length, 'interval shoot')} · ${plural(ss.reduce((a, s) => a + s.shown.length, 0), 'frame')} · ${plural(duds.length, 'dud')}</span><h1>Interval shoots</h1></div>
+      ${duds.length ? `<button class="btn primary" id="ivAllDuds" title="Moves them into a To delete folder on their own drive. Nothing is deleted yet: delete them for good from Clean up.">Move all ${plural(duds.length, 'dud')} to To delete (${plural(files(duds), 'file')})</button>` : ''}</div>
+    <div class="ai-note">${ICON.spark}<span>An interval shoot is a run of at least ${8} frames from one camera at a steady beat: a timelapse, or the camera's interval timer. Duds are frames that are blurred, black, badly exposed, rejected by you, or far weaker than the frames around them. The best frames are picked across the whole run. A RAW and the JPEG of the same press are one frame: keeping, editing or deleting one does the same to the other. Deleting is two steps: duds move into a To delete folder on their drive first (each can be put back), then <a class="lnk" href="#cleanup">Clean up</a> deletes them for good once you type DELETE.</span></div>
+    ${devRow('ivdev', all, (s) => (s.device === 'unknown' ? 'camera' : s.device))}
+    <div class="scenes" role="group" aria-label="File type"><span class="dim" style="font-size:12px;min-width:52px">Files</span>${[['', 'Every frame'], ['pair', 'RAW + JPEG'], ['raw', 'RAW only'], ['jpeg', 'JPEG only']].map(([k, l]) => { const n = fcount(k); return k && !n ? '' : `<button class="chip ${fmt === k ? 'on' : ''}" data-ivfmt="${k}" aria-pressed="${fmt === k}">${l} <b>${n}</b></button>`; }).join('')}</div>
+    <div data-jobs="cleanup" hidden></div>
+    ${ss.length ? ss.map((s) => ivCard(s)).join('') : `<div class="empty"><b>No interval shoots${all.length ? ' here' : ''}</b><span>${all.length ? 'None from this device or of this file type. Choose another above.' : 'None found yet. A run of 8 or more frames from one camera, a steady 0.5 to 120 seconds apart, shows up here once its photos are analyzed.'}</span><a class="btn" href="#photos">All photos</a></div>`}`;
+  devWire(v, render.intervals);
+  $$('[data-ivfmt]', v).forEach((b) => (b.onclick = () => { state.ivfmt = b.dataset.ivfmt; render.intervals(); }));
+  const hold = async (ids, b) => {
+    if (!ids.length) return;
+    b.disabled = true;
+    try { await api('/photos/series/hold', { method: 'POST', body: { ids } }); toast(`Moving ${plural(ids.length, 'dud')} and their RAW or JPEG twins to the To delete folder. Delete them for good from Clean up.`); pollJobs(true); setTimeout(() => current() === 'intervals' && render.intervals(), 2500); }
+    catch (e) { toast(e.message); b.disabled = false; }
+  };
+  if ($('#ivAllDuds')) $('#ivAllDuds').onclick = (ev) => hold(duds.map((f) => f.id), ev.currentTarget);
+  $$('[data-ivduds]', v).forEach((b) => (b.onclick = () => { const s = ss.find((x) => x.id === +b.dataset.ivduds); hold(s.shown.filter((f) => f.dud && !f.kept).map((f) => f.id), b); }));
+  $$('[data-ivkeep]', v).forEach((b) => (b.onclick = async () => {
+    const s = ss.find((x) => x.id === +b.dataset.ivkeep);
+    try { await api('/clips/verdicts', { method: 'POST', body: { ids: s.frames.filter((f) => f.best).map((f) => f.id), verdict: 'keep' } }); toast(`Kept the best ${plural(s.best.length, 'frame')}, RAW and JPEG`); render.intervals(); } catch (e) { toast(e.message); }
+  }));
+  $$('[data-ivedit]', v).forEach((b) => (b.onclick = () => { const s = ss.find((x) => x.id === +b.dataset.ivedit); state.peQueue = s.frames.filter((f) => f.best).map((f) => f.id); location.hash = `photoedit/${state.peQueue[0]}`; }));
+  $$('[data-ivall]', v).forEach((b) => (b.onclick = () => { state.ivOpen = { ...(state.ivOpen || {}), [b.dataset.ivall]: true }; render.intervals(); }));
+  // a click on a frame rejects it (it becomes a dud) or takes the rejection back
+  $$('[data-ivf]', v).forEach((b) => (b.onclick = async () => {
+    const f = ss.flatMap((s) => s.frames).find((x) => x.id === +b.dataset.ivf);
+    const to = f.dud === 'You rejected it' ? null : f.dud ? 'keep' : 'reject';
+    try { await api(`/clips/${f.id}/verdict`, { method: 'POST', body: { verdict: to } }); render.intervals(); } catch (e) { toast(e.message); }
+  }));
+};
+const IV_SHOW = 240;
+function ivCard(s) {
+  const when = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const open = state.ivOpen?.[s.id], fs = open ? s.shown : s.shown.slice(0, IV_SHOW);
+  const duds = s.shown.filter((f) => f.dud && !f.kept), best = s.shown.filter((f) => f.best);
+  return `<div class="panel pad stack iv-card">
+    <div class="row-sw" style="flex-wrap:wrap;gap:10px;align-items:flex-start"><div class="stack" style="gap:2px"><b>${esc(s.camera)} · ${esc(when(s.start))}</b>
+      <span class="dim" style="font-size:12.5px">${plural(s.count, 'frame')} every ${s.beat < 10 ? s.beat.toFixed(1) : Math.round(s.beat)} s over ${fmtDur(s.seconds)}${s.pairs ? ` · ${plural(s.pairs, 'RAW + JPEG pair')}` : ''}${s.raw ? ` · ${s.raw} RAW only` : ''}${s.jpeg ? ` · ${s.jpeg} JPEG only` : ''} · ${plural(s.files, 'file')}</span>
+      <span style="font-size:12.5px"><span class="iv-key best">★ ${best.length} best</span> <span class="iv-key dud">✕ ${plural(duds.length, 'dud')}</span> <span class="dim">· click a frame to reject it or take that back</span></span></div>
+      <span style="display:flex;gap:6px;flex-wrap:wrap">${best.length ? `<button class="btn sm" data-ivkeep="${s.id}">Keep the best ${best.length}</button><button class="btn sm" data-ivedit="${s.id}">Edit the best</button>` : ''}${duds.length ? `<button class="btn sm" data-ivduds="${s.id}">Move ${plural(duds.length, 'dud')} to To delete</button>` : ''}</span></div>
+    <div class="iv-grid">${fs.map((f) => `<button class="iv-f ${f.dud && !f.kept ? 'dud' : ''} ${f.best ? 'best' : ''}" data-ivf="${f.id}" title="${esc(f.name)}${f.twin_name ? ' + ' + esc(f.twin_name) : ''} · ${f.score ?? '?'}${f.dud ? ' · ' + esc(f.dud) : ''}${f.best ? ' · one of the best' : ''}">${f.thumb ? `<img src="/api/clips/${f.id}/thumb" alt="" loading="lazy">` : ''}<i>${FMT_TAG[f.format] || ''}</i>${f.best ? '<b>★</b>' : f.dud && !f.kept ? '<b>✕</b>' : ''}</button>`).join('')}</div>
+    ${s.shown.length > fs.length ? `<button class="btn ghost sm" data-ivall="${s.id}">Show all ${s.shown.length} frames</button>` : ''}</div>`;
+}
+
+// The photo editor: one photo at a time, with before and after, where it changed, one-click touch-up and grades.
+const PE_SLIDERS = [['exposure', 'Exposure', -1, 1], ['contrast', 'Contrast', -1, 1], ['saturation', 'Saturation', -1, 1], ['warmth', 'Warmth', -1, 1], ['straighten', 'Straighten', -10, 10], ['denoise', 'Reduce grain', 0, 1]];
+const PE_MODES = [['split', 'Before | after'], ['side', 'Side by side'], ['after', 'After'], ['changes', 'Where it changed']];
+const editQ = (e) => new URLSearchParams(Object.entries(e).map(([k, x]) => [k, String(x)])).toString();
+render.photoedit = async (arg) => {
+  const v = $('#v-photoedit');
+  let id = +arg || state.peId;
+  if (!id) {
+    try { const t = await api('/photos/touchups'); id = t.photos[0]?.id; state.peQueue ||= t.photos.map((p) => p.id); } catch { /* none */ }
+    if (!id) { try { id = (await api('/photos?limit=1')).photos[0]?.id; } catch { /* none */ } }
+  }
+  if (!id) { v.innerHTML = '<div class="head"><div class="t"><h1>Photo editor</h1></div></div><div class="empty"><b>No photos yet</b><span>Index a drive or import a card from the Studio screen, then open any photo here.</span><a class="btn" href="#photos">All photos</a></div>'; return; }
+  state.peId = id;
+  let c, grades;
+  try { [c, grades] = await Promise.all([api(`/photos/${id}/info`), state.grades || api('/photos/grades').then((g) => g.grades)]); } catch (e) { v.innerHTML = `<div class="empty"><b>Could not open that photo</b><span>${esc(e.message)}</span><a class="btn" href="#photos">All photos</a></div>`; return; }
+  state.grades = grades;
+  if (!state.peQueue?.includes(id)) { try { state.peQueue = (await api(`/photos?shoot=${c.shoot_id}`)).photos.filter((p) => !(p.fmt === 'pair' && isRaw(p))).map((p) => p.id); } catch { state.peQueue = [id]; } }
+  if (current() !== 'photoedit' || state.peId !== id) return;
+  const pe = (state.pe = { id, edit: { ...EDIT0, grade: 'none', grade_amount: 0.8, ...(c.edit || {}) }, did: state.pe?.id === id ? state.pe.did : null, mode: state.peMode || 'split' });
+  const q = state.peQueue, at = q.indexOf(id);
+  const gbtn = (g) => `<button class="chip ${pe.edit.grade === g.key ? 'on' : ''}" data-grade="${g.key}" title="${esc(g.about)}" aria-pressed="${pe.edit.grade === g.key}">${esc(g.name)}</button>`;
+  v.innerHTML = `
+    <div class="head"><div class="t"><span class="eyebrow">${at >= 0 ? `${at + 1} of ${q.length} · ` : ''}${esc(c.camera || '')} · ${fmtDate(c.recorded_at)}</span><h1 class="mono" style="font-size:22px">${esc(c.src_name)}</h1>
+      ${c.twin_name ? `<span class="dim" style="font-size:12.5px">Shot as RAW + JPEG: every change here is made on <span class="mono">${esc(c.twin_name)}</span> too.</span>` : ''}</div>
+      <span style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="pePrev" ${at > 0 ? '' : 'disabled'} aria-label="Previous photo">‹ Previous</button><button class="btn" id="peNext" ${at >= 0 && at < q.length - 1 ? '' : 'disabled'} aria-label="Next photo">Next ›</button><button class="btn primary" id="peExport">Export JPEG</button></span></div>
+    <div class="pe-wrap">
+      <div class="pe-stage">
+        <div class="seg" id="peModes" role="group" aria-label="How to compare">${PE_MODES.map(([k, l]) => `<button data-pem="${k}" class="${pe.mode === k ? 'on' : ''}" aria-pressed="${pe.mode === k}">${l}</button>`).join('')}</div>
+        <div class="pe-view" id="peView"></div>
+        <div class="dim pe-say" id="peSay"></div>
+      </div>
+      <div class="pe-side">
+        <div class="stack" style="gap:8px"><button class="btn" id="peTouch">${ICON.spark}One-click touch-up</button>
+          <div id="peDid" class="pe-did">${pe.did ? pe.did.map((d) => `<div><b>${esc(d.title)}</b><span>${esc(d.about)}</span></div>`).join('') : ''}</div></div>
+        <div class="stack" style="gap:6px"><b class="pe-h">Grade by mood</b><div class="pe-grades">${grades.filter((g) => g.for === 'mood').map(gbtn).join('')}</div>
+          <b class="pe-h">Grade by setting</b><div class="pe-grades">${grades.filter((g) => g.for === 'setting').map(gbtn).join('')}<button class="chip ${pe.edit.grade === 'none' ? 'on' : ''}" data-grade="none">No grade</button></div>
+          <label class="pe-sl">Strength<input type="range" min="0" max="1" step="0.05" id="peAmt" value="${pe.edit.grade_amount}" ${pe.edit.grade === 'none' ? 'disabled' : ''}><span id="peAmtV">${Math.round(pe.edit.grade_amount * 100)}%</span></label>
+          <span class="dim" id="peGradeSay" style="font-size:12px">${esc(grades.find((g) => g.key === pe.edit.grade)?.about || 'A grade sets the colour and mood on top of the adjustments below.')}</span></div>
+        <div class="stack" style="gap:6px"><b class="pe-h">Adjust</b>
+          <label class="pe-tg"><input type="checkbox" id="peAuto" ${pe.edit.auto ? 'checked' : ''}> Auto enhance</label>
+          ${PE_SLIDERS.map(([k, l, lo, hi]) => `<label class="pe-sl">${l}<input type="range" min="${lo}" max="${hi}" step="${k === 'straighten' ? 0.1 : 0.02}" data-pes="${k}" value="${pe.edit[k]}"><span data-pev="${k}">${k === 'straighten' ? pe.edit[k].toFixed(1) + '°' : Math.round(pe.edit[k] * 100)}</span></label>`).join('')}
+          <label class="pe-tg"><input type="checkbox" id="peBw" ${pe.edit.bw ? 'checked' : ''}> Black and white</label>
+          <label class="pe-sl">Crop<select class="input sm" id="peCrop">${CROPS.map(([k, l]) => `<option value="${k}" ${pe.edit.crop === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+        <div class="row-sw"><button class="btn ghost sm" id="peReset">Reset to the original</button><span class="dim" id="peSaved" style="font-size:12px">Changes save as you make them</span></div>
+      </div>
+    </div>`;
+  const before = () => editQ({ auto: false, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: pe.edit.crop, straighten: pe.edit.straighten, denoise: 0, grade: 'none' });
+  let tPrev = 0, tSave = 0;
+  const draw = () => {
+    const view = $('#peView'), a = `/api/photos/${id}/preview?${editQ(pe.edit)}`, b = `/api/photos/${id}/preview?${before()}`;
+    if (!view) return;
+    if (pe.mode === 'split') {
+      const x = state.peSplit ?? 50;
+      view.innerHTML = `<div class="pe-split" id="peSplit"><img src="${b}" alt="Before"><img src="${a}" alt="After" style="clip-path:inset(0 0 0 ${x}%)"><i style="left:${x}%"></i><span class="pe-tag l">Before</span><span class="pe-tag r">After</span></div>`;
+      const el = $('#peSplit'), set = (ev) => { const r = el.getBoundingClientRect(); state.peSplit = Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100)); $('img[alt="After"]', el).style.clipPath = `inset(0 0 0 ${state.peSplit}%)`; $('i', el).style.left = `${state.peSplit}%`; };
+      el.onpointerdown = (ev) => { el.setPointerCapture(ev.pointerId); set(ev); el.onpointermove = set; };
+      el.onpointerup = () => { el.onpointermove = null; };
+      $('#peSay').textContent = 'Drag across the picture to move the line between before and after.';
+    } else if (pe.mode === 'side') {
+      view.innerHTML = `<div class="pe-side2"><figure><img src="${b}" alt="Before"><figcaption>Before</figcaption></figure><figure><img src="${a}" alt="After"><figcaption>After</figcaption></figure></div>`;
+      $('#peSay').textContent = 'The original on the left, with the same crop and straightening so the two line up.';
+    } else if (pe.mode === 'changes') {
+      view.innerHTML = `<div class="pe-one"><img src="/api/photos/${id}/changes?${editQ(pe.edit)}" alt="Where the edit changed the picture"></div>`;
+      $('#peSay').innerHTML = '<span class="pe-leg"><i style="background:#e76624"></i>Brighter <i style="background:#338ced"></i>Darker <i style="background:#9887ef"></i>Colour only</span> <span id="peSum">Measuring…</span>';
+      api(`/photos/${id}/changes?${editQ(pe.edit)}&info=true`).then((s) => { const el = $('#peSum'); if (el) el.textContent = `${Math.round(s.brighter * 100)}% of the picture brighter, ${Math.round(s.darker * 100)}% darker, ${Math.round(s.colour * 100)}% changed in colour only, ${Math.round(s.untouched * 100)}% left as it was${s.cropped ? ' (inside the crop)' : ''}.`; }).catch(() => {});
+    } else {
+      view.innerHTML = `<div class="pe-one"><img src="${a}" alt="After"></div>`;
+      $('#peSay').textContent = 'Press and hold B to see the original.';
+    }
+  };
+  const changed = (save = true) => {
+    clearTimeout(tPrev); tPrev = setTimeout(draw, 160);
+    if (!save) return;
+    $('#peSaved').textContent = 'Saving…';
+    clearTimeout(tSave); tSave = setTimeout(async () => { try { await api(`/photos/${id}/edit`, { method: 'PUT', body: pe.edit }); if ($('#peSaved')) $('#peSaved').textContent = c.twin_name ? 'Saved, on the RAW and the JPEG' : 'Saved'; } catch (e) { toast(e.message); } }, 500);
+  };
+  draw();
+  $$('[data-pem]', v).forEach((b) => (b.onclick = () => { pe.mode = state.peMode = b.dataset.pem; $$('[data-pem]', v).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); draw(); }));
+  $$('[data-pes]', v).forEach((s) => (s.oninput = () => { const k = s.dataset.pes; pe.edit[k] = +s.value; $(`[data-pev="${k}"]`, v).textContent = k === 'straighten' ? (+s.value).toFixed(1) + '°' : Math.round(s.value * 100); changed(); }));
+  $('#peAuto').onchange = (ev) => { pe.edit.auto = ev.target.checked; changed(); };
+  $('#peBw').onchange = (ev) => { pe.edit.bw = ev.target.checked; changed(); };
+  $('#peCrop').onchange = (ev) => { pe.edit.crop = ev.target.value; changed(); };
+  $('#peAmt').oninput = (ev) => { pe.edit.grade_amount = +ev.target.value; $('#peAmtV').textContent = `${Math.round(ev.target.value * 100)}%`; changed(); };
+  $$('[data-grade]', v).forEach((b) => (b.onclick = () => {
+    pe.edit.grade = b.dataset.grade;
+    $$('[data-grade]', v).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
+    $('#peAmt').disabled = pe.edit.grade === 'none';
+    $('#peGradeSay').textContent = grades.find((g) => g.key === pe.edit.grade)?.about || 'No grade: the adjustments below only.';
+    changed();
+  }));
+  $('#peTouch').onclick = async (ev) => {
+    ev.currentTarget.disabled = true;
+    try { const r = await api(`/photos/${id}/touchup`, { method: 'POST' }); state.pe.did = r.changes; state.pe.edit = { ...pe.edit, ...r.edit }; render.photoedit(id); toast('Touched up. Compare before and after, or see where it changed.'); }
+    catch (e) { toast(e.message); ev.currentTarget.disabled = false; }
+  };
+  $('#peReset').onclick = async () => { pe.edit = { ...EDIT0, auto: false, grade: 'none', grade_amount: 0.8 }; pe.did = null; await api(`/photos/${id}/edit`, { method: 'PUT', body: pe.edit }); render.photoedit(id); };
+  $('#peExport').onclick = async (ev) => { ev.currentTarget.disabled = true; try { clearTimeout(tSave); await api(`/photos/${id}/edit`, { method: 'PUT', body: pe.edit }); const r = await api(`/photos/${id}/export`, { method: 'POST', body: { size: 'full' } }); toast(`Exported to ${r.path || 'the Photos folder'}`); } catch (e) { toast(e.message); } ev.currentTarget.disabled = false; };
+  const go = (d) => { const n = q[at + d]; if (n) location.hash = `photoedit/${n}`; };
+  $('#pePrev').onclick = () => go(-1);
+  $('#peNext').onclick = () => go(1);
+  state.peKeys = (ev, down) => {
+    if (current() !== 'photoedit' || /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+    if (down && ev.key === 'ArrowRight') go(1);
+    else if (down && ev.key === 'ArrowLeft') go(-1);
+    else if (ev.key === 'b' || ev.key === 'B') { const img = $('#peView img[alt="After"]'); if (img && pe.mode === 'after') img.src = down ? `/api/photos/${id}/preview?${before()}` : `/api/photos/${id}/preview?${editQ(pe.edit)}`; }
+  };
+};
+addEventListener('keydown', (ev) => { if (!ev.repeat) state.peKeys?.(ev, true); });
+addEventListener('keyup', (ev) => state.peKeys?.(ev, false));
+
 render.music = () => {
   const v = $('#v-music');
   const all = state.tracks;

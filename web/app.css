@@ -916,3 +916,52 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 #sdMenu button small{white-space:normal}
 #sdMenu button small{margin-left:0!important;text-align:left!important;align-self:flex-start}
 .ed-eta{font-size:12.5px;white-space:nowrap;cursor:help}
+
+/* photos: touch-ups, interval shoots, the editor */
+.tu-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.tu-card{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--raise);display:flex;flex-direction:column}
+.tu-frame{position:relative;display:block;aspect-ratio:3/2;background:var(--bg)}
+.tu-frame img{width:100%;height:100%;object-fit:cover;display:block}
+.tu-body{display:flex;flex-direction:column;gap:6px;padding:10px 12px;font-size:12.5px;min-width:0}
+.tu-body .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.tu-why{display:flex;flex-wrap:wrap;gap:4px}
+.tu-why span{font-size:11.5px;padding:2px 7px;border-radius:999px;background:rgba(251,179,21,.12);color:#fbb315}
+.tu-why span.ok{background:rgba(0,168,136,.14);color:#3fd0b0}
+.tu-act{display:flex;gap:6px;margin-top:2px}
+.iv-card{gap:10px}
+.iv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:4px}
+.iv-f{position:relative;aspect-ratio:3/2;padding:0;border:2px solid transparent;border-radius:6px;overflow:hidden;background:var(--bg);cursor:pointer}
+.iv-f img{width:100%;height:100%;object-fit:cover;display:block}
+.iv-f.dud{border-color:#dc3c3d}.iv-f.dud img{opacity:.45;filter:grayscale(.6)}
+.iv-f.best{border-color:#fbb315}
+.iv-f i{position:absolute;left:3px;bottom:3px;font-style:normal;font-size:9.5px;background:rgba(0,0,0,.7);color:#fff;padding:0 4px;border-radius:3px}
+.iv-f b{position:absolute;right:3px;top:2px;font-size:13px;text-shadow:0 1px 2px #000}
+.iv-f.best b{color:#fbb315}.iv-f.dud b{color:#eb6263}
+.iv-key{font-weight:500}.iv-key.best{color:#fbb315}.iv-key.dud{color:#eb6263}
+.pe-wrap{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;align-items:start}
+@media (max-width:1100px){.pe-wrap{grid-template-columns:1fr}}
+.pe-stage{display:flex;flex-direction:column;gap:8px;min-width:0}
+.pe-view{background:#0b0c0e;border:1px solid var(--line);border-radius:12px;min-height:320px;display:grid;place-items:center;overflow:hidden}
+.pe-view img{display:block;max-width:100%;max-height:68vh}
+.pe-split{position:relative;display:inline-block;cursor:ew-resize;touch-action:none;user-select:none}
+.pe-split img+img{position:absolute;inset:0;width:100%;height:100%}
+.pe-split i{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.4);transform:translateX(-1px)}
+.pe-tag{position:absolute;top:8px;font-size:11px;background:rgba(0,0,0,.65);color:#fff;padding:2px 7px;border-radius:4px}
+.pe-tag.l{left:8px}.pe-tag.r{right:8px}
+.pe-side2{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}
+.pe-side2 figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:4px}
+.pe-side2 img{max-height:60vh}
+.pe-side2 figcaption{font-size:12px;color:var(--mute)}
+.pe-say{font-size:12.5px;min-height:18px}
+.pe-leg{display:inline-flex;gap:6px;align-items:center;margin-right:8px}
+.pe-leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-left:6px}
+.pe-side{display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--raise)}
+.pe-h{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
+.pe-grades{display:flex;flex-wrap:wrap;gap:5px}
+.pe-sl{display:grid;grid-template-columns:96px 1fr 44px;align-items:center;gap:8px;font-size:12.5px}
+.pe-sl span{text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+.pe-sl select{grid-column:2/4}
+.pe-tg{display:flex;gap:8px;align-items:center;font-size:12.5px}
+.pe-did{display:flex;flex-direction:column;gap:6px}
+.pe-did div{display:flex;flex-direction:column;gap:2px;font-size:12px;border-left:2px solid #00a888;padding-left:8px}
+.pe-did span{color:var(--mute)}

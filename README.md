@@ -655,6 +655,43 @@ can be started again.
 - What a shot is of comes from content search. Without it only drone and high views are known, so only the
   wide opening applies.
 
+### Photos: All photos, Touch-ups, Interval shoots, Editor
+
+Photos has its own group of tabs, next to Videos.
+
+- **All photos** is the grid as before. It shows photos from a dedicated camera first when there are others too
+  (*Every device* or *Drones*, *Phones* in the device menu). A **RAW or JPEG** menu shows each RAW + JPEG pair once
+  (by its JPEG), or only pairs, only RAW with no JPEG, only JPEG with no RAW, or every RAW or JPEG file.
+- **RAW + JPEG are one photo.** A camera set to both writes DSC01234.ARW and DSC01234.JPG side by side. Keep,
+  Reject, an edit or a touch-up on one is made on the other; moving one to the To delete folder moves both, putting
+  one back puts back both, and deleting one deletes both. If either file is kept, exported or used in a video,
+  neither is offered for deleting. A JPEG that is only "similar" to its own RAW is not offered as a weak photo.
+- **Touch-ups** lists good photos you have not edited that have something to fix (a tilted horizon, a dark frame,
+  highlights close to white, flat light, grain from ISO 3200 and up), keepers first. *Touch up* one, or *Touch up
+  all*; *Editor* opens it.
+- **Interval shoots** finds every run of 8 or more frames from one camera at a steady beat (0.5 to 120 seconds
+  apart; a frame or two missing does not break the run). Each shows its frames with the duds crossed out in red
+  (blurred, black, badly exposed, rejected by you, or far weaker than the frames around them) and the best frames
+  starred, picked across the whole run. *Keep the best*, *Edit the best*, *Move N duds to To delete* (or *Move all
+  duds* for every shoot shown); click a frame to reject it or take that back. Filter by device (camera first) and by
+  file type (RAW + JPEG, RAW only, JPEG only). Duds go to the To delete folder first; Clean up deletes them for good
+  once you type DELETE.
+- **Editor** works on one photo at a time (Previous / Next, or the arrow keys). Compare *Before | after* (drag the
+  line), *Side by side*, *After* (hold B for the original), or **Where it changed**: the result in grey with the
+  changes painted over it, orange where it was brightened, blue where it was darkened and violet where only the
+  colour moved, with how much of the picture each covers. **One-click touch-up** lists what it did and why.
+  **Colour grades** by mood (Natural, Moody, Teal & orange, Film fade, Warm vintage, Bright & airy, Black & white)
+  or by setting (Golden hour, Crisp alpine, Coastal, Forest, Desert, Night city), with a strength. Then exposure,
+  contrast, saturation, warmth, straighten, reduce grain, black and white and crop. Changes save as you make them;
+  *Export JPEG* writes a new file. Your original is never changed.
+
+### Camera first, everywhere
+
+Wherever footage from several kinds of device is listed, a dedicated camera comes first: All photos, Touch-ups,
+Interval shoots, what Find & build found (chips: Camera, Drone, Phone, Action camera, Every device), and the
+editor's B track and *More footage* (Camera, then Video, Photos, Drone, Phone, All). Drone shots stay one click
+away, and the editor's establishing shots still come from the drone.
+
 ### Music library: genres, and songs whose file is gone
 
 - **Genre** chips sit over the song list, one for every genre the song files' own tags carry ("Rock; Indie" is

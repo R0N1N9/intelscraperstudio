@@ -109,7 +109,8 @@ def _runs(frames: list[dict]) -> list[list[dict]]:
             ok = MIN_GAP <= gap <= MAX_GAP
         else:
             beat = median(b["_t"] - a["_t"] for a, b in zip(cur, cur[1:]))
-            ok = abs(gap - beat) <= max(MIN_SLACK, TOLERANCE * beat)
+            # a frame or two missing (deleted, or moved to the To delete folder) leaves a gap of two or three beats
+            ok = gap >= MIN_GAP and any(abs(gap - k * beat) <= max(MIN_SLACK, TOLERANCE * beat) for k in (1, 2, 3))
         if ok:
             cur.append(c)
         else:

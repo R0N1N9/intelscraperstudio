@@ -626,7 +626,8 @@ def search(text: str = "", start: str | None = None, end: str | None = None, dev
         left_out = 0
     sorts = story.shot_types(pool)
     items = [{"id": c["id"], "kind": c["kind"], "shoot_id": c["shoot_id"], "shoot": c.get("shoot"), "name": c["src_name"],
-              "camera": c["camera"] or "Unknown camera", "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
+              "camera": c["camera"] or "Unknown camera", "device": (lambda k: "camera" if k == "unknown" else k)(media.device_kind(c["camera"])),
+              "at": c["recorded_at"], "day": _local_day(c["recorded_at"]).isoformat(),
               "duration": c["duration"], "score": c["score"], "final": c.get("user_verdict") or c.get("verdict"),
               "moment": round(max(0.0, float(c["best_end"]) - float(c.get("best_start") or 0)), 1) if c["kind"] == "video" and c.get("best_end") else None,
               "best": [round(float(c.get("best_start") or 0), 1), round(float(c["best_end"]), 1)] if c["kind"] == "video" and c.get("best_end") else None,

@@ -139,7 +139,7 @@ export function install(ctx) {
   };
 
   const moreList = (e, show) => (e.more?.clips || []).filter((c) => (!e.more.hideUsed || !e.segs.some((s) => s.clip_id === c.id))
-    && (!show || (show === 'video' || show === 'photo' ? c.kind === show : c.kind === 'video' && c.sort === show)));
+    && (!show || (show === 'video' || show === 'photo' ? c.kind === show : (!c.sort || c.sort === 'unknown' ? 'camera' : c.sort) === show)));
 
   // ---- cut to the song, in the editor: play it, tap the cuts, and the app fills them with footage
   const cutAudio = new Audio(); cutAudio.preload = 'auto';
@@ -744,17 +744,20 @@ export function install(ctx) {
   // ---- the B track: every file from the chosen time that is not in the video, in the order shot. Drag one up onto
   // the strip (the A track, the one that is rendered) to use it there; drag a shot down onto it to take it out.
   const bOn = () => localStorage.getItem('iss.edB') !== '0';
-  const B_SHOW = [['', 'All'], ['video', 'Video'], ['photo', 'Photos'], ['drone', 'Drone']];
-  function bList(e) {
-    const used = new Set(e.segs.map((s) => s.clip_id)), show = e.bShow || '';
+  const B_SHOW = [['camera', 'Camera'], ['video', 'Video'], ['photo', 'Photos'], ['drone', 'Drone'], ['phone', 'Phone'], ['', 'All']];
+  const devOf = (c) => (!c.sort || c.sort === 'unknown' ? 'camera' : c.sort);
+  // what the B track lists: a dedicated camera first, unless it has nothing from one
+  const bShow = (e) => (e.bShow !== undefined ? e.bShow : winIn(e).some((c) => devOf(c) === 'camera') ? 'camera' : '');
+  function bList(e, show = bShow(e)) {
+    const used = new Set(e.segs.map((s) => s.clip_id));
     const all = winIn(e).filter((c) => c.usable && c.final !== 'reject' && !used.has(c.id) && Number.isFinite(tOf(c))
-      && (!show || (show === 'drone' ? isAir(c) : c.kind === show)));
+      && (!show || (show === 'drone' ? isAir(c) : show === 'camera' || show === 'phone' ? devOf(c) === show : c.kind === show)));
     return (e.bDup ? all : thinPhotos(e, all)).sort((x, y) => tOf(x) - tOf(y));
   }
   function bTrack(e) {
     const on = bOn(), list = on ? bList(e) : [];
     const day = (c) => new Date(tOf(c)).toDateString();
-    const head = `<div class="ed-bhead"><button class="chip ${on ? 'on' : ''}" id="edBOn" aria-pressed="${on}" title="Show or hide the B track: the footage from the chosen time that is not in the video, to drag into it.">B track</button>${on ? `<span class="dim">${e.win?.loading ? 'Looking…' : `${plural(list.length, 'file')} from the chosen time, not in the video`}</span>${B_SHOW.map(([k, l]) => `<button class="chip ${(e.bShow || '') === k ? 'on' : ''}" data-bshow="${k}">${l}</button>`).join('')}<button class="chip ${e.bDup ? 'on' : ''}" id="edBDup" aria-pressed="${!!e.bDup}" title="Off: only the best of each take (shots of one spot a minute or two apart, frames the library found alike). On: every file.">Near-duplicates</button><span class="dim ed-bhint">Drag onto the strip above to use it; double-click puts it where it was shot. Drag a shot down here to take it out.</span>` : '<span class="dim">Hidden: footage you could drag in</span>'}</div>`;
+    const head = `<div class="ed-bhead"><button class="chip ${on ? 'on' : ''}" id="edBOn" aria-pressed="${on}" title="Show or hide the B track: the footage from the chosen time that is not in the video, to drag into it.">B track</button>${on ? `<span class="dim">${e.win?.loading ? 'Looking…' : `${plural(list.length, 'file')} from the chosen time, not in the video`}</span>${B_SHOW.map(([k, l]) => { const n = k === bShow(e) ? null : bList(e, k).length; return k && n === 0 ? '' : `<button class="chip ${bShow(e) === k ? 'on' : ''}" data-bshow="${k}" aria-pressed="${bShow(e) === k}">${l}</button>`; }).join('')}<button class="chip ${e.bDup ? 'on' : ''}" id="edBDup" aria-pressed="${!!e.bDup}" title="Off: only the best of each take (shots of one spot a minute or two apart, frames the library found alike). On: every file.">Near-duplicates</button><span class="dim ed-bhint">Drag onto the strip above to use it; double-click puts it where it was shot. Drag a shot down here to take it out.</span>` : '<span class="dim">Hidden: footage you could drag in</span>'}</div>`;
     if (!on) return `<div class="ed-btrack off">${head}</div>`;
     const items = list.slice(0, 400).map((c, k) => `${k && day(c) !== day(list[k - 1]) ? `<i class="ed-bday">${new Date(tOf(c)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</i>` : ''}<button class="ed-bitem ${c.kind === 'photo' ? 'ph' : ''} ${isAir(c) ? 'air' : ''}" draggable="true" data-bclip="${c.id}" style="background-image:url(/api/clips/${c.id}/thumb)" title="${esc(c.src_name || '')} · ${new Date(tOf(c)).toLocaleString()}${c.kind === 'video' ? ` · ${fmtDur(c.duration || 0)}` : ''}${c.score != null ? ` · score ${c.score}` : ''}${isAir(c) ? ' · from the air' : ''}"><span>${c.kind === 'video' ? fmtDur(c.duration || 0) : '◻'}${isAir(c) ? ' ✈' : ''}</span></button>`).join('');
     return `<div class="ed-btrack" id="edBTrack">${head}<div class="ed-bitems" id="edBItems">${items || `<span class="dim" style="padding:10px">${e.win?.loading ? 'Looking for footage from this time…' : 'Everything from the chosen time is in the video. Drag an end of the time bar, or press Wider, to reach more.'}</span>`}${list.length > 400 ? `<span class="dim" style="padding:10px">and ${list.length - 400} more: narrow the time bar to see them</span>` : ''}</div></div>`;
@@ -1791,7 +1794,7 @@ export function install(ctx) {
       try { const r = await api(`/stories/${e.id}/nearby?hours=${e.more.hours}${e.more.since ? '&since=' + e.more.since : ''}${e.more.until ? '&until=' + e.more.until : ''}`); e.more.clips = r.clips; } catch (err) { toast(err.message); e.more.clips = []; }
       if (e.more) { e.more.loading = false; drawEditor(); }
     };
-    $('#edMore').onclick = () => { if (e.more) { e.more = null; drawEditor(); } else { e.more = { hours: 12, clips: [], show: '', hideUsed: true }; loadMore(); } };
+    $('#edMore').onclick = () => { if (e.more) { e.more = null; drawEditor(); } else { e.more = { hours: 12, clips: [], show: 'camera', hideUsed: true }; loadMore(); } };
     if ($('#edMoreBox')) {
       $('#edHours').onchange = (ev) => { e.more.hours = +ev.target.value; loadMore(); };
       for (const [id, key] of [['edSince', 'since'], ['edUntil', 'until']]) if ($('#' + id)) $('#' + id).onchange = (ev) => { e.more[key] = ev.target.value; loadMore(); };

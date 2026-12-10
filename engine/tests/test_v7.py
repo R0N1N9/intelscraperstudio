@@ -155,3 +155,11 @@ def test_photos_worth_a_touch_up(home, tmp_path):
     assert [g["id"] for g in got] == [tilt, dark] and "Horizon" in got[0]["why"][0] and "Dark" in got[1]["why"][0]
     photo.save_edit(dark, {"exposure": 0.3})
     assert [g["id"] for g in photo.touchup_list()] == [tilt]
+
+
+def test_an_interval_shoot_stays_one_run_after_its_duds_are_moved(home, tmp_path):
+    ids, d = _interval(home, tmp_path)
+    duds = {f["id"]: f["dud"] for s in series.find_series() for f in s["frames"] if f["dud"]}
+    assert cleanup.hold(list(duds), extra=duds)["moved"] == 4
+    got = series.find_series()
+    assert len(got) == 1 and got[0]["count"] == 28 and got[0]["duds"] == []
