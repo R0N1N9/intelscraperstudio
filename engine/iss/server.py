@@ -1089,8 +1089,16 @@ def find_index():
     return jobs.submit("lookover", "Looking at your library for content search", find.index, pool="music")
 
 
+class CutIn(BaseModel):
+    id: int
+    start: float | None = None    # where in the clip the shot starts; None = at its best moment
+    seconds: float | None = None  # how long it is on screen; None = the usual hold
+
+
 class FindStoryIn(BaseModel):
     ids: list[int]
+    ordered: bool = False               # keep ids in the order given (a clip may come more than once): for another program's plan
+    cuts: list[CutIn] | None = None     # a start and a length per clip, clamped to the clip; None = each clip's best moment
     speed: bool | None = None           # slow motion and speed-ups where a shot suits them; None = as set in Settings
     title: str = ""
     prompt: str | None = None
@@ -1136,6 +1144,10 @@ def find_story(body: FindStoryIn):
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
 
+    cuts = [c.model_dump() for c in body.cuts] if body.cuts else None
+    if body.ordered or cuts:    # another program planned the video: one video, the clips as given
+        body = body.model_copy(update={"group": None, "shape": body.shape if body.shape in story.SHAPES else "mix",
+                                       "style": None if body.style == "trip" else body.style})
     if body.group not in (None, "place"):
         raise HTTPException(400, "group must be place")
     if body.group == "place":   # one video for each place and time
@@ -1175,7 +1187,7 @@ def find_story(body: FindStoryIn):
     # the trip vlog: asked for by name, or the style in Settings when nothing in the request sets the cut another way
     plain = not any((body.prompt and body.prompt.strip(), body.generate, body.photo_seconds, body.sync, body.songs, body.mix is not None,
                      body.types, body.amount, body.mode, body.speed, body.shutter, body.music is False, body.music_in, body.music_out,
-                     body.sfx, body.bars, body.outro is not None, body.shape not in (None, "split")))
+                     body.sfx, body.bars, body.outro is not None, body.shape not in (None, "split"), body.ordered, body.cuts))
     if body.style == "trip" or (body.style is None and plain and config.load().get("story_style") == "trip"):
         with db.session() as con:
             if not any(con.execute(f"SELECT 1 FROM clips WHERE id IN ({','.join('?' * len(body.ids[i:i + 500]))}) LIMIT 1",
@@ -1226,7 +1238,7 @@ def find_story(body: FindStoryIn):
                                 photo_seconds=body.photo_seconds, shutter=body.shutter, sync=body.sync,
                                 songs=body.songs, music_in=body.music_in, music_out=body.music_out, sfx=body.sfx, mix=mix,
                                 speed=body.speed, types=types, shape=body.shape, amount=body.amount, words=body.words,
-                                outro=body.outro, bars=body.bars)
+                                outro=body.outro, bars=body.bars, ordered=body.ordered, cuts=cuts)
     if body.generate or (body.prompt and body.prompt.strip()):
         def work(progress):
             request = None

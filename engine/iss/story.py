@@ -104,18 +104,19 @@ def _aerial(c: dict) -> bool:
     return c["kind"] == "video" and (media.is_drone(c.get("camera")) or high)
 
 
-def _usable(c: dict) -> bool:
+def _usable(c: dict, takes: bool = True) -> bool:
+    """Whether a clip can go into a story. `takes=False` lets the weaker of two duplicate takes through."""
     if not c.get("path") or not Path(c["path"]).exists():
         return False
     if c["kind"] == "photo":
         if Path(c["path"]).suffix.lower() not in PHOTO_OK or _final(c) == "reject":
             return False
-        return c.get("user_verdict") == "keep" or c.get("similar_to") is None
+        return c.get("user_verdict") == "keep" or not takes or c.get("similar_to") is None
     if c.get("status") != "analyzed" or not c.get("best_end"):
         return False
     if c.get("user_verdict") == "keep":
         return True
-    return _final(c) != "reject" and c.get("similar_to") is None
+    return _final(c) != "reject" and (not takes or c.get("similar_to") is None)
 
 
 def _scene_label(scene: list[dict]) -> str:
@@ -465,15 +466,16 @@ def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float,
     for s in segs[:-1]:
         room = s["win"][1] - s["win"][0]
         want = s["length"]
-        floor = min(lo, room)
+        # a length that was asked for is nudged onto a beat near it, not stretched to the usual shortest hold
+        floor = min(min(lo, max(0.5, want * 0.6)) if s.get("fixed") else lo, room)
         e = float(energy[min(int(t), len(energy) - 1)]) if energy else 0.5
-        photo = rhythm and s.get("kind") == "photo"
+        photo = rhythm and s.get("kind") == "photo" and not s.get("fixed")
         if photo:
             row = RHYTHM["loud" if e >= 0.66 else "quiet" if e < 0.33 else "mid"]
             want = min(RHYTHM_MAX, max(RHYTHM_MIN, row[n_photo % len(row)] * unit * period))
             n_photo += 1
             room, floor = max(room, want + period), RHYTHM_MIN
-        elif sync == "energy" and energy and not every:
+        elif sync == "energy" and energy and not every and not s.get("fixed"):
             want = hi - (hi - lo) * e
             if rhythm:
                 want *= SWING[n_film % len(SWING)]
@@ -746,6 +748,43 @@ def _segment(c: dict, base: float = BASE_SEG) -> dict:
     if sp != 1:
         seg["speed"] = sp
     return seg
+
+
+def _clamp_cut(c: dict, start: float | None, length: float | None, base: float = BASE_SEG) -> tuple[float, float, float]:
+    """An in-point and a length checked against the clip: (start, the room left after it, length)."""
+    if c["kind"] == "photo":
+        return 0.0, 10.0, float(min(10.0, max(1.0, float(length or PHOTO_SEG))))
+    dur = float(c["duration"] or c.get("best_end") or 0)
+    start = float(min(max(0.0, float(start or 0)), max(0.0, dur - 0.5)))
+    room = dur - start
+    return start, room, float(min(room, 30.0, max(0.5, float(length or base))))
+
+
+def _place_cut(s: dict, c: dict, cut: dict, base: float) -> None:
+    """Set a segment to the start and/or length that was asked for, clamped to the clip.
+
+    A given start is kept as given ("pin"); a given length is kept but for beat sync ("fixed"). With a length
+    alone, the shot stays on the clip's best moment and spreads out around it when it is longer than that."""
+    start, seconds = cut.get("start"), cut.get("seconds")
+    if c["kind"] == "photo":
+        if seconds is not None:
+            s["length"] = _clamp_cut(c, None, seconds)[2]
+            s["win"] = [0.0, max(PHOTO_MAX, s["length"])]
+            s["fixed"] = True
+        return
+    s.pop("speed", None)    # a cut asked for plays at normal speed
+    s.pop("found", None)
+    if start is not None:
+        a, room, length = _clamp_cut(c, start, seconds, min(base, s["length"]))
+        s.update(win=[a, a + room], length=length, pin=True, fixed=seconds is not None)
+    elif seconds is not None:
+        dur = float(c["duration"] or c.get("best_end") or 0)
+        length = _clamp_cut(c, 0.0, seconds)[2]
+        a, b = s["win"]
+        if length > b - a:
+            a = max(0.0, min(dur - length, (a + b - length) / 2))
+            s["win"] = [a, a + length]
+        s.update(length=length, fixed=True)
 
 
 def _in_hours(c: dict, part: str) -> bool:
@@ -1919,8 +1958,15 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
                sfx: bool | None = None, use: str | None = None, mix: dict | None = None,
                speed: bool | None = None, types: dict | None = None, shape: str | None = None,
                amount: str | None = None, words: str | None = None, outro: bool | None = None,
-               bars: bool | None = None) -> dict:
+               bars: bool | None = None, ordered: bool = False, cuts: list[dict] | None = None) -> dict:
     """Decide what goes into a story and in which order. Reads the catalog only.
+
+    `ordered` keeps `clip_ids` exactly in the order given, for a program that has planned the video itself:
+    a clip may come more than once, weaker duplicate takes are not left out, and nothing is rearranged,
+    added or dropped to fit a length (no scenes by time and place, no aerial opener, no strongest clip last).
+    `cuts` is [{"id", "start", "seconds"}]: where a clip starts and how long it is on screen, clamped to the
+    clip as in the video editor. A clip without one, or without one of the two, uses its best moment. When a
+    clip comes more than once, its cuts are taken in turn. Beat sync still nudges a given length onto a beat.
 
     `words` puts words on the picture: one of WORDS (None = as set in Settings).
 
@@ -1989,21 +2035,41 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         raise ValueError(f"words must be one of {', '.join(WORDS)}")
     with db.session() as con:
         if clip_ids:
-            ids = sorted({int(i) for i in clip_ids})
+            given = [int(i) for i in clip_ids]
+            if ordered and len(given) > MAX_SEGMENTS:
+                raise ValueError(f"A story can hold at most {MAX_SEGMENTS} clips")
+            ids = sorted(set(given))
             clips = [c for i in range(0, len(ids), 500) for c in db.rows(con.execute(
                 f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500]))]
             clips.sort(key=lambda c: (c["recorded_at"] or "", c["id"]))
             if not clips:
                 raise ValueError("None of those clips are in the library any more")
+            first_shot = clips[0]["recorded_at"]
+            by_clip: dict[int, list[dict]] = {}
+            for cut in cuts or []:
+                if int(cut["id"]) not in ids:
+                    raise ValueError(f"cuts names clip {cut['id']}, which is not in ids")
+                by_clip.setdefault(int(cut["id"]), []).append(cut)
+            if ordered:  # as given, a clip once for every time it is named
+                found_ = {c["id"]: c for c in clips}
+                clips = [dict(found_[i]) for i in given if i in found_]
+            for c in clips:  # each place in the story takes the clip's next cut
+                queue = by_clip.get(c["id"])
+                c["_cut"] = queue.pop(0) if queue else None
             shoot_id = Counter(c["shoot_id"] for c in clips).most_common(1)[0][0]
-            shoot = {"name": (title or "").strip()[:120] or "Selection", "started_at": clips[0]["recorded_at"]}
+            shoot = {"name": (title or "").strip()[:120] or "Selection", "started_at": first_shot}
         else:
+            if ordered or cuts:
+                raise ValueError("ordered and cuts go with clip_ids")
             shoot = db.row(con.execute("SELECT * FROM shoots WHERE id=?", (shoot_id,)).fetchone())
             clips = db.rows(con.execute("SELECT * FROM clips WHERE shoot_id=? ORDER BY recorded_at, id", (shoot_id,)))
     if not shoot:
         raise ValueError("No such shoot")
     here = "your selection" if clip_ids else "this shoot"
-    usable = [c for c in clips if _usable(c)]
+    usable = [c for c in clips if _usable(c, takes=not ordered)]
+    if ordered and usable and len(usable) < len(clips):
+        out_ = list(dict.fromkeys(c["src_name"] for c in clips if not _usable(c, takes=False)))
+        notes.append("Left out, because they cannot be used (rejected, not analyzed yet, or not reachable): " + ", ".join(out_))
     if not usable:
         waiting = sum(1 for c in clips if c["status"] in ("imported", "analyzing"))
         missing = sum(1 for c in clips if not Path(c["path"]).exists())
@@ -2031,28 +2097,34 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             shape = "wide" if n_shape["wide"] >= n_shape["tall"] else "tall"
         elif n_shape["tall"]:
             shape = "tall"
-    usable = apply_shape(usable, shape, notes)
+    if not ordered:     # the clips given are the clips used: none is left out for its shape or sort
+        usable = apply_shape(usable, shape, notes)
+        usable = apply_types(usable, types, notes)
     if shape == "tall":
         d.setdefault("aspect", "9:16")
-    usable = apply_types(usable, types, notes)
     if not clip_ids:
         usable = _thin_photos(usable)
-    arranged = d.get("order") in ("best_first", "reverse")
+    if ordered:
+        d.pop("order", None)  # the order given is the order
+    arranged = ordered or d.get("order") in ("best_first", "reverse")
     scenes = []
-    for group in split_scenes(usable, cfg["scene_gap_minutes"]):
+    for group in [usable] if ordered else split_scenes(usable, cfg["scene_gap_minutes"]):
         segs = [_segment(c, base) for c in group]
         if photo_seconds:
             for s in segs:
                 if s["kind"] == "photo":
                     s["length"] = float(min(PHOTO_HOLD_MAX, max(0.8, photo_seconds)))
                     s["win"] = [0.0, max(PHOTO_MAX, s["length"])]
+        for s, c in zip(segs, group):
+            if c.get("_cut"):
+                _place_cut(s, c, c["_cut"], base)
         aerials = [s for s in segs if s["aerial"]]
         if aerials and len(segs) > 1 and not arranged:  # open the scene on its establishing shot
             lead = max(aerials, key=lambda s: s["score"])
             segs.remove(lead)
             segs.insert(0, lead)
-        scenes.append({"label": _scene_label(group), "segments": segs})
-    if cfg.get("story_recuts", True):
+        scenes.append({"label": shoot["name"] if ordered else _scene_label(group), "segments": segs})
+    if cfg.get("story_recuts", True) and not ordered:
         have = sum(s["length"] for sc in scenes for s in sc["segments"])
         if have < target * 0.9:
             add_recuts(scenes, {c["id"]: c for c in usable}, target - have, notes, most=RECUTS_ASKED if picked_length and not mine else RECUTS_MAX)
@@ -2089,10 +2161,11 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         closer = max(videos, key=lambda s: s["score"])
         last.remove(closer)
         last.append(closer)
-        closer["length"] = min(mine["closer"] if mine and "pace" not in d else hi, closer.get("found") or (closer["win"][1] - closer["win"][0]))
+        if not closer.get("fixed"):
+            closer["length"] = min(mine["closer"] if mine and "pace" not in d else hi, closer.get("found") or (closer["win"][1] - closer["win"][0]))
     if mine and "pace" not in d and not arranged:
         opener = scenes[0]["segments"][0]
-        if opener["kind"] == "video" and opener is not last[-1]:
+        if opener["kind"] == "video" and opener is not last[-1] and not opener.get("fixed"):
             opener["length"] = max(lo, min(mine["opener"], opener["win"][1] - opener["win"][0]))
     apart = cfg.get("story_variety", True) and not arranged and use != "both"
     if apart:     # clips you picked yourself are set apart too, but none of them is left out
@@ -2118,10 +2191,11 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if clip_ids and not picked_length:
         target = max(target, total)  # a hand-picked selection is used whole unless you set a length
     if total > target:  # shorter holds first, then drop the weakest clips (never a whole scene)
-        k = target / total
-        for s in flat():
+        free = [s for s in flat() if not s.get("fixed")]  # a length that was asked for stays
+        k = max(0.0, target - (total - sum(s["length"] for s in free))) / max(1e-6, sum(s["length"] for s in free))
+        for s in free:
             s["length"] = max(min(lo, s["length"]), s["length"] * k)
-        while sum(s["length"] for s in flat()) > target * 1.1:  # a little over beats losing a clip
+        while not ordered and sum(s["length"] for s in flat()) > target * 1.1:  # a little over beats losing a clip
             spare = [(s, sc) for sc in scenes if len(sc["segments"]) > 1 for s in sc["segments"][1:]
                      if s is not last[-1]]
             if not spare:
@@ -2172,6 +2246,9 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
             use_ = s["length"] * (sp if s["kind"] == "video" else 1)   # how much of the clip the shot draws on
             s["length"] = round(s["length"], 3)
             hold = s.pop("hold", None)   # a shot cut on a camera move keeps that end of its window
+            if s.pop("pin", False):      # a start that was asked for stays where it was put
+                hold = "start"
+            s.pop("fixed", None)
             s["start"] = 0.0 if s["kind"] == "photo" else round(
                 a if hold in ("start", "both") else max(a, b - use_) if hold == "end" else max(a, min(b - use_, (a + b - use_) / 2)), 3)
             t += s["length"]
