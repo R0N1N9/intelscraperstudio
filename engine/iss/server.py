@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import cuts as cuts_lib
-from . import __version__, analyze, brief, cleanup, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -105,6 +105,18 @@ async def _lifespan(_app):
                     jobs.submit("analyze", "Measuring camera moves (once, so cuts can match)", _moves)
                 else:
                     config.save({"moves_v": 1})
+        except Exception:
+            pass
+        try:  # vertical and square videos are cropped around the subject, which older clips never had noted: note it once
+            if int(config.load().get("subject_v") or 0) < 1:
+                if compose.subjects_waiting():
+                    def _subjects(progress):
+                        res = compose.find_subjects(progress)
+                        config.save({"subject_v": 1})
+                        return res
+                    jobs.submit("analyze", "Finding the subject in each clip (once, for vertical and square videos)", _subjects)
+                else:
+                    config.save({"subject_v": 1})
         except Exception:
             pass
         try:  # best parts follow what happens in the picture, which older clips never had measured: measure it once

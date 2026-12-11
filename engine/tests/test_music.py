@@ -165,12 +165,13 @@ def test_the_music_steps_back_for_what_the_camera_heard(tmp_path, home):
     p = story.plan_story(None, 32, True, song[0], clip_ids=ids, amount="breaks")
     assert p.get("lanes") and len(p["tracks"]) == 2 and any("steps back" in n for n in p["notes"]), p["notes"]
     segs = [s for sc in p["scenes"] for s in sc["segments"]]
+    a, b = p["tracks"]
     at = 0.0
-    for s in segs:
-        if s["clip_id"] == loud["id"]:
+    for s in segs:      # the loud clip may be cut from more than once: the gap opens on one of its shots
+        if s["clip_id"] == loud["id"] and abs(a["end"] - at) < 0.01:
             break
         at += s["length"]
-    a, b = p["tracks"]
+    assert s["clip_id"] == loud["id"]
     assert abs(a["end"] - at) < 0.01 and b["start"] - a["end"] >= story.LIVE_MIN - 0.01     # the gap opens on the loud shot
     assert abs((b["offset"] - a["offset"]) - (b["start"] - a["start"])) < 0.01               # the song comes back in place
     assert s["length"] >= 4.0                                                               # and the shot is held to be heard

@@ -180,10 +180,12 @@ def test_old_clips_get_their_camera_moves_measured_once(home, tmp_path, monkeypa
                         (cid, 1, f"h{cid}", f"c{cid}.mp4", str(clip), "video", 3.0, 320, 180, "analyzed", json.dumps({"focus": 50})))
     assert analyze.moves_waiting() == 2 and config.load()["moves_v"] == 0
     assert analyze.measure_moves(ids=[2]) == {"measured": 1, "not_read": 0} and analyze.moves_waiting() == 1
+    import time
+    t0 = time.time() - 1
     with TestClient(server.app) as client:        # starting the app measures the rest, once
-        import time
         for _ in range(200):
-            mine = [j for j in client.get("/api/jobs").json() if j["title"] == "Measuring camera moves (once, so cuts can match)"]
+            mine = [j for j in client.get("/api/jobs").json() if j["title"] == "Measuring camera moves (once, so cuts can match)"
+                    and j["started"] >= t0]     # not one an earlier test in the same run left in the list
             if mine and mine[0]["status"] in jobs.FINISHED:
                 break
             time.sleep(0.1)

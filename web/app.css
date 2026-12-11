@@ -985,3 +985,5 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .ed-view img.as-card,#edAll img.as-card{background:#fff;padding:10% 18%;object-fit:contain}
 .ed-live-words{position:absolute;left:8%;right:8%;bottom:16%;z-index:6;text-align:center;color:#fff;font-weight:700;font-size:clamp(15px,2.2vw,24px);text-shadow:0 2px 10px rgba(0,0,0,.85);pointer-events:none;letter-spacing:.03em}
 
+.ed-grp{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center;padding-left:10px;border-left:1px solid var(--line)}
+.ed-grp-n{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}

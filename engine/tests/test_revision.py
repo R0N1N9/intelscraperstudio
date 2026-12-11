@@ -233,3 +233,46 @@ def test_fixes_after_review(tmp_path):
     again = {"scenes": [{"segments": [{"clip_id": i, "length": 1.0, "kind": "video"} for i in range(4)]}], "render": {}}
     assert style.record_edit_feedback(mine, again, story_id=7, source_id=6) is not None
     assert style.profile()["edits_learned"] == 1
+
+
+def test_what_the_review_left_open(tmp_path):
+    """Your pacing per part of a song is used, the music dips for talking only, and old clips get their subject noted."""
+    from iss import render
+    # pacing: quiet parts take your intro and breakdown lengths, loud parts your drop length, the middle in between
+    pace = {"intro": 5.0, "breakdown": 4.0, "groove": 2.5, "drop": 1.0}
+    assert story._paced(pace, 0.05) == 4.5 and story._paced(pace, 0.5) == 2.5 and story._paced(pace, 0.95) == 1.0
+    assert 1.0 < story._paced(pace, 0.7) < 2.5 and story._paced({}, 0.5) is None and story._paced({"drop": 1.0}, 0.5) is None
+    beats = [round(i * 0.5, 3) for i in range(120)]
+    def cut(p):
+        segs = [{"kind": "video", "length": 3.0, "win": [0.0, 9.0]} for _ in range(8)]
+        story.cut_to_music(segs, {"beats": beats, "energy": [0.95] * 70}, "energy", 2.0, 6.0, pace=p)
+        return [s["length"] for s in segs[:-1]]
+    assert max(cut(pace)) <= 1.01 < min(cut(None))      # a loud song: your one-second drop shots, not the usual two
+
+    # talking: only the lines heard in shots that play with their sound, at the speed they were filmed
+    db.init()
+    talk = {"lines": [{"start": 2.0, "end": 3.5, "text": "So this is"}, {"start": 8.0, "end": 9.0, "text": "later"}]}
+    with db.session() as con:
+        con.execute("INSERT INTO shoots(id, name) VALUES (1, 'S')")
+        for cid, sp in ((1, talk), (2, None)):
+            con.execute("INSERT INTO clips(id, shoot_id, hash, src_name, path, kind, duration, status, speech, thumb, metrics) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (cid, 1, f"h{cid}", f"c{cid}.mp4", "x", "video", 10.0, "analyzed", db.dumps(sp) if sp else None, None, "{}"))
+    segs = [{"clip_id": 2, "kind": "video", "start": 0, "length": 2.0}, {"clip_id": 1, "kind": "video", "start": 1.0, "length": 4.0},
+            {"clip_id": 1, "kind": "video", "start": 1.0, "length": 4.0, "speed": 0.5}, {"clip_id": 1, "kind": "video", "start": 1.0, "length": 4.0, "mute": True}]
+    assert render.talk_spans(segs, [60, 120, 120, 120], 30) == [(2.85, 4.8)]
+    assert render.talk_spans(segs[:1], [60], 30) == []      # nobody talks: the music is left alone
+
+    # the subject of clips analyzed before it was kept is read from the small picture the app already has
+    img = np.full((360, 640, 3), 30, np.uint8)
+    cv2.circle(img, (470, 180), 70, (240, 240, 240), -1)
+    thumb = tmp_path / "t.jpg"
+    cv2.imwrite(str(thumb), img)
+    with db.session() as con:
+        con.execute("UPDATE clips SET thumb=? WHERE id=1", (str(thumb),))
+    if compose.subject_model():
+        assert compose.subjects_waiting() == 1
+        got = compose.find_subjects()
+        assert got["looked_at"] == 1 and compose.subjects_waiting() == 0
+        with db.session() as con:
+            m = db.row(con.execute("SELECT metrics FROM clips WHERE id=1").fetchone())["metrics"]
+        assert m["subject_v"] == 1 and ("subject" not in m or m["subject"][0] > 0.55)

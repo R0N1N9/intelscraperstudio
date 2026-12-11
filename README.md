@@ -73,6 +73,10 @@ any camera that records MP4/MOV.
 
 A switch on the Videos screen chooses between **Recommended** (the tool's own cut) and **My style** (shot lengths, opener and closer, length, format, music mood, beat-cutting and colour taken from your videos). Each story is labelled with the mode it was built in, and a typed request still wins wherever it is specific. The videos are only read, and you can remove any of them from the profile. For YouTube uploads, use your exported files or the downloads YouTube Studio offers for your own videos; the app does not fetch from YouTube itself.
 
+**Rendering, colour and sound.** Footage shot in a log profile (S-Log3, S-Log2, D-Log, D-Log M) is converted with a colour table made for that profile, with highlights that roll off instead of clipping; put your own `.cube` files in a folder and name it under Settings to use those instead. Vertical and square videos are cropped around the subject the app found in each shot (clips analyzed before this get theirs noted once, in the background, from the small pictures the app already keeps). Shots render side by side and are kept, so changing one shot in the editor does not render the others again. Every video is set to one loudness (-14 LUFS) with a single fixed gain, so nothing pumps, and the music dips only while someone is talking in a shot, not for wind or waves. Narration lines are set to one speaking level above the music.
+
+**My style, continued.** Besides your finished videos, My style learns from videos you change in the editor and render: only what you changed counts, and a video worked on several times counts once. Where your videos show how long you hold shots in the quiet, moving and loudest parts of a song, new cuts in your style follow that. In the editor, *3 Takes* builds three cuts of the same footage to compare; *Your cut* or Undo brings back the video as it was, with its look, format and song.
+
 **Cutting to the music.** *How cuts follow the music* in Settings (or a phrase in your request) picks one of:
 - **Off**: cut where the clips say and ignore the beat.
 - **Loose** (default): keep the planned shot lengths, nudging each cut onto a nearby beat.

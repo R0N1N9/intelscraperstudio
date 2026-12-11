@@ -266,7 +266,7 @@ def cut_on_marks(segs: list[dict], marks: list[float]) -> int:
 
 
 def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None,
-                rhythm: bool = False) -> str | None:
+                rhythm: bool = False, pace: dict | None = None) -> str | None:
     """Line the song up with the picture and move the cuts as `sync` says. Returns a line about what happened."""
     every = every or EVERY.get(sync)
     if every:
@@ -289,7 +289,7 @@ def follow_song(segs: list[dict], track: dict, sync: str, lo: float, hi: float, 
     if sync == "marks":
         landed = cut_on_marks(segs, track["marks"])
         return f"Music: cuts on the marks you tapped on “{track['title']}” ({landed} of {len(segs) - 1} cuts landed on a mark)"
-    landed = cut_to_music(segs, track, sync, lo, hi, every, rhythm)
+    landed = cut_to_music(segs, track, sync, lo, hi, every, rhythm, pace)
     if rhythm and not every and sync in SYNC_NOTES and len(track["beats"]) >= 4:
         held = sorted(s["length"] for s in segs[:-1] if s.get("kind") == "photo")
         if len(held) >= 4 and held[-1] > held[0] * 1.9:
@@ -358,7 +358,8 @@ def _song_parts(scene_segs: list[list[dict]], first: dict, vibe: str | None) -> 
 
 
 def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, hi: float, every: int | None = None,
-              several: bool = False, vibe: str | None = None, rhythm: bool = False) -> tuple[list[dict], list[str]]:
+              several: bool = False, vibe: str | None = None, rhythm: bool = False,
+              pace: dict | None = None) -> tuple[list[dict], list[str]]:
     """Put the music under the cut and move the cuts onto it. Returns the songs in order and lines about them.
 
     Each song is {"id", "title", "path", "offset" (where in the song it starts), "start" and "end" (when it plays
@@ -368,7 +369,7 @@ def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, h
     brief = lambda t: {"id": t["id"], "title": t["title"], "path": t["path"]}  # noqa: E731
     parts = _song_parts(scene_segs, first, vibe) if several and sync != "marks" and len(segs) > 1 else [(0, first)]
     if len(parts) == 1:
-        said = follow_song(segs, first, sync, lo, hi, every, rhythm)
+        said = follow_song(segs, first, sync, lo, hi, every, rhythm, pace)
         return [{**brief(first), "offset": first.get("offset", 0.0), "start": 0.0, "end": None}], [said] if said else []
     on_grid = bool(every) or sync in EVERY or sync in SYNC_NOTES
     first_seg = [sum(len(g) for g in scene_segs[:i]) for i, _ in parts]  # the shot each song starts on
@@ -393,7 +394,7 @@ def lay_music(scene_segs: list[list[dict]], first: dict, sync: str, lo: float, h
             if 0 <= j < len(se):
                 energy[sec] = se[j]
     grid = {"title": first["title"], "beats": sorted(beats), "energy": energy, "marks": None}
-    said = follow_song(segs, grid, sync, lo, hi, every, rhythm)
+    said = follow_song(segs, grid, sync, lo, hi, every, rhythm, pace)
     actual, t = [], 0.0
     for i, s in enumerate(segs):
         if i in first_seg:
@@ -440,8 +441,26 @@ RHYTHM_MIN, RHYTHM_MAX = 0.45, 6.0      # no photo shorter or longer than this w
 SWING = (1.0, 0.6, 1.0, 1.5)            # film cut by the song's loudness: short and long shots take turns
 
 
+def _paced(pace: dict | None, e: float) -> float | None:
+    """How long you hold a shot where the song is this loud (0..1), from the shot lengths measured in each part of
+    your own videos: quiet is their intros and breakdowns, the middle their grooves, loud their drops. None when
+    your videos give nothing to go on."""
+    if not pace:
+        return None
+    quiet = [float(pace[k]) for k in ("intro", "breakdown") if pace.get(k)]
+    pts = [(x, v) for x, v in ((0.15, sum(quiet) / len(quiet) if quiet else None), (0.5, pace.get("groove")), (0.85, pace.get("drop"))) if v]
+    if len(pts) < 2:
+        return None
+    if e <= pts[0][0]:
+        return float(pts[0][1])
+    for (x0, v0), (x1, v1) in zip(pts, pts[1:]):
+        if e <= x1:
+            return float(v0 + (v1 - v0) * (e - x0) / (x1 - x0))
+    return float(pts[-1][1])
+
+
 def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float, every: int | None = None,
-                 rhythm: bool = False) -> int:
+                 rhythm: bool = False, pace: dict | None = None) -> int:
     """Set segment lengths so the cuts between them follow the song. Returns how many cuts landed on a beat.
 
     sync:
@@ -476,11 +495,14 @@ def cut_to_music(segs: list[dict], track: dict, sync: str, lo: float, hi: float,
             n_photo += 1
             room, floor = max(room, want + period), RHYTHM_MIN
         elif sync == "energy" and energy and not every and not s.get("fixed"):
-            want = hi - (hi - lo) * e
+            mine = _paced(pace, e)      # your own pacing for this part of a song, when your videos show one
+            want = hi - (hi - lo) * e if mine is None else min(MAX_SEG * 2, max(0.4, mine))
             if rhythm:
                 want *= SWING[n_film % len(SWING)]
                 n_film += 1
-            want = min(room, max(min(lo, room), want))
+            want = min(room, max(min(lo if mine is None else min(lo, mine), room), want))
+            if mine is not None:
+                floor = min(floor, max(0.4, want * 0.8))
         if every:
             want = every * period
         goal = t + want
@@ -1308,6 +1330,10 @@ def lay_breaks(scenes: list[dict], tracks: list[dict], clips: dict, amount: str,
             room = float(clips[s["clip_id"]].get("duration") or w1) - 0.2
             if w1 - w0 < LIVE_SHOT and room > w1:    # the picked moment is short: let the shot run on past it
                 s["win"] = [w0, min(room, w0 + LIVE_SHOT)]
+            w0, w1 = s["win"]
+            if w1 - w0 < LIVE_SHOT:     # no film left after it (another cut of the clip took the rest): start earlier instead
+                used = max((o["win"][1] for o in segs if o is not s and o.get("clip_id") == s["clip_id"] and o["win"][1] <= w0 + 0.01), default=0.0)
+                s["win"] = [max(used, w1 - LIVE_SHOT), w1]
             more = min(s["win"][1] - s["win"][0], max(s["length"], LIVE_SHOT)) - s["length"]   # hold it: let it be heard
             if beat:
                 more = math.floor(more / beat + 1e-6) * beat   # the cuts after it stay on the beat
@@ -2239,7 +2265,8 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     tracks: list[dict] = []
     if track:
         tracks, said = lay_music([sc["segments"] for sc in scenes], track, sync, lo, hi, d.get("every"),
-                                 several=songs == "several", vibe=d.get("vibe"), rhythm=not photo_seconds)
+                                 several=songs == "several", vibe=d.get("vibe"), rhythm=not photo_seconds,
+                                 pace=(mine.get("sections") or None) if mine and not asked_sync else None)
         notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x
                   or x.startswith("Photos follow")]
     broke = False
@@ -3822,14 +3849,14 @@ def plan_takes(story_id: int, track_id: int | None = None) -> dict:
     has_style = style.profile() is not None
     specs = [
         ("mine", "My style" if has_style else "Balanced cut",
-         "Your learned pacing, look & dynamic beat sync" if has_style else "Balanced dynamic rhythm",
+         "Your usual pacing and look" if has_style else "Follows the song, nothing extreme",
          {"mode": "mine" if has_style else "recommended", "sync": "energy", "speed": None, "bars": None}),
-        ("lively", "Lively · drop-driven",
-         "Faster cuts on the energy curve + smooth slow-mo",
+        ("lively", "Lively",
+         "Faster cuts and some slow motion",
          {"mode": "recommended", "sync": "energy", "speed": True, "bars": False,
           "request": {"directives": {"pace": "fast", "sync": "energy"}}}),
-        ("calm", "Calm · cinematic",
-         "Longer holds, 24 fps, cinema bars & polished look",
+        ("calm", "Calm",
+         "Longer shots, 24 frames a second, cinema bars",
          {"mode": "recommended", "sync": "loose", "speed": True, "bars": True,
           "request": {"directives": {"pace": "slow", "look": "polish"}}}),
     ]

@@ -391,6 +391,40 @@ def shot_fades(segs: list[dict], scene_of: list[int], photo_style: str | None, h
     return out
 
 
+def talk_spans(segs: list[dict], counts: list[int], fps: int) -> list[tuple[float, float]]:
+    """When someone is talking in the finished video, in its own seconds: the lines heard in each shot that plays
+    at the speed it was filmed with its sound on, from the words found in the clip. The music steps back for
+    these and for nothing else, so wind, waves and traffic do not make it pump."""
+    from . import story
+    ids = sorted({s["clip_id"] for s in segs if s.get("kind") == "video" and s.get("clip_id")})
+    said: dict[int, list] = {}
+    try:
+        with db.session() as con:
+            for i in range(0, len(ids), 500):
+                for r in db.rows(con.execute(f"SELECT id, speech FROM clips WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])):
+                    said[r["id"]] = [ln for ln in ((r.get("speech") or {}).get("lines") or []) if ln.get("end") is not None]
+    except Exception:  # noqa: BLE001 - the catalog cannot be read: the music is simply left alone
+        return []
+    out: list[list[float]] = []
+    t = 0.0
+    for n, s in zip(counts, segs):
+        if "skipped" in s:
+            continue
+        dur = n / fps
+        if s.get("kind") == "video" and not s.get("mute") and story.clean_speed(s.get("speed")) == 1:
+            a0 = float(s.get("start") or 0)
+            for ln in said.get(s.get("clip_id")) or []:
+                a, b = max(float(ln.get("start") or 0), a0), min(float(ln["end"]), a0 + dur)
+                if b - a >= 0.2:
+                    a, b = max(0.0, t + a - a0 - 0.15), t + b - a0 + 0.3
+                    if out and a <= out[-1][1] + 0.4:
+                        out[-1][1] = max(out[-1][1], b)
+                    else:
+                        out.append([a, b])
+        t += dur
+    return [(round(a, 2), round(b, 2)) for a, b in out[:80]]
+
+
 LOUD_BOOST = 20.0   # a quiet mix is turned up by no more than this many dB, so hiss is not made into the soundtrack
 
 
@@ -577,11 +611,14 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
                              for x in songs)
             cam = f"volume='1-{1 - low}*min(1,{under})':eval=frame"
         duck = bool(songs) and look.get("camera_sound") is not False and look.get("music_amount") != "turns"
+        talk = talk_spans([s for _, s in segs], counts, FPS) if duck else []
+        duck = bool(talk)
         mix: list[str] = []
         song_labels: list[str] = []
         extra_labels: list[str] = []
         if duck:
-            mix.append(f"[0:a]{cam},asplit=2[cam][cam_sc]")
+            heard = "+".join(f"between(t,{a},{b})" for a, b in talk)
+            mix.append(f"[0:a]{cam},asplit=2[cam][cam_k];[cam_k]volume='min(1,{heard})':eval=frame[cam_sc]")
         else:
             mix.append(f"[0:a]{cam}[cam]")
         n_in = 1

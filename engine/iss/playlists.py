@@ -336,6 +336,7 @@ def import_export(path: str | Path) -> dict:
     rows = read_export(path)
     _table()
     with db.session() as con:
+        con.execute("BEGIN IMMEDIATE")   # takes its turn to write first: reading, then writing, fails if another task wrote in between
         # earlier versions dated a song with no date by when its playlist was last changed; those dates were wrong
         con.executemany("DELETE FROM playlist_songs WHERE playlist=? AND title=? AND artist=? AND added_on=? AND added_at IS NULL",
                         [(r["playlist"], r["title"], r["artist"], r["_was"]) for r in rows if r.get("_was")])

@@ -87,6 +87,11 @@ def test_a_song_whose_file_is_gone_is_stood_in_for_by_its_copy(tmp_path, home):
     assert playlists.library_duplicates() == {first: copy}                   # the copy that is still there is the one used
     assert story.pick_track(0, first)["id"] == copy and story.pick_track(10)["id"] == copy
     with TestClient(server.app) as c:
-        rows = {t["id"]: t for t in c.get("/api/music").json()}
+        import time
+        for _ in range(100):     # the tidy-up runs just after the app starts
+            rows = {t["id"]: t for t in c.get("/api/music").json()}
+            if first not in rows:
+                break
+            time.sleep(0.1)
         # starting the app tidies up: the copy whose file is gone is taken off the list, the one still there stays
         assert first not in rows and rows[copy]["missing"] is False and rows[copy]["dup_of"] is None

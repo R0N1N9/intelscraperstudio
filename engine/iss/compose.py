@@ -213,3 +213,45 @@ def add_to(metrics: dict, reasons: list[str], comp: dict | None) -> list[str]:
         return reasons
     kept = [r for r in reasons if r != "Nothing stands out either way"]
     return (kept[:2] + [note]) if len(kept) >= 3 else kept + [note]
+
+
+def _subject_todo() -> list[dict]:
+    from . import db
+    with db.session() as con:
+        rows = db.rows(con.execute("SELECT id, thumb, metrics FROM clips WHERE status='analyzed' AND thumb IS NOT NULL"))
+    return [c for c in rows if "subject" not in (c["metrics"] or {}) and not (c["metrics"] or {}).get("subject_v")]
+
+
+def subjects_waiting() -> int:
+    """How many clips and photos were analyzed before the place of the subject was kept."""
+    return len(_subject_todo()) if subject_model() else 0
+
+
+def find_subjects(progress=lambda done, total, msg: None) -> dict:
+    """Note where the subject is in clips and photos analyzed before that was kept, so vertical and square videos
+    can be cropped around it. Looks at the small picture the app already made of each one: no drive needs to be
+    connected and no file of yours is read or changed."""
+    from . import db
+    todo = _subject_todo() if subject_model() else []
+    found = missing = 0
+    for i, c in enumerate(todo):
+        if i % 25 == 0:
+            progress(i, len(todo), f"Finding the subject · {i} of {len(todo)}")
+        m = dict(c["metrics"] or {})
+        img = cv2.imread(str(c["thumb"])) if Path(str(c["thumb"])).is_file() else None
+        if img is None:
+            missing += 1
+            continue
+        try:
+            sub = _subject(subject_mask(img))
+        except Exception:  # noqa: BLE001 - one picture that cannot be read does not stop the rest
+            missing += 1
+            continue
+        m["subject_v"] = 1
+        if sub:
+            m["subject"] = [sub["x"], sub["y"]]
+            found += 1
+        with db.session() as con:
+            con.execute("UPDATE clips SET metrics=? WHERE id=?", (db.dumps(m), c["id"]))
+    progress(len(todo), len(todo), f"Subject found in {found} of {len(todo)}")
+    return {"looked_at": len(todo) - missing, "found": found, "not_read": missing}
