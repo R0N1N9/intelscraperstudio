@@ -38,7 +38,6 @@ import pytest
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("ISS_HOME", str(tmp_path / "iss_home"))
-    luts._builtin_lut.cache_clear()
 
 
 def test_luts_generation_override_and_render(tmp_path):
@@ -151,7 +150,7 @@ def test_style_feedback_and_warmth_grade(tmp_path):
 
 
 def test_web_index_has_no_duplicate_ids():
-    html = Path("web/index.html").read_text(encoding="utf-8")
+    html = (Path(__file__).resolve().parents[2] / "web" / "index.html").read_text(encoding="utf-8")
     ids = re.findall(r'\bid="([^"]+)"', html)
     dups = {x for x in ids if ids.count(x) > 1}
     assert not dups, f"Duplicate DOM IDs in web/index.html: {dups}"
@@ -192,3 +191,45 @@ def test_plan_takes_generates_three_distinct_cuts(tmp_path):
     assert calm["fps"] == 24 and calm["bars"] is True and calm["look"] == "polish"
     assert len(res["clips"]) == 3
 
+
+
+def test_fixes_after_review(tmp_path):
+    """What a review of the revision turned up: each of these was wrong or failed outright."""
+    # the log curves have no step in them and keep highlights: S-Log3 at 70% of the file's range is not yet white
+    g = np.linspace(0, 1, 2001)
+    ramp = np.stack([g, g, g], -1)
+    for key in ("slog3", "slog2", "dlog", "dlogm", "log"):
+        y = luts._TRANSFORMS[key](ramp)[:, 1]
+        d = np.diff(y)
+        assert d.min() >= 0 and d.max() < 0.004, key
+    assert luts._slog3_to_rec709(np.array([[0.7, 0.7, 0.7]]))[0, 1] < 0.97
+    assert abs(luts._slog3_to_rec709(np.array([[(420 - 64) / 876] * 3]))[0, 1] - 0.41) < 0.03   # mid grey, as FFmpeg hands it over
+    assert luts._slog3_to_rec709(np.array([[(110 - 64) / 876] * 3]))[0, 1] > 0.002              # shadows just over black are kept
+
+    # a silent video under three seconds renders (one-pass loudnorm failed on it), and a mix is set to the level
+    config.save({"stories_root": str(tmp_path / "Stories")})
+    db.init()
+    clip = _make_video(tmp_path / "quiet.mp4", seconds=2.5, audio=False)
+    seg = {"clip_id": 1, "name": "quiet.mp4", "kind": "video", "path": str(clip), "start": 0.0, "length": 2.0, "log": False}
+    plan = {"scenes": [{"label": "A", "segments": [seg]}], "render": {}, "track": None}
+    out = tmp_path / "quiet_out.mp4"
+    total, n, skipped = story._cut(plan, out)
+    assert out.is_file() and n == 1 and not skipped and abs(total - 2.0) < 0.1
+    from iss import render
+    loud = tmp_path / "loud.wav"
+    subprocess.run([media.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=300:duration=6",
+                    "-af", "volume=-30dB", "-ac", "2", str(loud)], check=True)
+    gain, over = render._loud_gain(loud, -14.0)
+    assert 0 < gain <= render.LOUD_BOOST and not over
+    quiet = tmp_path / "none.wav"
+    subprocess.run([media.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-t", "2", "-i", "anullsrc=r=48000:cl=stereo", str(quiet)], check=True)
+    assert render._loud_gain(quiet, -14.0) == (0.0, False) and render.level_filter(quiet, -14.0) == ""
+
+    # a cut rendered as the app made it teaches nothing; an edit of an edit counts once
+    same = {"scenes": [{"segments": [{"clip_id": i, "length": 3.0, "kind": "video"} for i in range(4)]}], "render": {}}
+    assert style.record_edit_feedback(same, {**same}, story_id=5) is None
+    mine = {"scenes": [{"segments": [{"clip_id": i, "length": 1.2, "kind": "video"} for i in range(4)]}], "render": {}}
+    assert style.record_edit_feedback(same, mine, story_id=6, source_id=5) is not None
+    again = {"scenes": [{"segments": [{"clip_id": i, "length": 1.0, "kind": "video"} for i in range(4)]}], "render": {}}
+    assert style.record_edit_feedback(mine, again, story_id=7, source_id=6) is not None
+    assert style.profile()["edits_learned"] == 1

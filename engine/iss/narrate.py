@@ -47,6 +47,9 @@ Plain spoken sentences. No hashtags, no emoji, no stage directions, no quotation
 
 # ---------------------------------------------------------------- slots and facts
 
+VOICE_LUFS = -11.0   # the level every narration line is set to: 3 over the -14 videos are mixed to
+
+
 def _story(story_id: int) -> dict:
     with db.session() as con:
         st = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
@@ -397,11 +400,15 @@ def render(story_id: int, captions: bool = True, voice: bool = False, progress=l
             first = 1 if has_audio else 2  # index of the first voice input
             for wav, _, _ in spoken:
                 cmd += ["-i", str(wav)]
-            for k, (_, start, tempo) in enumerate(spoken):
-                filters.append(f"[{first + k}:a]aresample=48000,aformat=channel_layouts=stereo,atempo={tempo:.3f},"
+            from . import render
+            for k, (wav, start, tempo) in enumerate(spoken):
+                # every line is set to the same speaking level, a little over the level videos are mixed to, so the
+                # voice sits above the music whatever it was recorded or spoken at
+                up = render._loud_gain(wav, VOICE_LUFS)[0]
+                filters.append(f"[{first + k}:a]aresample=48000,aformat=channel_layouts=stereo,volume={up:.2f}dB,atempo={tempo:.3f},"
                                f"adelay={round(start * 1000)}:all=1[v{k}]")
             mix = "".join(f"[v{k}]" for k in range(len(spoken)))
-            filters.append(f"{mix}amix=inputs={len(spoken)}:duration=longest:normalize=0,volume=1.3,apad,asplit=2[vo][key]")
+            filters.append(f"{mix}amix=inputs={len(spoken)}:duration=longest:normalize=0,apad,asplit=2[vo][key]")
             # the music and camera sound dip while a line is spoken and come back after it
             filters.append(f"[{bed}]aresample=48000,aformat=channel_layouts=stereo[bed0];"
                            f"[bed0][key]sidechaincompress=threshold=0.02:ratio=10:attack=40:release=500[bed1];"

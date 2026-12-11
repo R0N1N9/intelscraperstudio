@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 import time as _time
@@ -390,6 +391,38 @@ def shot_fades(segs: list[dict], scene_of: list[int], photo_style: str | None, h
     return out
 
 
+LOUD_BOOST = 20.0   # a quiet mix is turned up by no more than this many dB, so hiss is not made into the soundtrack
+
+
+def _loud_gain(wav: Path, want: float) -> tuple[float, bool]:
+    """How many dB to turn a finished mix up or down so that it plays at `want` LUFS, measured over the whole of
+    it, and whether its peaks would then pass -1 dB and need holding back. One fixed amount for the whole video:
+    the level is not ridden up and down, so the music does not pump. (0, False) when the mix is silent or cannot
+    be measured."""
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    try:
+        p = subprocess.run([media.tool("ffmpeg"), "-hide_banner", "-nostats", "-i", str(wav),
+                            "-af", "loudnorm=print_format=json", "-f", "null", "-"], capture_output=True, timeout=900, **kw)
+        said = p.stderr.decode(errors="replace")
+        got = json.loads(said[said.rindex("{"):said.rindex("}") + 1])
+        loud, peak = float(got["input_i"]), float(got["input_tp"])
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        return 0.0, False
+    if not (-70.0 < loud < 5.0) or peak != peak:   # silence measures as -inf
+        return 0.0, False
+    gain = round(max(-30.0, min(want - loud, LOUD_BOOST)), 2)
+    return gain, peak + gain > -1.0
+
+
+def level_filter(wav: Path, want: float) -> str:
+    """The FFmpeg audio filter that sets a mix to `want` LUFS: a fixed gain, and a limiter only when a peak would
+    otherwise pass -1 dB. '' when there is nothing to change."""
+    gain, over = _loud_gain(wav, want)
+    if abs(gain) < 0.1 and not over:
+        return ""
+    return f"volume={gain:.2f}dB" + (",alimiter=limit=0.75:level=disabled:attack=5:release=80,aresample=48000" if over else "")
+
+
 def _render_workers() -> int:
     try:
         n = int(config.load().get("render_workers") or 0)
@@ -601,12 +634,20 @@ def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int,
         level = look.get("loudness")
         if level is None:
             level = -14.0
-        loud = f"loudnorm=I={float(level):.1f}:TP=-1.0:LRA=11,aresample=48000" if isinstance(level, (int, float)) and not isinstance(level, bool) and -30 <= level <= -5 else ""
-        if len(labels) > 1:
-            cmd += ["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0"
-                    + (f",{loud}" if loud else "") + "[a]", "-map", "0:v:0", "-map", "[a]"]
-        elif loud:
-            cmd += ["-af", loud]
+        want = float(level) if isinstance(level, (int, float)) and not isinstance(level, bool) and -30 <= level <= -5 else None
+        graph = (["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0[a]"]
+                 if len(labels) > 1 else [])
+        if want is not None:
+            # the mix is made once, measured whole, and set to the level with one fixed gain. (FFmpeg's one-pass
+            # loudnorm rides the volume up and down, and fails outright on a silent video under three seconds.)
+            wav = work / "mix.wav"
+            media.run([*cmd, *graph, "-map", "[a]" if graph else "0:a:0", "-vn", "-t", f"{total:.3f}", "-c:a", "pcm_f32le", str(wav)],
+                      timeout=max(600, total * 20))
+            level_af = level_filter(wav, want)
+            cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-i", str(wav),
+                   "-map", "0:v:0", "-map", "1:a:0", *(["-af", level_af] if level_af else [])]
+        elif graph:
+            cmd += [*graph, "-map", "0:v:0", "-map", "[a]"]
         cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(tmp)]
         media.run(cmd, timeout=max(600, total * 20))
         os.replace(tmp, out)

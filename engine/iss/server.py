@@ -2813,7 +2813,7 @@ def edit_story(story_id: int, body: StoryEditIn):
     def work(p):
         res = story.render_story(plan, p)
         try:
-            style.record_edit_feedback((src or {}).get("plan"), plan, story_id=res.get("id"))
+            style.record_edit_feedback((src or {}).get("plan"), plan, story_id=res.get("id"), source_id=story_id)
         except Exception:  # noqa: BLE001 - style learning never fails a render
             pass
         if laid:        # it was only laid out: the rendered video takes its place in the list

@@ -999,6 +999,7 @@ def plan_trip(shoot_id: int | None = None, clip_ids: list[int] | None = None, ta
         seg = {"clip_id": c["id"], "name": c["src_name"], "kind": c["kind"], "path": c["path"], "score": k["q"],
                "length": x["length"], "start": 0.0 if c["kind"] == "photo" else x["start"],
                "log": False if c["kind"] == "photo" else media.is_log(c.get("color_profile")), "aerial": k["src"] == "drone",
+               "color_profile": c.get("color_profile"),   # which log curve it was shot in, for the matching LUT
                "why": x["why"], "dup_group": k["dup"], "section": s["part"], "role": s["kind"], "beats": (x["b"] - x["a"]) / 2,
                "frames": x["frames"], "source": k["src"], "place": names.get(k["place"]) or k["place"]}
         if c["kind"] == "photo":

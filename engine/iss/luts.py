@@ -5,7 +5,8 @@ DJI D-Log M / D-Log, with optional user .cube overrides from `config["lut_root"]
 """
 from __future__ import annotations
 
-import functools
+import threading
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,8 @@ import numpy as np
 from . import config, media
 
 LUT_SIZE = 17
-LUT_VERSION = "v1"
+LUT_VERSION = "v2"
+_MAKING = threading.Lock()   # shots render side by side: only one of them writes a table that is not there yet
 
 
 def profile_key(color_profile: str | None) -> str | None:
@@ -32,17 +34,26 @@ def profile_key(color_profile: str | None) -> str | None:
     return "log"
 
 
+WHITE = 12.0      # scene light this many times a white card still has detail (about six stops over mid grey)
+EXPOSURE = 1.25   # mid grey (18%) lands near 41% on the screen, where a standard picture has it
+
+
+def _file_code(rgb: np.ndarray) -> np.ndarray:
+    """FFmpeg hands the filter full-range RGB: a camera file's video range (64 to 940 of 1023) stretched to 0..1.
+    The log curves are written for the values in the file, so the stretch is taken back first."""
+    return (np.clip(rgb, 0.0, 1.0) * 876.0 + 64.0) / 1023.0
+
+
 def _rec709_oetf(lin: np.ndarray) -> np.ndarray:
-    x = np.clip(lin, 0.0, None)
-    # Soft filmic highlight roll-off above 0.8 linear so skies and highlights stay smooth.
-    shoulder = x / (1.0 + 0.18 * x) * 1.18
-    x = np.where(x > 0.4, 0.4 + (shoulder - 0.4) * 0.92, x)
-    x = np.clip(x, 0.0, 1.0)
+    """Scene light to the screen: one smooth curve with a shoulder, so highlights roll off up to WHITE instead of
+    clipping a couple of stops over grey, and there is no step anywhere in it."""
+    x = np.clip(lin, 0.0, None) * EXPOSURE
+    x = np.clip(x * (1.0 + x / (WHITE * WHITE)) / (1.0 + x), 0.0, 1.0)
     return np.where(x < 0.018, 4.5 * x, 1.099 * np.power(np.maximum(x, 0.018), 0.45) - 0.099)
 
 
 def _slog3_to_rec709(rgb: np.ndarray) -> np.ndarray:
-    c = rgb * 1023.0
+    c = _file_code(rgb) * 1023.0
     lin = np.where(
         c >= 171.2102946929,
         np.power(10.0, (c - 420.0) / 261.5) * 0.19 - 0.01,
@@ -55,13 +66,12 @@ def _slog3_to_rec709(rgb: np.ndarray) -> np.ndarray:
         [0.0009, -0.0972, 1.0963],
     ], dtype=np.float32)
     out = np.clip(lin @ mat.T, 0.0, None)
-    return np.clip(_rec709_oetf(out * 1.05), 0.0, 1.0)
+    return np.clip(_rec709_oetf(out), 0.0, 1.0)
 
 
 def _slog2_to_rec709(rgb: np.ndarray) -> np.ndarray:
     # Sony S-Log2 inverse transfer curve
-    x = np.clip(rgb, 0.0, 1.0)
-    c = (x * 1023.0 - 64.0) / (940.0 - 64.0)
+    c = np.clip(rgb, 0.0, 1.0)   # already (code - 64) / 876: the stretch FFmpeg applied is the one this curve wants
     lin = np.where(
         c >= 0.030001222851889303,
         (np.power(10.0, (c - 0.616596 - 0.03) / 0.432699) - 0.037584) * 0.9,
@@ -71,7 +81,7 @@ def _slog2_to_rec709(rgb: np.ndarray) -> np.ndarray:
 
 
 def _dlog_to_rec709(rgb: np.ndarray) -> np.ndarray:
-    x = np.clip(rgb, 0.0, 1.0)
+    x = _file_code(rgb)
     lin = np.where(x <= 0.14, (x - 0.0929) / 6.025, (np.power(10.0, 3.89616 * x - 2.27752) - 0.0108) / 0.9892)
     return np.clip(_rec709_oetf(np.clip(lin, 0.0, None)), 0.0, 1.0)
 
@@ -124,7 +134,7 @@ def write_cube(path: Path, key: str, size: int = LUT_SIZE) -> Path:
     ]
     lines += [f"{row[0]:.6f} {row[1]:.6f} {row[2]:.6f}" for row in out]
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".cube.tmp")
+    tmp = path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     tmp.replace(path)
     return path
@@ -147,11 +157,11 @@ def _user_lut(key: str) -> Path | None:
     return None
 
 
-@functools.lru_cache(maxsize=16)
 def _builtin_lut(key: str, cache_dir_str: str) -> Path:
-    p = Path(cache_dir_str) / f"{key}_{LUT_VERSION}.cube"
-    if not p.is_file() or p.stat().st_size < 1000:
-        write_cube(p, key)
+    p = Path(cache_dir_str) / f"{key}_{LUT_VERSION}.cube"   # checked every time: the cache folder can be emptied while the app runs
+    with _MAKING:
+        if not p.is_file() or p.stat().st_size < 1000:
+            write_cube(p, key)
     return p
 
 

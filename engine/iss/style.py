@@ -141,8 +141,24 @@ def study_video(path: str | Path, step=lambda n, what: None) -> dict:
     return out
 
 
-def record_edit_feedback(before_plan: dict | None, after_plan: dict, story_id: int | None = None) -> dict | None:
-    """Learn from a hand-edited story you rendered: shot lengths, look, bars, slow-mo, format, and sync."""
+def _edit_print(plan: dict | None) -> tuple:
+    """What an edit is, for telling whether you changed anything: its shots and how it is rendered."""
+    r = (plan or {}).get("render") or {}
+    return (tuple((s.get("clip_id"), round(float(s.get("start") or 0), 2), round(float(s.get("length") or 0), 2),
+                   round(float(s.get("speed") or 1), 3)) for sc in ((plan or {}).get("scenes") or []) for s in (sc.get("segments") or [])),
+            r.get("aspect") or "16:9", r.get("look") or "", bool(r.get("bars")), r.get("photo_style") or "", r.get("fps"))
+
+
+def record_edit_feedback(before_plan: dict | None, after_plan: dict, story_id: int | None = None,
+                         source_id: int | None = None) -> dict | None:
+    """Learn from a hand-edited story you rendered: shot lengths, look, bars, slow-mo, format, and sync.
+
+    Only what you changed counts. A cut the app made and you rendered as it was is the app's style, not yours, and
+    learning from it would pull your profile toward the app's own defaults a little more with every render. A video
+    edited and rendered again replaces what was learned from the render it came from (`source_id`), so one video
+    worked on five times weighs as one."""
+    if before_plan is not None and _edit_print(before_plan) == _edit_print(after_plan):
+        return None
     segs = [s for sc in (after_plan.get("scenes") or []) for s in (sc.get("segments") or [])]
     if len(segs) < 3:
         return None
@@ -172,6 +188,8 @@ def record_edit_feedback(before_plan: dict | None, after_plan: dict, story_id: i
         if b_lens:
             data["len_ratio"] = round(float(np.median(lengths)) / max(0.2, float(np.median(b_lens))), 3)
     with db.session() as con:
+        if source_id is not None:
+            con.execute("DELETE FROM style_feedback WHERE story_id=?", (source_id,))
         con.execute("INSERT INTO style_feedback(story_id, data) VALUES (?,?)", (story_id, db.dumps(data)))
     return data
 

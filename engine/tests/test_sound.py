@@ -59,9 +59,10 @@ def test_your_own_sound_files(home, tmp_path):
     assert len(sfx.samples("file:Harbour.wav", 20)) == 20 * sfx.SR
     ok = sfx.clean([{"key": "file:Door slam.wav", "at": 1}, {"key": "rain", "at": 2, "length": 99, "volume": 9}], 10)
     assert ok[0]["volume"] == 0.5 and "length" not in ok[0] and ok[1] == {"key": "rain", "name": "Rain", "at": 2.0, "volume": 1.5, "auto": False, "length": 8.0}
-    for bad in ([{"key": "kazoo", "at": 1}], [{"key": "rain", "at": 10}], [{"key": "rain", "at": -1}]):
+    for bad in ([{"key": "kazoo", "at": 1}], [{"key": "rain", "at": -1}]):
         with pytest.raises(ValueError):
             sfx.clean(bad, 10)
+    assert sfx.clean([{"key": "rain", "at": 10}], 10) == []   # placed after the end (the video was made shorter): left out
 
 
 def test_effects_are_placed_where_they_fit(monkeypatch):
@@ -105,8 +106,7 @@ def test_effects_and_fades_are_heard(library, tmp_path, monkeypatch):  # noqa: F
     assert edit["sfx"] == [{"key": "impact", "name": "Impact", "at": 3.0, "volume": 0.9, "auto": False}]
     hit = heard(story.render_story(edit)["path"], tmp_path)
     assert hit(3.3, 0.3) > 500 and hit(1.5, 0.3) < 20
-    with pytest.raises(ValueError, match="outside the video"):
-        story.plan_from_edit(made["id"], {"segments": segs, "sfx": [{"key": "impact", "at": 30}]})
+    assert story.plan_from_edit(made["id"], {"segments": segs, "sfx": [{"key": "impact", "at": 30}]})["sfx"] == []   # after the end: left out
     both = story.plan_from_edit(made["id"], {"segments": segs, "sfx": [{"key": "chime", "at": 1}], "sfx_auto": True})
     assert {e["key"] for e in both["sfx"]} >= {"chime", "waves"}
 
