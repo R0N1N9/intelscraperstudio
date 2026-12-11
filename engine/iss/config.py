@@ -114,6 +114,10 @@ def _defaults() -> dict:
         # Ollama (https://ollama.com). Empty model = use whichever one is installed.
         "ollama_url": "http://127.0.0.1:11434",
         "prompt_model": "",
+        # Optional folder of custom .cube LUTs (e.g. slog3.cube, dlogm.cube) to override built-in log conversion.
+        "lut_root": "",
+        # Concurrent segment workers during rendering. 0 = automatic (2 with NVENC, up to 4 on CPU).
+        "render_workers": 0,
     }
 
 

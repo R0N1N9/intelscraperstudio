@@ -965,3 +965,23 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 .pe-did{display:flex;flex-direction:column;gap:6px}
 .pe-did div{display:flex;flex-direction:column;gap:2px;font-size:12px;border-left:2px solid #00a888;padding-left:8px}
 .pe-did span{color:var(--mute)}
+
+/* editor tabbed inspector, more-tools popover, and live preview overlays */
+.ed-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.ed-tab{flex:1;padding:6px 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--mute);font-size:12px;font-weight:500;cursor:pointer;transition:background .12s,color .12s}
+.ed-tab:hover{color:var(--fg);background:rgba(255,255,255,.04)}
+.ed-tab.on{color:var(--fg);background:var(--bg);border-color:var(--line)}
+.ed-more-acts{position:relative;display:inline-block}
+.ed-more-acts summary{list-style:none;cursor:pointer}
+.ed-more-acts summary::-webkit-details-marker{display:none}
+.ed-more-pop{position:absolute;right:0;top:calc(100% + 4px);z-index:40;min-width:190px;display:flex;flex-direction:column;gap:4px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.ed-more-pop .btn{justify-content:flex-start;text-align:left}
+.ed-view{position:relative;overflow:hidden}
+.ed-view.has-bars::before,.ed-view.has-bars::after,#edAll.has-bars::before,#edAll.has-bars::after{content:'';position:absolute;left:0;right:0;height:12%;background:#000;z-index:5;pointer-events:none}
+.ed-view.has-bars::before,#edAll.has-bars::before{top:0}
+.ed-view.has-bars::after,#edAll.has-bars::after{bottom:0}
+.ed-view.asp-tall video,.ed-view.asp-tall img,#edAll.asp-tall video,#edAll.asp-tall img{aspect-ratio:9/16;object-fit:cover;max-width:46%;margin:0 auto}
+.ed-view.asp-sq video,.ed-view.asp-sq img,#edAll.asp-sq video,#edAll.asp-sq img{aspect-ratio:1/1;object-fit:cover;max-width:62%;margin:0 auto}
+.ed-view img.as-card,#edAll img.as-card{background:#fff;padding:10% 18%;object-fit:contain}
+.ed-live-words{position:absolute;left:8%;right:8%;bottom:16%;z-index:6;text-align:center;color:#fff;font-weight:700;font-size:clamp(15px,2.2vw,24px);text-shadow:0 2px 10px rgba(0,0,0,.85);pointer-events:none;letter-spacing:.03em}
+

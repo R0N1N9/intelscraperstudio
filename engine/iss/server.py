@@ -2812,6 +2812,10 @@ def edit_story(story_id: int, body: StoryEditIn):
 
     def work(p):
         res = story.render_story(plan, p)
+        try:
+            style.record_edit_feedback((src or {}).get("plan"), plan, story_id=res.get("id"))
+        except Exception:  # noqa: BLE001 - style learning never fails a render
+            pass
         if laid:        # it was only laid out: the rendered video takes its place in the list
             with db.session() as con:
                 con.execute("DELETE FROM stories WHERE id=? AND (path IS NULL OR path='')", (story_id,))
@@ -2860,6 +2864,15 @@ def drop_work(story_id: int):
     """Forget the changes saved in the editor: it opens on the video as it was last rendered or laid out."""
     _set_work(story_id, None)
     return {"ok": True}
+
+
+@app.post("/api/stories/{story_id}/takes")
+def story_takes(story_id: int, track_id: int | None = None):
+    """Build 3 instant unrendered takes (My Style, Lively, Calm/Cinematic) for live A/B comparison in the editor."""
+    try:
+        return story.plan_takes(story_id, track_id=track_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 class PreviewIn(StoryEditIn):

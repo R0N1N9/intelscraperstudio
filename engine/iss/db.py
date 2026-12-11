@@ -115,6 +115,12 @@ CREATE TABLE IF NOT EXISTS posts (
     created_at TEXT DEFAULT (datetime('now')),
     UNIQUE(kind, ref_id)
 );
+CREATE TABLE IF NOT EXISTS style_feedback (
+    id INTEGER PRIMARY KEY,
+    story_id INTEGER,
+    data TEXT,                -- JSON: learned deltas from a rendered editor revision
+    created_at TEXT DEFAULT (datetime('now'))
+);
 """
 
 # Columns added after the first release; older catalogs get them on start-up.
@@ -138,7 +144,7 @@ MIGRATIONS = {"clips": {"linked": "INTEGER DEFAULT 0", "source_root": "TEXT",
               # pack = JSON: thumbnail, title, caption, hashtags; script = JSON: narration lines with times
               "stories": {"pack": "TEXT", "script": "TEXT"}}
 
-JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script", "speech", "also", "beats_auto", "tags", "marks", "trash_from", "moments", "shape"}
+JSON_FIELDS = {"meta", "reasons", "metrics", "beats", "energy", "sections", "vibe_scores", "features", "plan", "pack", "stats", "edit", "exported", "hashtags", "script", "speech", "also", "beats_auto", "tags", "marks", "trash_from", "moments", "shape", "data"}
 
 
 def db_path():
