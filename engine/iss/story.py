@@ -14,6 +14,7 @@ Source files are only read. The finished video goes to the Stories folder on thi
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -21,11 +22,12 @@ import shutil
 import sys
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import analyze, config, db, drone, ingest, media, prompt, style, vision
+from . import analyze, config, db, drone, ingest, luts, media, prompt, style, vision
 
 W, H, FPS = 1920, 1080, 30
 MIN_SEG, BASE_SEG, MAX_SEG = 2.0, 4.0, 6.0
@@ -729,10 +731,15 @@ def _best_start(c: dict, dur: float, need: float, used: list[tuple[float, float]
 
 
 def _segment(c: dict, base: float = BASE_SEG) -> dict:
+    sub = (c.get("metrics") or {}).get("subject")
+    sub_xy = [float(sub[0]), float(sub[1])] if isinstance(sub, (list, tuple)) and len(sub) == 2 else None
     if c["kind"] == "photo":
-        return {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
-                "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False,
-                "edit": c.get("edit") or None}  # your edit or touch-up of the photo, used in the video too
+        seg = {"clip_id": c["id"], "name": c["src_name"], "kind": "photo", "path": c["path"], "score": 40,
+               "win": [0.0, PHOTO_MAX], "length": PHOTO_SEG, "log": False, "aerial": False,
+               "edit": c.get("edit") or None}  # your edit or touch-up of the photo, used in the video too
+        if sub_xy:
+            seg["subject"] = sub_xy
+        return seg
     a, b = best_window(c)
     found = max(0.5, float(c["best_end"]) - float(c["best_start"] or 0))   # the shot stays as long as before; the room around it grows
     mine = clean_moments(c.get("moments"), c.get("duration") or 0) if isinstance(c.get("moments"), list) else []
@@ -742,7 +749,9 @@ def _segment(c: dict, base: float = BASE_SEG) -> dict:
         sp = _moment_speed(mine[0])
     seg = {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "score": c["score"] or 0,
            "win": [a, b], "length": min(base, (b - a) / sp, found if not mine else base), "log": media.is_log(c["color_profile"]),
-           "aerial": _aerial(c)}
+           "color_profile": c.get("color_profile"), "aerial": _aerial(c)}
+    if sub_xy:
+        seg["subject"] = sub_xy
     if not mine and b - a > found + 0.01:
         seg["found"] = round(found, 3)   # how long the moment was before it was given room to run on
     if sp != 1:
@@ -2017,8 +2026,15 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
         d.setdefault("seconds", mine["seconds"])
         if mine.get("vibe"):
             d.setdefault("vibe", mine["vibe"])
-        if not asked_sync and mine["on_beat"] is not None:  # follow the music only if you do
-            sync = "tight" if mine["cuts_to_beat"] else "off"
+        prefs = mine.get("prefs") or {}
+        if prefs.get("look"):
+            d.setdefault("look", prefs["look"])
+        if bars is None and "bars" in prefs:
+            bars = bool(prefs["bars"])
+        if speed is None and (prefs.get("slow_rate") or 0) >= 0.15:
+            speed = True
+        if not asked_sync and mine["on_beat"] is not None:  # follow the music dynamically when you cut to the beat
+            sync = "energy" if mine["cuts_to_beat"] else "off"
         notes.append("Cut in your style: " + ", ".join(mine["summary"][:2]))
     picked_length = bool(target or d.get("seconds"))
     target = float(target or d.get("seconds") or cfg["story_seconds"])
@@ -2225,7 +2241,7 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     tracks: list[dict] = []
     if track:
         tracks, said = lay_music([sc["segments"] for sc in scenes], track, sync, lo, hi, d.get("every"),
-                                 several=songs == "several", vibe=d.get("vibe"), rhythm=not photo_seconds and not mine)
+                                 several=songs == "several", vibe=d.get("vibe"), rhythm=not photo_seconds)
         notes += [x for x in said if asked_sync or sync == "marks" or len(tracks) > 1 or "has no cut marks" in x
                   or x.startswith("Photos follow")]
     broke = False
@@ -2262,501 +2278,56 @@ def plan_story(shoot_id: int | None, target: float | None = None, music: bool | 
     if cfg.get("story_outro", False) if outro is None else outro:
         add_outro(scenes, {c["id"]: c for c in usable}, tracks, notes)
     bars = bool(cfg.get("story_bars", False) if bars is None else bars)
+    m_prefs = (mine.get("prefs") or {}) if mine else {}
+    render_cfg = {"aspect": d.get("aspect", "16:9"), "look": d.get("look"), "music_amount": amount,
+                  "fps": out_fps({"fps": m_prefs["fps"]}) if m_prefs.get("fps") else out_fps(),
+                  "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter), "bars": bars,
+                  "music_in": music_in, "music_out": music_out}
+    if m_prefs.get("photo_style") in ("card", "full"):
+        render_cfg["photo_style"] = m_prefs["photo_style"]
     return {"shoot_id": shoot_id, "title": shoot["name"], "started_at": shoot["started_at"],
             "duration": round(t, 2), "scenes": scenes,
             "track": {k: tracks[0][k] for k in ("id", "title", "path", "offset")} if tracks else None,
             "tracks": tracks, "sfx": effects, **({"lanes": True} if broke else {}),
-            "render": {"aspect": d.get("aspect", "16:9"), "look": d.get("look"), "music_amount": amount, "fps": out_fps(),
-                       "camera_sound": d.get("camera_sound", True), "shutter": bool(shutter), "bars": bars,
-                       "music_in": music_in, "music_out": music_out},
+            "render": render_cfg,
             "mode": "mine" if mine else "recommended", "sync": sync if track else None,
             "prompt": request.get("prompt"), "understood": request.get("understood", []),
             "reader": request.get("reader"), "notes": notes}
 
 
-# ---------------------------------------------------------------- rendering
-
-def _encoder() -> list[str]:
-    if "h264_nvenc" in analyze.h264_encoder():
-        return ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "21"]
-    return ["-c:v", "libx264", "-preset", "fast", "-crf", "19"]
-
-
-def _has_audio(path: str) -> bool:
-    try:
-        return any(s.get("codec_type") == "audio" for s in media.ffprobe(Path(path)).get("streams", []))
-    except Exception:
-        return False
-
-
-def frame_counts(lengths: list[float], fps: int | None = None) -> list[int]:
-    """How many frames each shot gets, so that every cut sits on the frame nearest to where the plan put it. The
-    count runs from the start of the video: a shot of 0.533 s is not rounded up on its own, which over thirty cuts
-    would put the picture more than a tenth of a second behind the music."""
-    out, t, done = [], 0.0, 0
-    for n in lengths:
-        t += float(n)
-        f = max(done + 1, int(round(t * (fps or FPS) + 1e-6)))
-        out.append(f - done)
-        done = f
-    return out
-
-
-def _render_segment(seg: dict, out: Path, fade_in: float, fade_out: float, look: dict | None = None,
-                    frames: int | None = None, tones: tuple[str | None, str | None] = (None, None)) -> None:
-    """One shot as a file of exactly `frames` frames. `tones` is what its fade-in comes from and its fade-out goes
-    to: black unless "white"."""
-    look = look or {}
-    FPS = out_fps(look)        # the frame rate of this video, not the app's default
-    n = frames / FPS if frames else seg["length"]
-    W, H = SIZES[look.get("aspect") or "16:9"]
-    if (W, H) == SIZES["16:9"]:  # keep the whole frame; odd shapes get bars
-        fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1"
-    else:  # vertical and square fill the frame from the centre of the shot
-        fit = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
-    silence = ["-f", "lavfi", "-t", f"{n:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
-    if seg["kind"] == "photo":
-        frames = max(1, round(n * FPS))
-        inputs = ["-loop", "1", "-framerate", str(FPS), "-t", f"{n:.3f}", "-i", seg["path"], *silence]
-        if look.get("photo_style") == "card":      # a print on white: about half the frame, still
-            vf = [f"scale={round(W * CARD[0])}:{round(H * CARD[1])}:force_original_aspect_ratio=decrease,"
-                  f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=white,setsar=1", f"fps={FPS}"]
-        else:
-            if look.get("photo_style") == "full":   # fills the frame, whatever its shape: no bars beside it
-                fit = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
-            vf = [fit, f"scale={W * 2}:{H * 2}",
-                  f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS}"]
-        audio = "1:a:0"
-    else:
-        hw = ["-hwaccel", "auto"] if sys.platform.startswith("win") else []
-        speed = clean_speed(seg.get("speed"))
-        inputs = [*hw, "-ss", f"{seg['start']:.3f}", "-t", f"{n * speed:.3f}", "-i", seg["path"]]
-        vf = ([f"setpts=PTS/{speed}"] if speed != 1 else []) + [fit, f"fps={FPS}"]
-        if speed < 1 and seg.get("blend"):      # slowed past what its frame rate gives: neighbouring frames are blended
-            vf[-1] = f"minterpolate=fps={FPS}:mi_mode=blend,tpad=stop_mode=clone:stop_duration=1"     # blending ends a few frames early: the last one is held
-        if seg["log"]:
-            vf.append(analyze.LOG_PREVIEW)  # same quick normalise the previews use, until real LUTs land
-        audio = "0:a:0"
-        if speed != 1 or seg.get("mute") or not _has_audio(seg["path"]):  # a slowed, sped-up or muted shot plays without its own sound
-            inputs += silence
-            audio = "1:a:0"
-    if look.get("even") and seg.get("grade"):   # first each clip toward the others, then the mood over all of them
-        vf.append(seg["grade"])
-    if look.get("look") in LOOKS:
-        vf.append(LOOKS[look["look"]])
-    elif seg.get("grade") and not look.get("even"):
-        vf.append(seg["grade"])
-    bar = int((H - W / BARS_SHAPE) / 2) if look.get("bars") else 0
-    if bar > 8:     # only a picture less wide than cinema widescreen gets bars
-        vf.append(f"drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill")
-    words = clean_words(seg.get("words"))
-    if words:   # drawn before the fades, so the words fade with the picture
-        out.with_suffix(".ass").write_text(_words_ass(words, W, H, n), encoding="utf-8")
-        from . import fonts
-        try:
-            fdir = fonts.stage(title_look()[0], out.parent)
-        except ValueError:
-            fdir = ""
-        vf.append(f"subtitles={out.with_suffix('.ass').name}{fdir}")
-    if fade_in:
-        vf.append(f"fade=t=in:st=0:d={fade_in:.3f}" + (":color=white" if tones[0] == "white" else ""))
-    if fade_out:
-        vf.append(f"fade=t=out:st={max(0.0, n - fade_out):.3f}:d={fade_out:.3f}" + (":color=white" if tones[1] == "white" else ""))
-    vf.append("format=yuv420p")
-    af = ("volume=0," if look.get("camera_sound") is False else "") + (
-          f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,"
-          f"afade=t=out:st={max(0.0, n - 0.08):.3f}:d=0.08,apad")
-    media.run([media.tool("ffmpeg"), "-v", "error", "-y", *inputs, "-map", "0:v:0", "-map", audio,
-               "-vf", ",".join(vf), "-af", af, "-t", f"{n:.6f}", *(["-frames:v", str(frames)] if frames else []),
-               *_encoder(), "-video_track_timescale", "30000",
-               "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(out)], timeout=max(300, n * 120),
-              cwd=out.parent if words else None)
-
-
-def _edited_photo(seg: dict, out: Path) -> str:
-    """The photo with its saved edit applied, as a temporary picture for the video. The original is only read."""
-    try:
-        import cv2
-
-        from . import photo
-        img = photo.apply_edit(photo.load(seg["path"], 2880), seg["edit"])
-        if cv2.imwrite(str(out), img, [cv2.IMWRITE_JPEG_QUALITY, 94]):
-            return str(out)
-    except Exception:
-        pass  # an edit that cannot be applied should not cost you the photo
-    return seg["path"]
-
-
-CLIP_PARTS = {"best": "best moment", "whole": "whole clip"}
-
-
-def export_clip(clip_id: int, part: str = "best", aspect: str = "16:9", progress: Progress = _noop) -> dict:
-    """One clip as a finished video file, straight from Review: its best moment or all of it, in any of the shapes.
-    The original is only read; the new file goes into Clips inside the Stories folder."""
-    import tempfile
-    if part not in CLIP_PARTS or aspect not in SIZES:
-        raise ValueError(f"part must be one of {sorted(CLIP_PARTS)} and aspect one of {sorted(SIZES)}")
-    with db.session() as con:
-        c = db.row(con.execute("SELECT * FROM clips WHERE id=? AND kind='video'", (clip_id,)).fetchone())
-    if not c:
-        raise ValueError("No such clip")
-    if not Path(c["path"]).exists():
-        raise ValueError("The clip is not reachable. Is its drive connected?")
-    root = Path(config.load()["stories_root"])
-    if c.get("source_root") and root.resolve().is_relative_to(Path(c["source_root"]).resolve()):
-        raise ValueError("The Stories folder is on the drive the footage came from. "
-                         "Choose a folder on this PC in Settings so the drive stays untouched.")
-    whole = float(c["duration"] or 0)
-    a, b = (float(c["best_start"] or 0), float(c["best_end"])) if part == "best" and c.get("best_end") else (0.0, whole)
-    if b - a < 0.2:
-        raise ValueError("That clip is too short to export")
-    seg = {"clip_id": c["id"], "name": c["src_name"], "kind": "video", "path": c["path"], "start": a, "length": b - a,
-           "log": media.is_log(c["color_profile"])}
-    folder = root / "Clips"
-    folder.mkdir(parents=True, exist_ok=True)
-    shape = {"9:16": " vertical", "1:1": " square"}.get(aspect, "")
-    out = ingest._free_name(folder / f"{_safe_name(Path(c['src_name']).stem)} {CLIP_PARTS[part]}{shape}.mp4")
-    progress(0, 2, f"Cutting {c['src_name']}")
-    with tempfile.TemporaryDirectory(prefix="iss-clip-") as work:
-        cut = Path(work) / "clip.mkv"
-        _render_segment(seg, cut, 0, 0, {"aspect": aspect})
-        progress(1, 2, "Writing the file")
-        media.run([media.tool("ffmpeg"), "-v", "error", "-y", "-i", str(cut), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                   "-movflags", "+faststart", str(out)], timeout=600)
-    progress(2, 2, "Clip exported")
-    return {"path": str(out), "seconds": round(b - a, 2), "part": part, "aspect": aspect, "clip": c["src_name"]}
-
-
-def _safe_name(s: str) -> str:
-    return " ".join("".join(ch if ch.isalnum() or ch in " -_.," else " " for ch in s).split())[:80] or "Story"
-
-
-def _output_path(plan: dict, sources: set[str]) -> Path:
-    root = Path(config.load()["stories_root"])
-    for src in sources:
-        if root.resolve().is_relative_to(Path(src).resolve()):
-            raise ValueError("The Stories folder is on the drive the footage came from. "
-                             "Choose a folder on this PC in Settings so the drive stays untouched.")
-    root.mkdir(parents=True, exist_ok=True)
-    day = ingest.to_dt(plan["started_at"]).astimezone()
-    shape = {"9:16": " vertical", "1:1": " square"}.get((plan.get("render") or {}).get("aspect"), "")
-    return ingest._free_name(root / f"{day:%Y-%m-%d} {_safe_name(plan['title'])}{shape}.mp4")
-
-
-def render_story(plan: dict, progress: Progress = _noop) -> dict:
-    """Cut the plan into one MP4 in the Stories folder. Returns the saved story row."""
-    with db.session() as con:
-        used = sorted({s["clip_id"] for sc in plan["scenes"] for s in sc["segments"]})
-        sources = {r[0] for i in range(0, len(used), 500) for r in con.execute(
-            f"SELECT DISTINCT source_root FROM clips WHERE source_root IS NOT NULL AND id IN ({','.join('?' * len(used[i:i + 500]))})",
-            used[i:i + 500])}
-    out = _output_path(plan, sources)
-    import time as _time
-    t0 = _time.monotonic()
-    total, n_parts, skipped = _cut(plan, out, progress)
-    res = _save_story(plan, out, total, n_parts, skipped, progress)
-    try:
-        _note_render_time(plan, float(total or 0), int(n_parts or 0), _time.monotonic() - t0)
-    except Exception:  # noqa: BLE001 - a note for later estimates; never fails a render
-        pass
-    return res
-
-
-# ---- how long a render takes on this computer: each finished render is noted, and the next estimate scales from them
-RENDER_NOTES = 40
-
-
-def _render_notes_file() -> Path:
-    return config.app_dir() / "render_times.json"
-
-
-def _pixels(render: dict | None) -> tuple[int, int]:
-    w, h = SIZES.get((render or {}).get("aspect") or "16:9", (W, H))
-    return w * h, out_fps(render)
-
-
-def _note_render_time(plan: dict, seconds: float, shots: int, wall: float) -> None:
-    import json
-    if seconds <= 0 or wall <= 0:
-        return
-    px, fps = _pixels(plan.get("render"))
-    f = _render_notes_file()
-    try:
-        notes = json.loads(f.read_text()) if f.exists() else []
-    except (OSError, ValueError):
-        notes = []
-    notes.append({"seconds": round(seconds, 2), "shots": shots, "wall": round(wall, 2), "px": px, "fps": fps,
-                  "gpu": "h264_nvenc" in analyze.h264_encoder()})
-    f.write_text(json.dumps(notes[-RENDER_NOTES:]))
-
-
-def render_estimate(seconds: float, shots: int, render: dict | None = None) -> dict:
-    """About how long rendering a video of `seconds` with `shots` shots takes on this computer, as
-    {"seconds", "low", "high", "basis", "renders"}. Scaled from the renders made here before (by length, pictures a
-    second and number of shots); before there are any, worked out from the graphics card and processor."""
-    import json
-    import statistics
-    px, fps = _pixels(render)
-    load = lambda s, n, p, f: s * (p * f) / (W * H * FPS) + 1.75 * n  # noqa: E731 - work: picture-seconds at 1080p30, plus each shot's setup (measured: a shot costs about as much as 1.75 s of picture)
-    gpu = "h264_nvenc" in analyze.h264_encoder()
-    try:
-        notes = json.loads(_render_notes_file().read_text())
-    except (OSError, ValueError):
-        notes = []
-    notes = [n for n in notes if n.get("gpu", gpu) == gpu and n.get("seconds", 0) > 0 and n.get("wall", 0) > 0]
-    work = load(seconds, shots, px, fps)
-    if notes:
-        rates = [max(0.2, n["wall"] - 4.0) / max(0.1, load(n["seconds"], n.get("shots", 0), n.get("px", W * H), n.get("fps", FPS))) for n in notes[-12:]]
-        rate = statistics.median(rates)
-        spread = 0.2 if len(rates) >= 3 else 0.35
-        basis = f"from your last {len(rates)} render{'s' if len(rates) != 1 else ''} on this computer"
-    else:
-        cores = os.cpu_count() or 4
-        rate = 0.2 if gpu else 0.37 / max(0.25, (cores / 8) ** 0.7)    # seconds of rendering per second of 1080p30 picture
-        spread = 0.5
-        basis = (f"a first guess for this computer ({'its NVIDIA graphics card encodes' if gpu else f'{cores} processor cores encode'}); "
-                 "it gets closer after each render")
-    est = max(3.0, rate * work + 4.0)
-    return {"seconds": round(est), "low": round(max(2.0, est * (1 - spread))), "high": round(est * (1 + spread)), "basis": basis,
-            "renders": len(notes)}
-
-
-def render_draft(plan: dict, progress: Progress = _noop) -> dict:
-    """Render a video the app made on its own. It is marked a draft until you keep it."""
-    plan["draft"] = True
-    return render_story(plan, progress)
-
-
-PREVIEW_SECONDS = 10.0
-
-
-def preview_plan(plan: dict, at: float, seconds: float = PREVIEW_SECONDS) -> dict:
-    """The part of a plan from `at` for `seconds`: the shots that play then, cut to the window, with the music
-    that plays under them. For a quick look at a title, a cut or the look without rendering the whole video."""
-    total = sum(s["length"] for sc in plan["scenes"] for s in sc["segments"])
-    a = max(0.0, min(float(at), max(0.0, total - 1.0)))
-    b = min(total, a + max(2.0, float(seconds)))
-    scenes, t = [], 0.0
-    for sc in plan["scenes"]:
-        kept = []
-        for s in sc["segments"]:
-            s0, s1 = t, t + s["length"]
-            t = s1
-            if s1 <= a + 0.05 or s0 >= b - 0.05:
-                continue
-            head, n = max(0.0, a - s0), min(s1, b) - max(s0, a)
-            cut = {**s, "length": round(n, 3)}
-            if s["kind"] == "video":
-                cut["start"] = round(s["start"] + head * clean_speed(s.get("speed")), 3)
-            if s.get("words"):  # words keep their place in time; one that had already gone out is left off
-                cut["words"] = [{**w, "at": round(max(0.0, float(w.get("at") or 0) - head), 3)} for w in s["words"]
-                                if w.get("hold") is None or float(w.get("at") or 0) + float(w.get("hold") or 0) > head]
-            kept.append(cut)
-        if kept:
-            scenes.append({**sc, "segments": kept})
-    songs = plan.get("tracks") or ([{**plan["track"], "start": 0.0, "end": None}] if plan.get("track") else [])
-    tracks = []
-    for x in songs:
-        s0 = float(x.get("start") or 0)
-        s1 = total if x.get("end") is None else float(x["end"])
-        if s1 <= a or s0 >= b:
-            continue
-        tracks.append({**x, "start": round(max(0.0, s0 - a), 3), "end": round(min(s1, b) - a, 3),
-                       "offset": round(float(x.get("offset") or 0) + max(0.0, a - s0), 3)})
-    return {**plan, "scenes": scenes, "tracks": tracks, "track": tracks[0] if tracks else None, "sfx": [],
-            "lanes": True if tracks else plan.get("lanes"), "duration": round(b - a, 2)}
-
-
-def render_preview(plan: dict, at: float, key: str, seconds: float = PREVIEW_SECONDS) -> Path:
-    """Render that part of a plan into the app's cache and return the file. No story is saved."""
-    part = preview_plan(plan, at, seconds)
-    if not part["scenes"]:
-        raise ValueError("There is nothing to preview at that point")
-    out = config.cache_dir("preview") / f"{_safe_name(key)}.mp4"
-    _cut(part, out)
-    return out
-
-
-def click_times(counts: list[int], segs: list[dict], fps: int | None = None) -> list[float]:
-    """When a shutter sounds: as each photo comes in, but not twice within CLICK_GAP seconds."""
-    clicks, t = [], 0.0
-    for n, s in zip(counts, segs):
-        if "skipped" not in s:
-            if s["kind"] == "photo" and (not clicks or t - clicks[-1] >= CLICK_GAP - 1e-6):
-                clicks.append(round(t, 4))
-            t += n / (fps or FPS)
-    return clicks
-
-
-def photo_style_of(plan: dict) -> str | None:
-    """How photos are shown in this video: as the plan says; else, where photos sit among film, as Settings say
-    (a print on white unless changed). A video of photos alone keeps them full, moving gently."""
-    said = (plan.get("render") or {}).get("photo_style")
-    if said in PHOTO_STYLES:
-        return said
-    kinds = {s["kind"] for sc in plan.get("scenes") or [] for s in sc["segments"]}
-    if kinds == {"photo", "video"}:
-        how = config.load().get("photo_style")
-        return how if how in PHOTO_STYLES else "card"
-    return None
-
-
-def clean_fade(seg: dict, key: str) -> float:
-    try:
-        return round(min(10.0, max(0.0, float(seg.get(key) or 0))), 3)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def shot_fades(segs: list[dict], scene_of: list[int], photo_style: str | None, hard: bool = False) -> list[tuple]:
-    """For each shot: (fade-in seconds, fade-out seconds, (what it fades in from, what it fades out to)).
-
-    A scene opens and closes on a short fade unless `hard` (every cut a hard cut). A shot's own `rise` and `dip`
-    are used when longer, up to nine tenths of the shot, toward its `tone`. Around photo cards the film fades to
-    and from the white they sit on, and the cards themselves come in at once."""
-    out = []
-    card = lambda j: 0 <= j < len(segs) and photo_style == "card" and segs[j]["kind"] == "photo"  # noqa: E731
-    for i, s in enumerate(segs):
-        first = i == 0 or scene_of[i - 1] != scene_of[i]
-        last = i == len(segs) - 1 or scene_of[i + 1] != scene_of[i]
-        fin = 0.6 if i == 0 else 0 if hard else SCENE_FADE if first else 0
-        fout = 0.9 if i == len(segs) - 1 else 0 if hard else SCENE_FADE if last else 0
-        tone = s.get("tone") if s.get("tone") in TONES else "black"
-        t_in = t_out = tone
-        rise, dip = clean_fade(s, "rise"), clean_fade(s, "dip")
-        if card(i):                 # a card pops in and is replaced at once; only the very end of the video fades
-            fin, fout = 0, (fout if i == len(segs) - 1 else 0)
-        else:
-            if card(i - 1) and not rise:
-                rise, t_in = CARD_FADE, "white"
-            if card(i + 1) and not dip:
-                dip, t_out = CARD_FADE, "white"
-        half = s["length"] / 2
-        fin = min(max(fin, rise), s["length"] * 0.9) if rise > fin else min(fin, half)
-        fout = min(max(fout, dip), s["length"] * 0.9) if dip > fout else min(fout, half)
-        if fin + fout > s["length"]:
-            fout = max(0.0, s["length"] - fin)
-        out.append((round(fin, 3), round(fout, 3), (t_in, t_out)))
-    return out
-
-
-def _cut(plan: dict, out: Path, progress: Progress = _noop) -> tuple[float, int, list[str]]:
-    """Cut a plan into one MP4 at `out`. Returns its length, how many shots went in, and the names of any left out."""
-    work = config.cache_dir("render") / uuid.uuid4().hex[:10]
-    work.mkdir(parents=True)
-    try:
-        segs = [(si, s) for si, sc in enumerate(plan["scenes"]) for s in sc["segments"]]
-        parts: list[Path] = []
-        skipped: list[str] = []
-        render = dict(plan.get("render") or {})
-        FPS = render["fps"] = out_fps(render)
-        counts = frame_counts([s["length"] for _, s in segs], FPS)
-        render["photo_style"] = photo_style_of(plan)
-        fades = shot_fades([s for _, s in segs], [si for si, _ in segs], render["photo_style"], hard=plan.get("style") == "trip")
-        for i, (si, s) in enumerate(segs):
-            progress(i, len(segs) + 1, f"Cutting {s['name']} ({i + 1} of {len(segs)})")
-            fade_in, fade_out, tones = fades[i]
-            part = work / f"{i:04d}.mkv"
-            try:
-                if s["kind"] == "photo" and s.get("edit"):
-                    s = {**s, "path": _edited_photo(s, work / f"{i:04d}.jpg")}
-                _render_segment(s, part, fade_in, fade_out, render, counts[i], tones)
-                parts.append(part)
-            except Exception as e:  # one unreadable file should not sink the whole story
-                s["skipped"] = str(e)[:200]
-                skipped.append(s["name"])
-        if not parts:
-            raise RuntimeError("None of the clips could be read. Is the drive still connected?")
-        total = sum(n for n, (_, s) in zip(counts, segs) if "skipped" not in s) / FPS
-        listing = work / "parts.txt"
-        listing.write_text("".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in parts), encoding="utf-8")
-        progress(len(segs), len(segs) + 1, "Joining the video")
-        tmp = out.with_suffix(".part.mp4")
-        cmd = [media.tool("ffmpeg"), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing)]
-        track = plan.get("track")
-        clicks = click_times(counts, [s for _, s in segs], FPS)
-        shutter = bool((plan.get("render") or {}).get("shutter")) and clicks
-        look = plan.get("render") or {}
-        songs = plan.get("tracks") or ([{**track, "start": 0.0, "end": None}] if track else [])
-        songs = [x for x in songs if float(x.get("start") or 0) < total - 0.5]
-        lanes = bool(plan.get("lanes"))  # the music was laid out by hand: it plays where it was put, and nowhere else
-        low = 0.0 if look.get("music_amount") == "turns" else 0.3   # taking turns: the camera is silent while music plays
-        cam = f"volume={low if songs else 1.0}"
-        if lanes and songs:
-            # the camera's own sound comes up to full wherever no song plays, and sits under the music elsewhere
-            under = "+".join(f"min(1,max(0,(t-{float(x.get('start') or 0):.3f})/{LANE_FADE}))*min(1,max(0,({total if x.get('end') is None else min(total, float(x['end'])):.3f}-t)/{LANE_FADE}))"
-                             for x in songs)
-            cam = f"volume='1-{1 - low}*min(1,{under})':eval=frame"
-        mix, labels = [f"[0:a]{cam}[cam]"], ["[cam]"]
-        n_in = 1
-        for k, x in enumerate(songs):  # each song plays its part; one hands over to the next
-            a = float(x.get("start") or 0)
-            last = k == len(songs) - 1
-            b = total if x.get("end") is None or (last and not lanes) else min(total, float(x["end"]))
-            gap = lanes and (last or float(songs[k + 1].get("start") or 0) > b + 0.05)   # silence follows this song
-            dur = b - a + (0 if last or gap else XFADE)
-            off = float(x.get("offset") or 0)
-            fin = min(MUSIC_IN.get(look.get("music_in"), 0.3), dur / 3) if k == 0 else min(XFADE, dur / 3)
-            fout = min(MUSIC_OUT.get(look.get("music_out"), 2.5), total / 3, dur / 2) if last else min(XFADE, dur / 3)
-            if lanes:
-                before = k > 0 and float(x.get("start") or 0) <= (float(songs[k - 1].get("end") or 0) + 0.05)
-                fin = min(XFADE, dur / 3) if before else min(LANE_FADE * 2, dur / 3)
-                fout = min(LANE_FADE * 2, dur / 3) if gap and not last else fout
-            cmd += ["-i", x["path"]]
-            mix.append(f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                       f"atrim={off:.3f}:{off + dur:.3f},asetpts=PTS-STARTPTS,"
-                       f"afade=t=in:d={fin:.3f},afade=t=out:st={max(0.0, dur - fout):.3f}:d={fout:.3f},"
-                       f"adelay={round(a * 1000)}:all=1,volume=0.85[song{k}]")
-            labels.append(f"[song{k}]")
-            n_in += 1
-        if shutter:
-            from . import compose_music
-            cmd += ["-i", str(compose_music.shutter_track(clicks, total, work / "shutter.wav"))]
-            mix.append(f"[{n_in}:a]aformat=channel_layouts=stereo,volume=0.9[click]")
-            labels.append("[click]")
-            n_in += 1
-        if plan.get("sfx"):
-            from . import sfx as sfx_lib
-            bed = sfx_lib.mix(plan["sfx"], total, work / "sfx.wav")
-            if bed:
-                cmd += ["-i", str(bed)]
-                mix.append(f"[{n_in}:a]aformat=channel_layouts=stereo[sfx]")
-                labels.append("[sfx]")
-                n_in += 1
-        level = look.get("loudness")
-        loud = f"loudnorm=I={float(level):.1f}:TP=-1.5:LRA=11,aresample=48000" if isinstance(level, (int, float)) and -30 <= level <= -5 else ""
-        if len(labels) > 1:
-            cmd += ["-filter_complex", ";".join(mix) + f";{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0"
-                    + (f",{loud}" if loud else "") + "[a]", "-map", "0:v:0", "-map", "[a]"]
-        elif loud:
-            cmd += ["-af", loud]
-        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(tmp)]
-        media.run(cmd, timeout=max(600, total * 20))
-        os.replace(tmp, out)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    return total, len(parts), skipped
-
-
-def _save_story(plan: dict, out: Path, total: float, n_parts: int, skipped: list[str], progress: Progress = _noop) -> dict:
-    track = plan.get("track")
-    n_segs = sum(len(sc["segments"]) for sc in plan["scenes"])
-    plan["duration"] = round(total, 2)
-    with db.session() as con:
-        sid = con.execute("INSERT INTO stories(shoot_id, title, path, duration, track_id, plan) VALUES (?,?,?,?,?,?)",
-                          (plan["shoot_id"], plan["title"], str(out), plan["duration"],
-                           track["id"] if track else None, db.dumps(plan))).lastrowid
-    pack = None
-    try:  # thumbnail, title, caption and hashtags; a problem here never costs you the video
-        from . import publish
-        progress(n_segs, n_segs + 1, "Writing the thumbnail and caption")
-        pack = publish.build_pack(sid)
-    except Exception as e:
-        plan.setdefault("notes", []).append(f"The post pack could not be made: {str(e)[:120]}")
-    progress(n_segs + 1, n_segs + 1, f"Video saved: {out.name}")
-    return {"id": sid, "shoot_id": plan["shoot_id"], "title": plan["title"], "path": str(out),
-            "duration": plan["duration"], "clips": n_parts, "scenes": len(plan["scenes"]), "skipped": skipped,
-            "understood": plan.get("understood", []), "notes": plan.get("notes", []), "pack": pack}
+# ---------------------------------------------------------------- rendering (extracted to engine/iss/render.py)
+from .render import (  # noqa: E402, F401
+    CLIP_PARTS,
+    PREVIEW_SECONDS,
+    RENDER_NOTES,
+    SEGCACHE_MAX_BYTES,
+    _cut,
+    _edited_photo,
+    _encoder,
+    _fit_filter,
+    _has_audio,
+    _note_render_time,
+    _output_path,
+    _pixels,
+    _prune_segcache,
+    _render_notes_file,
+    _render_segment,
+    _render_workers,
+    _safe_name,
+    _save_story,
+    _seg_cache_key,
+    clean_fade,
+    click_times,
+    export_clip,
+    frame_counts,
+    photo_style_of,
+    preview_plan,
+    render_draft,
+    render_estimate,
+    render_preview,
+    render_story,
+    shot_fades,
+)
 
 
 def build_story(shoot_id: int, progress: Progress = _noop, **options) -> dict:
@@ -4235,3 +3806,82 @@ def plan_from_edit(story_id: int | None, edit: dict) -> dict:
             **({"style": "trip"} if trip_cut else {}),
             "mode": old.get("mode", "recommended"), "sync": sync if track else None, "edited_from": story_id,
             "prompt": None, "understood": [], "reader": None, "notes": ["Edited by hand", *notes]}
+
+
+def plan_takes(story_id: int, track_id: int | None = None) -> dict:
+    """Generate 3 distinct instant draft cuts (My Style, Lively, Calm / Cinematic) for A/B preview in the editor.
+    Reads the catalog only; nothing is rendered."""
+    with db.session() as con:
+        src = db.row(con.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone())
+    if not src:
+        raise ValueError("No such video")
+    old = src["plan"] or {}
+    clip_ids = list(dict.fromkeys(
+        int(s["clip_id"]) for sc in (old.get("scenes") or []) for s in (sc.get("segments") or []) if s.get("clip_id")))
+    shoot_id = src.get("shoot_id")
+    tid = track_id if track_id is not None else (old.get("track") or {}).get("id")
+    title = old.get("title") or src["title"]
+    has_style = style.profile() is not None
+    specs = [
+        ("mine", "My style" if has_style else "Balanced cut",
+         "Your learned pacing, look & dynamic beat sync" if has_style else "Balanced dynamic rhythm",
+         {"mode": "mine" if has_style else "recommended", "sync": "energy", "speed": None, "bars": None}),
+        ("lively", "Lively · drop-driven",
+         "Faster cuts on the energy curve + smooth slow-mo",
+         {"mode": "recommended", "sync": "energy", "speed": True, "bars": False,
+          "request": {"directives": {"pace": "fast", "sync": "energy"}}}),
+        ("calm", "Calm · cinematic",
+         "Longer holds, 24 fps, cinema bars & polished look",
+         {"mode": "recommended", "sync": "loose", "speed": True, "bars": True,
+          "request": {"directives": {"pace": "slow", "look": "polish"}}}),
+    ]
+    takes: list[dict] = []
+    all_ids: set[int] = set(clip_ids)
+    for key, label, summary, opts in specs:
+        try:
+            plan = plan_story(
+                None if clip_ids else shoot_id,
+                clip_ids=clip_ids or None,
+                title=title,
+                track_id=tid or None,
+                music=bool(tid) if tid is not None else None,
+                **opts,
+            )
+            if key == "calm":
+                plan["render"]["fps"] = 24
+            segs = [
+                {"clip_id": s["clip_id"], "start": round(float(s.get("start") or 0), 2),
+                 "length": round(float(s.get("length") or 3), 2), "speed": s.get("speed") or 1,
+                 "label": sc.get("label") or "", "words": s.get("words") or [],
+                 **({"mute": True} if s.get("mute") else {})}
+                for sc in plan.get("scenes") or [] for s in sc.get("segments") or []
+            ]
+            all_ids.update(s["clip_id"] for s in segs)
+            r = plan.get("render") or {}
+            takes.append({
+                "key": key, "label": label, "summary": summary,
+                "duration": round(sum(s["length"] for s in segs), 2),
+                "shots": len(segs),
+                "aspect": r.get("aspect") or "16:9",
+                "fps": r.get("fps") or out_fps(),
+                "look": r.get("look") or "",
+                "bars": bool(r.get("bars")),
+                "photo_style": r.get("photo_style") or "",
+                "sync": plan.get("sync") or "off",
+                "track_id": (plan.get("track") or {}).get("id") or 0,
+                "offset": (plan.get("track") or {}).get("offset") or 0.0,
+                "segments": segs,
+            })
+        except Exception:
+            continue
+    if not takes:
+        raise ValueError("Could not build takes for this video")
+    clips: list[dict] = []
+    if all_ids:
+        with db.session() as con:
+            ids_l = sorted(all_ids)
+            clips = [c for i in range(0, len(ids_l), 500) for c in db.rows(con.execute(
+                f"SELECT id, src_name, kind, duration, fps, score, verdict, user_verdict, camera, recorded_at, best_start, best_end, thumb "
+                f"FROM clips WHERE id IN ({','.join('?' * len(ids_l[i:i + 500]))})", ids_l[i:i + 500]))]
+    return {"takes": takes, "clips": clips}
+

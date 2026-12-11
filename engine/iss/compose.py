@@ -206,6 +206,8 @@ def add_to(metrics: dict, reasons: list[str], comp: dict | None) -> list[str]:
     metrics["composition_notes"] = comp["notes"]
     if "tilt" in comp:
         metrics["tilt"] = comp["tilt"]
+    if "subject" in comp:
+        metrics["subject"] = comp["subject"]
     note = (comp["bad"] or comp["good"] or [None])[0]
     if not note:
         return reasons

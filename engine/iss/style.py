@@ -110,13 +110,70 @@ def study_video(path: str | Path, step=lambda n, what: None) -> dict:
            "picture": sample_picture(path, duration), "music": None}
     if any(s.get("codec_type") == "audio" for s in probe.get("streams", [])):
         try:
-            from . import music
+            from . import music, shape as shape_lib
             step(2, "listening to the music")
             m = music.analyze_track(path)
+            sec_pace: dict[str, list[float]] = {}
+            try:
+                song = shape_lib.of_track({"path": path, "beats": m.get("beats") or [], "energy": m.get("energy") or [], "duration": duration}, look=False)
+                beats = song.get("beats") or []
+                if len(beats) >= 8:
+                    parts = shape_lib.parts(song, len(beats))
+                    for a_edge, b_edge in zip(edges[:-1], edges[1:]):
+                        dur_s = b_edge - a_edge
+                        if dur_s <= 0.15:
+                            continue
+                        mid = (a_edge + b_edge) / 2
+                        for pt in parts:
+                            t0 = beats[min(pt["a"], len(beats) - 1)]
+                            t1 = beats[min(pt["b"], len(beats) - 1)]
+                            if t0 <= mid <= t1:
+                                sec_pace.setdefault(pt["kind"], []).append(round(dur_s, 3))
+                                break
+            except Exception:
+                pass
             out["music"] = {"bpm": m["bpm"], "vibe": m["vibe"], **beat_match(cuts, m["beats"], m["bpm"])}
+            if sec_pace:
+                out["section_shots"] = sec_pace
         except Exception as e:  # silent or unreadable audio: the picture measurements still count
             out["music"] = {"error": str(e)[:120]}
+    out["burst_rate"] = round(sum(1 for s in shots if s < 0.75) / max(1, len(shots)), 3)
     return out
+
+
+def record_edit_feedback(before_plan: dict | None, after_plan: dict, story_id: int | None = None) -> dict | None:
+    """Learn from a hand-edited story you rendered: shot lengths, look, bars, slow-mo, format, and sync."""
+    segs = [s for sc in (after_plan.get("scenes") or []) for s in (sc.get("segments") or [])]
+    if len(segs) < 3:
+        return None
+    lengths = [float(s.get("length") or 0) for s in segs if float(s.get("length") or 0) > 0.15]
+    if len(lengths) < 3:
+        return None
+    r = after_plan.get("render") or {}
+    vids = [s for s in segs if s.get("kind") != "photo"]
+    slow_rate = sum(1 for s in vids if float(s.get("speed") or 1) < 0.99) / max(1, len(vids))
+    data = {
+        "shots": [round(x, 3) for x in lengths],
+        "duration": round(sum(lengths), 2),
+        "opener": round(lengths[0], 2),
+        "closer": round(lengths[-1], 2),
+        "aspect": r.get("aspect") or "16:9",
+        "look": r.get("look") or "",
+        "bars": bool(r.get("bars")),
+        "photo_style": r.get("photo_style") or "",
+        "fps": int(r["fps"]) if r.get("fps") else None,
+        "sync": after_plan.get("sync"),
+        "slow_rate": round(slow_rate, 3),
+        "burst_rate": round(sum(1 for x in lengths if x < 0.75) / len(lengths), 3),
+    }
+    if before_plan:
+        b_segs = [s for sc in (before_plan.get("scenes") or []) for s in (sc.get("segments") or [])]
+        b_lens = [float(s.get("length") or 0) for s in b_segs if float(s.get("length") or 0) > 0.15]
+        if b_lens:
+            data["len_ratio"] = round(float(np.median(lengths)) / max(0.2, float(np.median(b_lens))), 3)
+    with db.session() as con:
+        con.execute("INSERT INTO style_feedback(story_id, data) VALUES (?,?)", (story_id, db.dumps(data)))
+    return data
 
 
 def scan(source: str | Path) -> list[Path]:
@@ -173,31 +230,70 @@ def videos() -> list[dict]:
 
 
 def profile() -> dict | None:
-    """One profile from every studied video, or None when there is nothing to go on yet."""
+    """One profile from every studied video plus rendered editor feedback, or None when nothing is learned yet."""
     with db.session() as con:
         rows = db.rows(con.execute("SELECT stats FROM style_videos WHERE stats IS NOT NULL"))
+        try:
+            fb_rows = db.rows(con.execute("SELECT data FROM style_feedback ORDER BY id DESC LIMIT 30"))
+        except Exception:
+            fb_rows = []
     vids = [r["stats"] for r in rows if r["stats"] and len(r["stats"].get("shots") or []) >= 3]
-    if not vids:
+    fbs = [r["data"] for r in fb_rows if r.get("data") and len(r["data"].get("shots") or []) >= 3]
+    if not vids and not fbs:
         return None
-    shots = np.array([s for v in vids for s in v["shots"]])
     med = lambda xs: float(np.median(xs))  # noqa: E731
-    aspects = [v["aspect"] for v in vids]
+    all_shots = [s for v in vids for s in v["shots"]] + [s for f in fbs for s in f["shots"]]
+    shots = np.array(all_shots)
+    durations = [v["duration"] for v in vids] + [f["duration"] for f in fbs]
+    aspects = [v["aspect"] for v in vids] + [f["aspect"] for f in fbs if f.get("aspect")]
+    openers = [v["shots"][0] for v in vids] + [f["opener"] for f in fbs if f.get("opener")]
+    closers = [v["shots"][-1] for v in vids] + [f["closer"] for f in fbs if f.get("closer")]
+    cpms = [60 * v["cuts"] / max(1.0, v["duration"]) for v in vids] + [
+        60 * max(0, len(f["shots"]) - 1) / max(1.0, f["duration"]) for f in fbs]
     pics = [v["picture"] for v in vids if v.get("picture")]
     mus = [v["music"] for v in vids if v.get("music") and v["music"].get("on_beat") is not None]
     vibes = [v["music"]["vibe"] for v in vids if v.get("music") and v["music"].get("vibe")]
+
+    sec_all: dict[str, list[float]] = {}
+    for v in vids:
+        for k, vals in (v.get("section_shots") or {}).items():
+            sec_all.setdefault(k, []).extend(vals)
+    sections = {k: round(med(vals), 2) for k, vals in sec_all.items() if len(vals) >= 2}
+
+    bursts = [v["burst_rate"] for v in vids if v.get("burst_rate") is not None] + [
+        f["burst_rate"] for f in fbs if f.get("burst_rate") is not None]
+    prefs: dict = {}
+    if fbs:
+        looks = [f["look"] for f in fbs if f.get("look")]
+        if looks:
+            prefs["look"] = max(set(looks), key=looks.count)
+        prefs["bars"] = sum(1 for f in fbs if f.get("bars")) * 2 >= len(fbs)
+        pstyles = [f["photo_style"] for f in fbs if f.get("photo_style") in ("card", "full")]
+        if pstyles:
+            prefs["photo_style"] = max(set(pstyles), key=pstyles.count)
+        fps_vals = [f["fps"] for f in fbs if f.get("fps") in (24, 30, 60)]
+        if fps_vals:
+            prefs["fps"] = max(set(fps_vals), key=fps_vals.count)
+        slows = [f["slow_rate"] for f in fbs if f.get("slow_rate") is not None]
+        if slows:
+            prefs["slow_rate"] = round(med(slows), 3)
+
     p = {
-        "videos": len(vids), "shots_measured": int(len(shots)),
-        "seconds": round(med([v["duration"] for v in vids]), 1),
-        "aspect": max(set(aspects), key=aspects.count),
+        "videos": len(vids), "edits_learned": len(fbs), "shots_measured": int(len(shots)),
+        "seconds": round(med(durations), 1),
+        "aspect": max(set(aspects), key=aspects.count) if aspects else "16:9",
         "shot": {"short": round(float(np.percentile(shots, 25)), 2), "usual": round(med(shots), 2),
                  "long": round(float(np.percentile(shots, 75)), 2)},
-        "opener": round(med([v["shots"][0] for v in vids]), 2),
-        "closer": round(med([v["shots"][-1] for v in vids]), 2),
-        "cuts_per_minute": round(med([60 * v["cuts"] / v["duration"] for v in vids]), 1),
+        "opener": round(med(openers), 2),
+        "closer": round(med(closers), 2),
+        "cuts_per_minute": round(med(cpms), 1),
         "picture": {k: round(med([x[k] for x in pics]), 4) for k in pics[0]} if pics else None,
         "on_beat": round(med([m["on_beat"] for m in mus]), 3) if mus else None,
         "by_chance": round(med([m["by_chance"] for m in mus]), 3) if mus else None,
         "vibe": max(set(vibes), key=vibes.count) if vibes else None,
+        "sections": sections,
+        "burst_rate": round(med(bursts), 3) if bursts else None,
+        "prefs": prefs,
     }
     p["cuts_to_beat"] = bool(mus) and p["on_beat"] >= max(0.5, p["by_chance"] + 0.2)
     p["black_and_white"] = bool(pics) and p["picture"]["saturation"] < 0.05
@@ -231,11 +327,13 @@ def describe(p: dict) -> list[str]:
     elif p["picture"]:
         sat = p["picture"]["saturation"]
         out.append("rich colour" if sat > 0.42 else "muted colour" if sat < 0.22 else "natural colour")
+    if p.get("edits_learned"):
+        out.append(f"refined from {p['edits_learned']} of your own edits")
     return out
 
 
 def grade_for(picture: str | None, p: dict) -> str | None:
-    """An FFmpeg filter that moves one clip's saturation and contrast toward the profile's."""
+    """An FFmpeg filter that moves one clip's saturation, contrast, gamma, and warmth toward the profile's."""
     if p.get("black_and_white"):
         return "hue=s=0"
     target = p.get("picture")
@@ -247,6 +345,17 @@ def grade_for(picture: str | None, p: dict) -> str | None:
     have = picture_stats(cv2.resize(img, (SW, SH), interpolation=cv2.INTER_AREA))
     sat = float(np.clip(target["saturation"] / max(have["saturation"], 0.02), 0.7, 1.5))
     con = float(np.clip(target["contrast"] / max(have["contrast"], 0.02), 0.85, 1.3))
-    if abs(sat - 1) < 0.05 and abs(con - 1) < 0.05:
-        return None
-    return f"eq=saturation={sat:.2f}:contrast={con:.2f}"
+    gam = 1.0
+    if target.get("brightness") is not None and have.get("brightness"):
+        gam = float(np.clip(target["brightness"] / max(have["brightness"], 0.05), 0.90, 1.12))
+    filters: list[str] = []
+    if abs(sat - 1) >= 0.05 or abs(con - 1) >= 0.05 or abs(gam - 1) >= 0.04:
+        parts = [f"saturation={sat:.2f}", f"contrast={con:.2f}"]
+        if abs(gam - 1) >= 0.04:
+            parts.append(f"gamma={gam:.2f}")
+        filters.append("eq=" + ":".join(parts))
+    if target.get("warmth") is not None and have.get("warmth") is not None:
+        dw = float(np.clip((target["warmth"] - have["warmth"]) * 0.35, -0.08, 0.08))
+        if abs(dw) >= 0.02:
+            filters.append(f"colorbalance=rm={dw:.3f}:bm={-dw:.3f}")
+    return ",".join(filters) if filters else None

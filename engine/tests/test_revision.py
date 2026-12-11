@@ -1,0 +1,194 @@
+"""Tests for the Phase 1-3 revisions: .cube LUTs, smart crop, cached parallel render,
+loudnorm/ducking, Style DNA + closed-loop feedback, and UI integrity."""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from iss import compose, config, db, luts, media, story, style
+
+
+def _make_video(path: Path, seconds: float = 2.0, w: int = 320, h: int = 180, audio: bool = True) -> Path:
+    cmd = [media.tool("ffmpeg"), "-v", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=30:duration={seconds}"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+    if audio:
+        cmd += ["-c:a", "aac", "-shortest"]
+    cmd.append(str(path))
+    subprocess.run(cmd, check=True)
+    return path
+
+
+def _make_song(path: Path, seconds: float = 6.0) -> Path:
+    subprocess.run([media.tool("ffmpeg"), "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"sine=frequency=220:duration={seconds}",
+                    "-c:a", "pcm_s16le", str(path)], check=True)
+    return path
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("ISS_HOME", str(tmp_path / "iss_home"))
+    luts._builtin_lut.cache_clear()
+
+
+def test_luts_generation_override_and_render(tmp_path):
+    assert luts.profile_key("S-Log3") == "slog3"
+    assert luts.profile_key("D-Log M (likely)") == "dlogm"
+    assert luts.profile_key("Standard") is None
+
+    p = luts.lut_path("S-Log3")
+    assert p is not None and p.is_file()
+    txt = p.read_text(encoding="utf-8")
+    assert "LUT_3D_SIZE 17" in txt
+    assert len([ln for ln in txt.splitlines() if ln and not ln.startswith(("#", "TITLE", "LUT_", "DOMAIN_"))]) == 17 ** 3
+
+    # User .cube override takes precedence
+    custom_dir = tmp_path / "my_luts"
+    custom_dir.mkdir()
+    custom = custom_dir / "slog3.cube"
+    luts.write_cube(custom, "slog3", size=5)
+    config.save({"lut_root": str(custom_dir)})
+    assert luts.lut_path("S-Log3") == custom
+
+    # Verify FFmpeg lut3d executes cleanly on a real log segment
+    clip = _make_video(tmp_path / "slog.mp4", seconds=1.2)
+    out = tmp_path / "out.mkv"
+    seg = {"clip_id": 1, "name": "slog.mp4", "kind": "video", "path": str(clip),
+           "start": 0.0, "length": 1.0, "log": True, "color_profile": "S-Log3"}
+    story._render_segment(seg, out, 0.0, 0.0, {"aspect": "16:9", "fps": 30}, frames=30)
+    assert out.is_file() and out.stat().st_size > 1000
+
+
+def test_smart_crop_and_compose_subject_persistence():
+    # compose.add_to persists subject coordinates
+    m: dict = {}
+    compose.add_to(m, [], {"score": 82, "notes": ["Subject sits on a third"],
+                           "good": ["Subject sits on a third"], "bad": [], "subject": [0.25, 0.45]})
+    assert m["subject"] == [0.25, 0.45]
+
+    # _fit_filter uses subject coordinates for 9:16 and 1:1
+    vf_vert = story._fit_filter(1080, 1920, [0.25, 0.5])
+    assert "clip(iw*0.2500-1080/2,0,iw-1080)" in vf_vert
+    vf_center = story._fit_filter(1080, 1920, None)
+    assert "crop=1080:1920,setsar=1" in vf_center
+
+
+def test_segment_cache_and_audio_mix(tmp_path, monkeypatch):
+    c1 = _make_video(tmp_path / "a.mp4", seconds=2.0)
+    c2 = _make_video(tmp_path / "b.mp4", seconds=2.0)
+    song = _make_song(tmp_path / "song.wav", seconds=6.0)
+    plan = {
+        "title": "CacheTest",
+        "started_at": "2025-06-01T12:00:00+00:00",
+        "scenes": [{"label": "Scene 1", "segments": [
+            {"clip_id": 1, "name": "a.mp4", "kind": "video", "path": str(c1), "start": 0.0, "length": 1.0, "log": False, "subject": [0.3, 0.5]},
+            {"clip_id": 2, "name": "b.mp4", "kind": "video", "path": str(c2), "start": 0.0, "length": 1.0, "log": False},
+        ]}],
+        "track": {"id": 1, "title": "Song", "path": str(song), "offset": 0.0},
+        "render": {"aspect": "9:16", "fps": 30, "camera_sound": True},
+    }
+    calls = 0
+    orig = story._render_segment
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(story, "_render_segment", counted)
+    out1 = tmp_path / "render1.mp4"
+    total1, n1, skipped1 = story._cut(plan, out1)
+    assert n1 == 2 and not skipped1 and out1.is_file() and calls == 2
+
+    # Second render of the exact same plan hits segcache (0 new _render_segment calls)
+    out2 = tmp_path / "render2.mp4"
+    total2, n2, skipped2 = story._cut(plan, out2)
+    assert n2 == 2 and not skipped2 and out2.is_file() and calls == 2
+    assert abs(total1 - total2) < 0.01
+
+
+def test_style_feedback_and_warmth_grade(tmp_path):
+    db.init()
+    assert style.profile() is None
+    before = {"scenes": [{"segments": [{"length": 4.0, "kind": "video"} for _ in range(4)]}]}
+    after = {
+        "scenes": [{"segments": [
+            {"length": 1.5, "kind": "video", "speed": 0.5},
+            {"length": 1.8, "kind": "video", "speed": 1.0},
+            {"length": 1.4, "kind": "video", "speed": 0.5},
+            {"length": 2.2, "kind": "video", "speed": 1.0},
+        ]}],
+        "render": {"aspect": "9:16", "look": "golden", "bars": True, "photo_style": "full", "fps": 24},
+        "sync": "energy",
+    }
+    fb = style.record_edit_feedback(before, after, story_id=1)
+    assert fb is not None and fb["aspect"] == "9:16"
+    prof = style.profile()
+    assert prof is not None
+    assert prof["edits_learned"] == 1
+    assert prof["aspect"] == "9:16"
+    assert prof["prefs"]["look"] == "golden"
+    assert prof["prefs"]["bars"] is True
+    assert prof["prefs"]["fps"] == 24
+    assert prof["prefs"]["slow_rate"] >= 0.4
+
+    # Warmth + gamma grading in grade_for()
+    img = np.full((64, 64, 3), (180, 120, 90), dtype=np.uint8)  # cool/blueish frame
+    pic = tmp_path / "frame.jpg"
+    cv2.imwrite(str(pic), img)
+    gf = style.grade_for(str(pic), {"picture": {"saturation": 0.45, "contrast": 0.25, "brightness": 0.55, "warmth": 0.25}})
+    assert gf is not None and "colorbalance=" in gf and "eq=" in gf
+
+
+def test_web_index_has_no_duplicate_ids():
+    html = Path("web/index.html").read_text(encoding="utf-8")
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    dups = {x for x in ids if ids.count(x) > 1}
+    assert not dups, f"Duplicate DOM IDs in web/index.html: {dups}"
+
+
+def test_plan_takes_generates_three_distinct_cuts(tmp_path):
+    from iss import render as render_mod
+    assert story._cut is render_mod._cut
+    db.init()
+    c1 = _make_video(tmp_path / "t1.mp4", seconds=4.0)
+    c2 = _make_video(tmp_path / "t2.mp4", seconds=4.0)
+    c3 = _make_video(tmp_path / "t3.mp4", seconds=4.0)
+    with db.session() as con:
+        sid = con.execute("INSERT INTO shoots(name, started_at) VALUES (?,?)", ("Coast", "2025-07-01T10:00:00+00:00")).lastrowid
+        ids = []
+        for idx, p in enumerate((c1, c2, c3)):
+            cid = con.execute(
+                "INSERT INTO clips(shoot_id, hash, src_name, src_size, path, kind, camera, color_profile, duration, width, height, fps, recorded_at, status, score, verdict, best_start, best_end, metrics) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sid, f"h{idx}", p.name, p.stat().st_size, str(p), "video", "Sony A7C", "Standard",
+                 4.0, 320, 180, 60.0, f"2025-07-01T10:0{idx}:00+00:00", "analyzed", 80, "keep", 0.2, 3.8, "{}"),
+            ).lastrowid
+            ids.append(cid)
+        plan = {
+            "shoot_id": sid, "title": "Coast", "started_at": "2025-07-01T10:00:00+00:00",
+            "scenes": [{"label": "Morning", "segments": [{"clip_id": cid, "start": 0.2, "length": 2.0, "kind": "video"} for cid in ids]}],
+            "render": {"aspect": "16:9", "fps": 30},
+        }
+        story_id = con.execute(
+            "INSERT INTO stories(shoot_id, title, path, duration, plan) VALUES (?,?,?,?,?)",
+            (sid, "Coast", "", 6.0, db.dumps(plan)),
+        ).lastrowid
+    res = story.plan_takes(story_id)
+    assert len(res["takes"]) == 3
+    keys = [t["key"] for t in res["takes"]]
+    assert keys == ["mine", "lively", "calm"]
+    calm = next(t for t in res["takes"] if t["key"] == "calm")
+    assert calm["fps"] == 24 and calm["bars"] is True and calm["look"] == "polish"
+    assert len(res["clips"]) == 3
+
