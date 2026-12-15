@@ -592,22 +592,31 @@ def smooth_device(c: dict) -> bool:
     return media.device_kind(cam) == "drone" or cam == getattr(media, "DJI_OTHER", None) or bool(_GIMBAL.search(cam))
 
 
-def calm_runs(c: dict, strict: bool) -> list[tuple[float, float]] | None:
-    """The stretches of a clip where the camera's move does not change suddenly, as (start, end) in seconds.
-    Read from the camera moves measured along the clip. None when they were never measured."""
+def _jerks(c: dict) -> tuple[float, list[float]] | None:
+    """How suddenly the camera's move changes along a clip: (seconds per point, [picture-widths a second, sample to
+    sample]). Read from the camera moves measured along the clip; None when they were never measured."""
     mv = (c.get("metrics") or {}).get("moves") if isinstance(c.get("metrics"), dict) else None
     dur = float(c.get("duration") or 0)
     if not mv or len(mv) < 6 or dur <= 0:
         return None
-    per = dur / len(mv)
-    jerk = [0.0] + [math.hypot(mv[i][0] - mv[i - 1][0], mv[i][1] - mv[i - 1][1]) for i in range(1, len(mv))]
+    return dur / len(mv), [0.0] + [math.hypot(mv[i][0] - mv[i - 1][0], mv[i][1] - mv[i - 1][1]) for i in range(1, len(mv))]
+
+
+def calm_runs(c: dict, strict: bool) -> list[tuple[float, float]] | None:
+    """The stretches of a clip where the camera's move does not change suddenly, as (start, end) in seconds.
+    Read from the camera moves measured along the clip. None when they were never measured."""
+    got = _jerks(c)
+    if not got:
+        return None
+    per, jerk = got
+    dur = float(c["duration"])
     usual = sorted(jerk)[len(jerk) // 2]
     bar = max(TWITCH_SMOOTH, 3 * usual) if strict else max(TWITCH_HAND, 4 * usual)
     pad = max(1, round(TWITCH_PAD / per))
-    bad = [False] * len(mv)
+    bad = [False] * len(jerk)
     for i, j in enumerate(jerk):
         if j > bar:
-            for k in range(max(0, i - pad), min(len(mv), i + pad + 1)):
+            for k in range(max(0, i - pad), min(len(jerk), i + pad + 1)):
                 bad[k] = True
     runs, i = [], 0
     while i < len(bad):
@@ -748,6 +757,104 @@ def _best_start(c: dict, dur: float, need: float, used: list[tuple[float, float]
         scored.append((s, -a, a, why))
     s, _, a, why = max(scored)
     return a, why
+
+
+STEADY_OPEN = 1.5     # the first seconds of a shot (as filmed) that should be steady for it to start smoothly
+STEADY_REACH = 4.0    # how far a shaky start may move in its clip to find a steady one, either way, in seconds
+STEADY_STEP = 0.1     # how finely starts are tried, in seconds
+STEADY_KEEP = 0.8     # the picture where it moves to must be at least this good against where it was
+STEADY_MOST = 0.25    # a shot that shakes for more than this share of its length is not counted as smooth
+
+
+def shake_curve(c: dict) -> tuple[float, list[float]] | None:
+    """How much the camera shakes along a clip: (seconds per point, [0..1]). 0 is steady; 1 is a twitch, a change of
+    move as sudden as calm_runs cuts a moment short for on this kind of camera (a drone or gimbal is held to far less
+    than a camera in the hand), and the same distance around it. None when the moves were never measured."""
+    got = _jerks(c)
+    if not got:
+        return None
+    per, jerk = got
+    bar = TWITCH_SMOOTH if smooth_device(c) else TWITCH_HAND
+    pad = max(1, round(TWITCH_PAD / per))
+    lvl = [min(1.0, j / bar) for j in jerk]
+    return per, [round(max(lvl[max(0, i - pad):i + pad + 1]), 3) for i in range(len(lvl))]
+
+
+def _shaky(curve: list[float], per: float, a: float, b: float) -> float:
+    """The share of [a, b] seconds of a clip that shakes: points of the curve at a twitch."""
+    i, j = max(0, int(a / per)), min(len(curve), max(int(a / per) + 1, int(math.ceil(b / per - 1e-6))))
+    part = curve[i:j]
+    return sum(1 for x in part if x >= 1.0) / len(part) if part else 0.0
+
+
+def steady_start(c: dict, start: float, need: float, used: list[tuple[float, float]] | None = None) -> dict:
+    """Where a shot of `need` seconds of a clip (as filmed) should start so it does not open on a shaky camera.
+
+    A shot whose first STEADY_OPEN seconds hold steady, and which shakes for no more than STEADY_MOST of its length,
+    is already smooth and stays exactly where it is. Any other moves to the nearest start within STEADY_REACH
+    seconds that opens steadier, shakes no more over its length, keeps a picture about as good (part_curve), and
+    does not run over `used`, the parts other shots take from the same clip. When none does, it stays.
+    Returns {"start", "moved": bool, "why": smooth | steadier | none | short | unmeasured}."""
+    dur = float(c.get("duration") or 0)
+    keep = lambda why: {"start": round(start, 2), "moved": False, "why": why}  # noqa: E731
+    sc = shake_curve(c)
+    if not sc or dur <= 0:
+        return keep("unmeasured")
+    per, curve = sc
+    opening = min(STEADY_OPEN, need)
+    shake = lambda a: (_shaky(curve, per, a, a + opening), _shaky(curve, per, a, a + need))  # noqa: E731
+    o0, w0 = shake(start)
+    if o0 == 0 and w0 <= STEADY_MOST:
+        return keep("smooth")
+    if need >= dur - 0.05:
+        return keep("short")
+    q = part_curve(c)
+
+    def picture(a: float) -> float:
+        if not q:
+            return 1.0
+        i = max(0, int(a / dur * len(q)))
+        part = q[i:min(len(q), max(i + 1, int(round((a + need) / dur * len(q)))))]
+        return sum(part) / len(part) if part else 0.0
+
+    p0 = picture(start)
+    lo, hi = max(0.0, start - STEADY_REACH), min(dur - need, start + STEADY_REACH)
+    best = None
+    for k in range(int(round((hi - lo) / STEADY_STEP)) + 1):
+        a = round(lo + k * STEADY_STEP, 2)
+        if any(min(a + need, y) - max(a, x) > 0.5 * min(need, y - x) for x, y in used or []):
+            continue
+        o, w = shake(a)
+        if o > o0 or w > w0 or (o == o0 and w > w0 - 0.05) or picture(a) < STEADY_KEEP * p0:
+            continue
+        key = (o, w > STEADY_MOST, abs(a - start))     # steadiest opening first, then the nearest
+        if best is None or key < best[0]:
+            best = (key, a)
+    if best is None:
+        return keep("none")
+    return {"start": best[1], "moved": True, "why": "steadier"}
+
+
+def steady_starts(shots: list[dict], clips: dict[int, dict], fixed: int | None = None) -> list[dict]:
+    """steady_start for each shot of an edit ({clip_id, start, length, speed}), in order. A clip used more than once
+    keeps its shots apart: none moves over a part another shot of the same clip shows. Photos are left alone, and
+    so are the shots from index `fixed` on (they are only kept clear of)."""
+    parts = [(s.get("clip_id"), float(s.get("start") or 0), float(s.get("length") or 0) * clean_speed(s.get("speed")))
+             for s in shots]
+    out = []
+    for k, (cid, a, need) in enumerate(parts):
+        c = clips.get(cid)
+        if fixed is not None and k >= fixed:
+            out.append({"start": a, "moved": False, "why": "kept"})
+            continue
+        if not c or c.get("kind") != "video":
+            out.append({"start": a, "moved": False, "why": "photo"})
+            continue
+        used = [(x, x + n) for j, (i, x, n) in enumerate(parts) if j != k and i == cid]
+        r = steady_start(c, a, need, used)
+        parts[k] = (cid, r["start"], need)      # later shots of this clip keep clear of where this one went
+        out.append(r)
+    return out
 
 
 def _segment(c: dict, base: float = BASE_SEG) -> dict:
@@ -3105,9 +3212,12 @@ def even_grades(plan: dict) -> int:
     return n
 
 
-def touch_up(story_id: int, mood: str | None = None, bars: bool | None = None, even: bool | None = None) -> dict:
+def touch_up(story_id: int, mood: str | None = None, bars: bool | None = None, even: bool | None = None,
+             steady: bool = False) -> dict:
     """A plan for the same video, touched up: a mood (a light grade over all of it), the clips evened out toward each
-    other, and/or cinema bars. Cuts, order, song and words stay exactly as they are. None leaves a thing as it was."""
+    other, and/or cinema bars. Cuts, order, song and words stay exactly as they are. None leaves a thing as it was.
+    With `steady`, a shot that opens on a shaky camera starts a little earlier or later in its clip, where it is
+    steady (see steady_start); its place and length in the video stay, and shots that are already smooth stay put."""
     if mood is not None and mood not in MOODS:
         raise ValueError(f"mood must be one of {', '.join(k or 'natural' for k in MOODS)}")
     with db.session() as con:
@@ -3123,6 +3233,16 @@ def touch_up(story_id: int, mood: str | None = None, bars: bool | None = None, e
              "speed": clean_speed(s.get("speed")), **({"words": s["words"]} if s.get("words") else {})} for s in was]
     lanes = [{"start": t.get("start") or 0, "end": t.get("end"), "track_id": t["id"], "offset": t.get("offset")}
              for t in old.get("tracks") or []]     # every song where it was, from the same place in it
+    moved = None
+    if steady:
+        ids = sorted({s["clip_id"] for s in segs})
+        with db.session() as con:
+            clips = {c["id"]: c for c in db.rows(con.execute(
+                f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids))}
+        found = steady_starts(segs, clips)
+        for s, f in zip(segs, found):
+            s["start"] = f["start"]
+        moved = Counter("moved" if f["moved"] else f["why"] for f in found)
     look = r.get("look") if mood is None else (mood or None)
     plan = plan_from_edit(story_id, {
         "segments": segs, "music": lanes, "sync": "off", "aspect": r.get("aspect"), "look": look,
@@ -3138,6 +3258,16 @@ def touch_up(story_id: int, mood: str | None = None, bars: bool | None = None, e
     if plan["render"]["bars"]:
         W, H = SIZES[plan["render"]["aspect"]]
         notes.append("Cinema bars top and bottom (2.39:1)" if (H - W / BARS_SHAPE) / 2 > 8 else "No cinema bars: this shape is not widescreen")
+    if moved is not None:
+        n, ok, stuck = moved["moved"], moved["smooth"] + moved["short"], moved["none"]
+        bits = [f"{n} shot{'' if n == 1 else 's'} moved a little in {'its' if n == 1 else 'their'} clip to start where "
+                f"the camera is steady" if n else "No shot could start steadier" if stuck else "Every shot already starts steady"]
+        if n and ok:
+            bits.append(f"{ok} already started smoothly and stayed")
+        if stuck:
+            bits.append(f"{stuck} shake{'s' if stuck == 1 else ''} wherever {'it starts' if stuck == 1 else 'they start'}"
+                        f" nearby, so {'it stays' if stuck == 1 else 'they stay'}: pick another clip in the editor")
+        notes.append("; ".join(bits))
     plan["notes"] = ["Touched up: the cuts, the order and the music are unchanged", *notes]
     return plan
 

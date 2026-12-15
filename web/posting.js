@@ -1276,6 +1276,52 @@ export function install(ctx) {
       toast(`${plural(shots.length, 'shot')} now ${shots.length === 1 ? 'plays' : 'play'} the best part of ${shots.length === 1 ? 'its' : 'their'} clip${moved < shots.length ? ` (${moved} moved; the others already did)` : ''}: ${say}. Places and lengths stay, so the cuts stay on the beat. A clip used twice shows two different parts.${photos ? ` ${plural(photos, 'photo')} left as ${photos === 1 ? 'it is' : 'they are'}.` : ''} Undo takes it back.`);
     } catch (err) { toast(err.message); }
   }
+  // ---- steady starts: a shot that opens on a shaky camera starts a little earlier or later in its clip, where the
+  // camera is steady. Place and length stay; shots that already start smoothly are not touched.
+  async function steadyStarts(e, list) {
+    const shots = e.segs.filter((s) => list.includes(s) && e.byId[s.clip_id]?.kind === 'video');
+    if (!shots.length) { toast('Choose video shots: photos do not shake.'); return; }
+    const taken = e.segs.filter((s) => !shots.includes(s) && e.byId[s.clip_id]?.kind === 'video').map((s) => ({ clip_id: s.clip_id, start: s.start, length: s.length, speed: s.speed || 1 }));
+    try {
+      const r = await api('/clips/steady-starts', { method: 'POST', body: { shots: shots.map((s) => ({ clip_id: s.clip_id, start: s.start, length: s.length, speed: s.speed || 1 })), taken } });
+      const n = { moved: 0, smooth: 0, none: 0, unmeasured: 0 };
+      shots.forEach((s, k) => { const p = r.parts[k]; if (!p) return; if (p.moved) { n.moved += 1; s.start = p.start; } else if (p.why in n) n[p.why] += 1; else n.smooth += 1; });
+      drawEditor();
+      const one = shots.length === 1;
+      toast(one
+        ? (n.moved ? `Shot ${e.segs.indexOf(shots[0]) + 1} now starts at ${shots[0].start.toFixed(1)} s, where the camera is steady. Its place and length stay. Undo takes it back.`
+          : n.smooth ? 'This shot already starts steady, so it stays where it is.' : n.none ? 'The camera shakes wherever this shot could start nearby. Try another part of the clip on the strip, or another clip.' : 'This clip’s camera moves were not measured, so it stays. Analyze the shoot again to measure them.')
+        : `${n.moved ? `${plural(n.moved, 'shot')} now start${n.moved === 1 ? 's' : ''} where the camera is steady` : 'No shot moved'}${n.smooth ? `; ${n.smooth} already started smoothly and stayed` : ''}${n.none ? `; ${n.none} shake${n.none === 1 ? 's' : ''} wherever ${n.none === 1 ? 'it' : 'they'} could start nearby` : ''}${n.unmeasured ? `; ${n.unmeasured} not measured` : ''}. Places and lengths stay, so the cuts stay on the beat.${n.moved ? ' Undo takes it back.' : ''}`);
+    } catch (err) { toast(err.message); }
+  }
+  // the strip under the player: the whole clip, where its camera shakes, and the part this shot plays. Click to start there.
+  function shakeOf(e, id) {
+    e.shake ||= {};
+    if (!(id in e.shake)) {
+      e.shake[id] = null;
+      api(`/clips/${id}/moments`).then((m) => { e.shake[id] = m.shake_curve || []; if (state.ed === e) drawEditor(); }).catch(() => { e.shake[id] = []; });
+    }
+    return e.shake[id];
+  }
+  function startHtml(e, s, c) {
+    const dur = c.duration || 0, use = s.length * (s.speed || 1), at = s.start || 0;
+    if (!(dur > 0)) return '';
+    const curve = shakeOf(e, c.id);
+    const i0 = curve && curve.length ? Math.floor((at / dur) * curve.length) : 0;
+    const opening = curve && curve.length ? curve.slice(i0, Math.max(i0 + 1, Math.ceil((Math.min(dur, at + Math.min(1.5, use)) / dur) * curve.length))) : [];
+    const say = curve === null ? 'Reading where the camera shakes…' : !curve.length ? 'Where the camera shakes was not measured for this clip.'
+      : opening.some((x) => x >= 1) ? '<b class="bad-t">Opens on a shaky camera.</b> Try <b>Steadier start</b>, or click a calm part of the strip.' : 'Opens steady.';
+    return `<div class="ed-start"><div class="ed-shake" id="edShake" role="slider" tabindex="0" aria-label="Where this shot starts in its clip" aria-valuemin="0" aria-valuemax="${dur.toFixed(1)}" aria-valuenow="${at.toFixed(1)}" title="The whole clip. Red is where the camera shakes, green where it is steady. The box is the part this shot plays: click anywhere to start there, or use the arrow keys.">${(curve || []).map((x) => `<i style="background:${x >= 1 ? 'var(--bad)' : x >= 0.6 ? 'rgba(232,176,74,.8)' : 'var(--good)'};opacity:${x >= 1 ? 0.85 : (0.35 + 0.3 * x).toFixed(2)}"></i>`).join('')}<span class="ed-part" style="left:${(at / dur) * 100}%;width:${(Math.min(use, dur - at) / dur) * 100}%"></span></div>
+      <div class="ed-start-row"><span class="dim">Starts <b class="mono" style="color:var(--fg)">${at.toFixed(1)} s</b> into the clip · ${say}</span>
+        <span style="display:flex;gap:4px;flex-wrap:wrap"><button class="btn ghost sm" data-nudge="-0.5" title="Start half a second earlier in the clip">◂ ½ s</button><button class="btn ghost sm" data-nudge="-0.1" title="Start a tenth of a second earlier">◂ 0.1</button><button class="btn ghost sm" data-nudge="0.1" title="Start a tenth of a second later">0.1 ▸</button><button class="btn ghost sm" data-nudge="0.5" title="Start half a second later in the clip">½ s ▸</button><button class="btn sm" id="edSteady" title="Moves the start to the nearest place in the clip where the camera is steady. A shot that already starts steady stays. Place and length in the video stay.">〰 Steadier start</button></span></div></div>`;
+  }
+  // move where a shot starts in its clip, keeping its length and place in the video
+  function nudgeStart(e, s, to) {
+    const c = e.byId[s.clip_id];
+    if (c?.kind !== 'video' || !(c.duration > 0)) return;
+    s.start = +Math.max(0, Math.min(to, c.duration - s.length * (s.speed || 1))).toFixed(2);
+    drawEditor();
+  }
   // ---- fewer cuts: pieces of one video side by side become one shot; runs of very quick cuts are thinned.
   // The total time stays, so every cut after them stays on the beat. Pinned shots are never joined or taken out.
   const QUICK = 1.0;
@@ -1539,12 +1585,13 @@ export function install(ctx) {
       ${songRuler(e, total)}
       ${songLane(e, total)}</div></div></div>
       ${e.win && !e.win.none ? bTrack(e) : ''}
-      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickBest" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Each chosen shot plays the best part of its clip. Length and place stay.">★ Best parts</button><button class="btn sm" id="edPickFewer" ${picked.size > 1 ? '' : 'disabled'} title="Join pieces of one clip and thin out runs of quick cuts. Length stays; pinned shots stay.">⇥ Fewer cuts</button><button class="btn sm" id="edPickCounts" title="How many beats the chosen shots last. Later shots stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cut the chosen shots on a tighter pattern of the song.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">Strip: click, <kbd>Ctrl</kbd>/<kbd>Shift</kbd>-drag to multi-select, double-click to play, drag edges to trim, right-click for actions. Player: <kbd>I</kbd> in, <kbd>O</kbd> out, <kbd>J</kbd>/<kbd>K</kbd>/<kbd>L</kbd> transport.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hover a shot for details.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by rating or score. Pinned shots stay.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
+      <div class="ed-pickbar">${picked.size ? `<b>${plural(picked.size, 'shot')} chosen</b> · ${fmtDur([...picked].reduce((a, s) => a + s.length, 0))} <button class="btn sm danger" id="edPickRm" title="Takes every chosen shot out of the video. Also the Delete key.">Remove them <kbd>Del</kbd></button><button class="btn sm" id="edPickSlow" ${[...picked].some((s) => slowTo(e, e.byId[s.clip_id]) < 1) ? '' : 'disabled'} title="Every chosen shot marked ◐ plays as slowly as it can while staying smooth">◐ Slow motion</button><button class="btn ghost sm" id="edPickFast" title="Back to the speed they were filmed at">As filmed</button><button class="btn sm" id="edPickMute" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Plays the chosen video shots without the camera’s own sound; the music carries on. Press again for the sound back. Also the M key.">${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') && [...picked].filter((s) => e.byId[s.clip_id]?.kind === 'video').every((s) => s.mute) ? 'Sound on' : 'Mute'} <kbd>M</kbd></button><button class="btn sm" id="edPickBest" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Each chosen shot plays the best part of its clip. Length and place stay.">★ Best parts</button><button class="btn sm" id="edPickSteady" ${[...picked].some((s) => e.byId[s.clip_id]?.kind === 'video') ? '' : 'disabled'} title="Chosen shots that open on a shaky camera start a little earlier or later, where it is steady. Shots that already start smoothly stay. Length and place stay.">〰 Steady starts</button><button class="btn sm" id="edPickFewer" ${picked.size > 1 ? '' : 'disabled'} title="Join pieces of one clip and thin out runs of quick cuts. Length stays; pinned shots stay.">⇥ Fewer cuts</button><button class="btn sm" id="edPickCounts" title="How many beats the chosen shots last. Later shots stay on the beat.">♩ Counts ▾</button><button class="btn sm" id="edPickFiner" title="Cut the chosen shots on a tighter pattern of the song.">✂ Cut finer ▾</button><button class="btn ghost sm" id="edPickNone">Choose none <kbd>Esc</kbd></button>` : '<span class="dim">Strip: click, <kbd>Ctrl</kbd>/<kbd>Shift</kbd>-drag to multi-select, double-click to play, drag edges to trim, right-click for actions. Player: <kbd>I</kbd> in, <kbd>O</kbd> out, <kbd>J</kbd>/<kbd>K</kbd>/<kbd>L</kbd> transport.</span>'}<span class="ed-hover dim" id="edHover" aria-live="polite">Hover a shot for details.</span><span class="ed-choose"><span class="dim">Choose</span><button class="btn ghost sm" id="edPickAll" ${e.segs.length ? '' : 'disabled'}>All</button><button class="btn ghost sm" id="edPickRate" ${e.segs.length ? '' : 'disabled'} title="Choose or remove shots by rating or score. Pinned shots stay.">By rating ▾</button>${[['photo', 'photos'], ['video', 'videos']].map(([k, nm]) => { const c = e.segs.filter((q) => (e.byId[q.clip_id]?.kind === 'photo') === (k === 'photo')).length; return `<button class="btn ghost sm" data-pickkind="${k}" ${c ? '' : 'disabled'} title="Chooses every ${k === 'photo' ? 'photo' : 'video clip'} in the video. Then press Delete to take them out, or drag, slow or pin them together.">All ${nm} (${c})</button>`; }).join('')}</span></div>
       <div class="ed">
         <div class="stack" style="min-width:0">
           <div class="panel ed-view ${e.bars ? 'has-bars' : ''} ${e.aspect === '9:16' ? 'asp-tall' : e.aspect === '1:1' ? 'asp-sq' : ''}">${sc ? (sc.kind === 'video' ? `<video id="edVid" playsinline controls preload="metadata" src="/api/clips/${sc.id}/video" style="filter:${liveFilt}"></video>` : `<img class="${e.photo_style !== 'full' ? 'as-card' : ''}" src="/api/clips/${sc.id}/thumb" alt="" style="filter:${liveFilt}">`) : '<div class="ph dim">Add a clip to start</div>'}${selWords.length ? `<div class="ed-live-words">${esc(selWords.join(' · '))}</div>` : ''}</div>
           ${sel ? `<div class="row-sw dim" style="font-size:12.5px"><span>Clip ${e.sel + 1}: <b style="color:var(--fg);font-weight:500">${esc(sc?.src_name || 'missing clip')}</b>${sc?.kind === 'video' ? ` · ${fmtDur(sc.duration)} long` : ' · photo'}</span>
-            ${sc?.kind === 'video' ? '<span style="display:flex;gap:6px"><button class="btn sm" id="edIn" title="Shortcut: I">Set start here <kbd>I</kbd></button><button class="btn sm" id="edOut" title="Shortcut: O">Set end here <kbd>O</kbd></button><button class="btn sm" id="edPlay">Play this cut</button></span>' : ''}</div>` : ''}
+            ${sc?.kind === 'video' ? '<span style="display:flex;gap:6px"><button class="btn sm" id="edIn" title="Shortcut: I">Set start here <kbd>I</kbd></button><button class="btn sm" id="edOut" title="Shortcut: O">Set end here <kbd>O</kbd></button><button class="btn sm" id="edPlay">Play this cut</button></span>' : ''}</div>
+            ${sc?.kind === 'video' ? startHtml(e, sel, sc) : ''}` : ''}
           ${sel ? `<div class="panel pad ed-why"><span><span class="eyebrow">Why this shot</span> ${whyShot(e, sc, e.sel)}</span>
             <button class="btn sm ${sel.pin ? 'key' : ''}" id="edPin" aria-pressed="${!!sel.pin}" title="A pinned shot is never dropped, moved or retimed by Extend / shorten or Regenerate in this editor">${sel.pin ? 'Pinned · unpin' : 'Pin this shot'}</button></div>` : ''}
           ${sel ? `<div class="panel pad stack" id="edWords" style="gap:8px"><div class="row-sw"><span class="eyebrow">Words on this shot</span><button class="btn sm" id="edWordAdd" ${(sel.words || []).length >= 4 ? 'disabled' : ''}>+ Add words</button></div>
@@ -1639,6 +1686,13 @@ export function install(ctx) {
       $('#edPlay').onclick = () => { vid.currentTime = sel.start; stopAt = sel.start + sel.length; vid.play().catch(() => {}); };
       $('#edIn').onclick = () => { const end = sel.start + sel.length; sel.start = +vid.currentTime.toFixed(1); sel.length = +Math.max(0.5, Math.min(30, end - sel.start)).toFixed(1); drawEditor(); };
       $('#edOut').onclick = () => { if (vid.currentTime <= sel.start + 0.4) return toast('Set the end after the start'); sel.length = +Math.min(30, vid.currentTime - sel.start).toFixed(1); drawEditor(); };
+    }
+    if ($('#edShake') && sel) {
+      const strip = $('#edShake'), dur = e.byId[sel.clip_id].duration;
+      strip.onclick = (ev) => { const r = strip.getBoundingClientRect(); nudgeStart(e, sel, ((ev.clientX - r.left) / r.width) * dur); };
+      strip.onkeydown = (ev) => { const d = { ArrowLeft: -0.1, ArrowRight: 0.1, PageDown: -0.5, PageUp: 0.5 }[ev.key]; if (!d) return; ev.preventDefault(); ev.stopPropagation(); nudgeStart(e, sel, (sel.start || 0) + d); $('#edShake')?.focus(); };
+      $$('[data-nudge]', v).forEach((b) => (b.onclick = () => nudgeStart(e, sel, (sel.start || 0) + +b.dataset.nudge)));
+      $('#edSteady').onclick = () => steadyStarts(e, [sel]);
     }
     if ($('#edWordAdd')) $('#edWordAdd').onclick = () => { const x = e.segs[e.sel]; x.words = [...(x.words || []), { text: (x.words || []).length ? '' : e.title, role: 'title', place: 'center', at: 0, hold: Math.min(3, +(x.length - 0.2).toFixed(1)) }]; drawEditor(); };
     $$('#edWords [data-w]', v).forEach((row) => { const x = e.segs[e.sel], k = +row.dataset.w;
@@ -1830,6 +1884,7 @@ export function install(ctx) {
     if ($('#edPickMute')) $('#edPickMute').onclick = () => muteShots(e, [...e.pick]);
     if ($('#edBursts')) $('#edBursts').onclick = (ev) => { ev.currentTarget.disabled = true; addPhotos(e, 'sprinkle', 'photo').catch((err) => toast(err.message)).finally(() => drawEditor()); };
     if ($('#edPickBest')) $('#edPickBest').onclick = () => bestParts(e, [...pickOf(e)]);
+    if ($('#edPickSteady')) $('#edPickSteady').onclick = () => steadyStarts(e, [...pickOf(e)]);
     if ($('#edPickFewer')) $('#edPickFewer').onclick = () => fewerCuts(e, [...pickOf(e)]);
     if ($('#edPickCounts')) $('#edPickCounts').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); countsMenu(e, [...pickOf(e)], r.left, r.bottom + 4); };
     if ($('#edPickFiner')) $('#edPickFiner').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); finerMenu(e, r.left, r.bottom + 4); };

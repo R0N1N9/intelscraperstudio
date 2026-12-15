@@ -1809,9 +1809,10 @@ function touchDialog(id, title, now = {}) {
   bg.className = 'modal-bg';
   bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="Touch up" style="max-width:560px">
     <div class="head"><div class="t"><h2>Touch up</h2><span class="dim" style="font-size:12.5px">${esc(title || '')}</span></div></div>
-    <span class="dim" style="font-size:12.5px">Makes a new version beside this one. The cuts, the order and the music stay exactly as they are; only the picture changes. Your original files are not touched.</span>
+    <span class="dim" style="font-size:12.5px">Makes a new version beside this one. The cuts, the order and the music stay exactly as they are. Your original files are not touched.</span>
     <div class="field"><label>Mood</label><div class="scenes" data-moods>${Object.entries(MOOD_NAMES).map(([k, n]) => `<button type="button" class="chip ${(now.look || '') === k ? 'on' : ''}" data-mood="${k}">${n}</button>`).join('')}</div></div>
     <label class="kind-row"><input type="checkbox" data-even ${now.even === false ? '' : 'checked'}><span><b>Match the clips to each other</b><small>Each clip’s colour and contrast is nudged toward the middle of the video’s, so a drone shot and a phone shot sit together.</small></span></label>
+    <label class="kind-row"><input type="checkbox" data-steady checked><span><b>Smoother starts</b><small>A shot that opens on a shaky camera starts a moment earlier or later in its clip, where the camera is steady. Shots that already start smoothly are left exactly as they are; each shot keeps its place and length.</small></span></label>
     <label class="kind-row"><input type="checkbox" data-bars ${now.bars ? 'checked' : ''}><span><b>Cinema bars</b><small>Black bars top and bottom for the 2.39:1 widescreen of a film. Widescreen videos only; the top and bottom of the picture are covered.</small></span></label>
     <div class="row-sw"><span></span><span style="display:flex;gap:8px"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Touch up</button></span></div></div>`;
   document.body.append(bg);
@@ -1821,7 +1822,7 @@ function touchDialog(id, title, now = {}) {
   $('[data-cancel]', bg).onclick = close;
   bg.onclick = (e) => { if (e.target === bg) close(); };
   $('[data-ok]', bg).onclick = async () => {
-    try { await api(`/stories/${id}/touchup`, { method: 'POST', body: { mood, bars: $('[data-bars]', bg).checked, even: $('[data-even]', bg).checked } }); close(); toast('Touching it up. The new version appears on the Videos screen when it is done.'); pollJobs(true); }
+    try { await api(`/stories/${id}/touchup`, { method: 'POST', body: { mood, bars: $('[data-bars]', bg).checked, even: $('[data-even]', bg).checked, steady: $('[data-steady]', bg).checked } }); close(); toast('Touching it up. The new version appears on the Videos screen when it is done.'); pollJobs(true); }
     catch (e) { toast(e.message); }
   };
 }

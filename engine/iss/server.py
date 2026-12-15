@@ -1701,6 +1701,17 @@ class MomentsIn(BaseModel):
     moments: list[list[float]]
 
 
+def _shake_points(c: dict, n: int = 120) -> list[float]:
+    """The clip's shake (story.shake_curve) as at most n evenly spaced points, each the worst of its stretch."""
+    sc = story.shake_curve(c)
+    if not sc:
+        return []
+    x = sc[1]
+    if len(x) <= n:
+        return x
+    return [max(x[len(x) * k // n:max(len(x) * k // n + 1, len(x) * (k + 1) // n)]) for k in range(n)]
+
+
 def _moments_of(cid: int) -> dict:
     with db.session() as con:
         c = db.row(con.execute("SELECT * FROM clips WHERE id=?", (cid,)).fetchone())
@@ -1708,6 +1719,7 @@ def _moments_of(cid: int) -> dict:
         raise HTTPException(404, "No such clip")
     return {"id": cid, "name": c["src_name"], "duration": c["duration"], "fps": c["fps"], "thumb": bool(c.get("thumb")),
             "quality_curve": (c.get("metrics") or {}).get("quality_curve") or [], **story.clip_moments(c),
+            "shake_curve": _shake_points(c),
             "slow": (story.speed_idea(c) or {}).get("why") if (story.speed_idea(c) or {}).get("kind") == "slow" else None}
 
 
@@ -1729,6 +1741,23 @@ def best_parts(body: BestPartsIn):
             for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(part))})", part)):
                 clips[c["id"]] = c
     return {"parts": story.best_parts(body.shots, clips, body.taken)}
+
+
+@app.post("/api/clips/steady-starts")
+def steady_starts(body: BestPartsIn):
+    """For each video shot, a start in its clip where the camera is steady. Shots that already start smoothly stay."""
+    if len(body.shots) > 2000:
+        raise HTTPException(400, "Too many shots at once")
+    shots = [*body.shots, *body.taken]
+    ids = sorted({int(s["clip_id"]) for s in shots if str(s.get("clip_id", "")).isdigit()})
+    clips: dict[int, dict] = {}
+    with db.session() as con:
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            for c in db.rows(con.execute(f"SELECT * FROM clips WHERE id IN ({','.join('?' * len(part))})", part)):
+                clips[c["id"]] = c
+    # the other shots are passed along so none moves over a part they show; only the chosen ones are answered
+    return {"parts": story.steady_starts(shots, clips, fixed=len(body.shots))[:len(body.shots)]}
 
 
 @app.get("/api/clips/{cid}/moments")
@@ -2746,6 +2775,7 @@ class TouchIn(BaseModel):
     mood: str | None = None     # a key of story.MOODS ("" = natural); left out = as the video has it
     bars: bool | None = None    # cinema bars top and bottom
     even: bool | None = None    # nudge each clip toward the others in colour and contrast
+    steady: bool = False        # shots that open on a shaky camera start where it is steady (smooth ones stay)
 
 
 @app.get("/api/moods")
@@ -2755,9 +2785,9 @@ def moods():
 
 @app.post("/api/stories/{story_id}/touchup")
 def story_touch_up(story_id: int, body: TouchIn):
-    """The same video with a mood, the clips evened out, and/or cinema bars. Made as a new version."""
+    """The same video with a mood, the clips evened out, cinema bars, and/or smoother shot starts. Made as a new version."""
     try:
-        plan = story.touch_up(story_id, body.mood, body.bars, body.even)
+        plan = story.touch_up(story_id, body.mood, body.bars, body.even, body.steady)
     except ValueError as e:
         raise HTTPException(404 if str(e) == "No such video" else 400, str(e))
     return jobs.submit("story", f"Video · {plan['title']} (touched up)", lambda p: story.render_story(plan, p))
