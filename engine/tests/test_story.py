@@ -610,6 +610,41 @@ def test_a_drone_moment_leaves_the_twitch_out_and_a_moment_follows_the_move():
 
 
 
+def test_a_shaky_start_moves_to_a_steady_one_and_a_smooth_one_stays():
+    from iss import story
+
+    glide = [0.2, 0.0]
+    # 24 s, 240 points (0.1 s each), a camera in the hand: it jolts back and forth from 5 s to 6 s, then glides on
+    jolts = [[0.2 + (0.4 if k % 2 else -0.4), 0.0] for k in range(10)]
+    moves = [glide] * 50 + jolts + [glide] * 180
+    clip = {"id": 7, "kind": "video", "camera": "Sony A7C", "duration": 24.0, "best_start": 4.0, "best_end": 10.0,
+            "metrics": {"moves": moves, "quality_curve": [0.8] * 60}, "src_name": "H.mp4", "path": "/x", "score": 70,
+            "color_profile": None}
+    per, curve = story.shake_curve(clip)
+    assert per == 0.1 and max(curve[:40]) < 1 and min(curve[52:58]) == 1.0 and max(curve[70:]) < 1
+    # a shot that opens in the jolt moves to the nearest start where it is steady, and stays close by
+    r = story.steady_start(clip, 5.2, 3.0)
+    assert r["moved"] and r["why"] == "steadier" and 6.3 <= r["start"] <= 7.0, r
+    # a shot that already opens steady is left exactly where it was
+    assert story.steady_start(clip, 9.0, 3.0) == {"start": 9.0, "moved": False, "why": "smooth"}
+    # where the picture is much worse, it does not move there
+    soft = {**clip, "metrics": {**clip["metrics"], "quality_curve": [0.8] * 15 + [0.1] * 45}}
+    assert not story.steady_start(soft, 5.2, 1.0)["moved"] or story.steady_start(soft, 5.2, 1.0)["start"] < 5.0
+    # a clip used twice: the second shot does not move onto the part the first one shows
+    two = story.steady_starts([{"clip_id": 7, "start": 7.0, "length": 3.0}, {"clip_id": 7, "start": 5.2, "length": 3.0}], {7: clip})
+    assert two[0] == {"start": 7.0, "moved": False, "why": "smooth"}
+    assert two[1]["start"] + 3.0 <= 7.0 + 1.5 or two[1]["start"] >= 10.0 - 1.5
+    # shaky all the way through: nowhere better, it stays; never measured or a photo: left alone
+    rough = {**clip, "metrics": {"moves": [[0.2 + (0.4 if k % 2 else -0.4), 0.0] for k in range(240)]}}
+    assert story.steady_start(rough, 5.0, 3.0) == {"start": 5.0, "moved": False, "why": "none"}
+    assert story.steady_start({**clip, "metrics": {}}, 5.0, 3.0)["why"] == "unmeasured"
+    assert story.steady_starts([{"clip_id": 9, "start": 0, "length": 2}], {9: {"id": 9, "kind": "photo"}})[0]["why"] == "photo"
+    # a drone is held to far less shake than a camera in the hand
+    nudge = [glide] * 50 + [[0.25, 0.0]] + [glide] * 189
+    assert story.steady_start({**clip, "metrics": {"moves": nudge}}, 4.8, 2.0)["why"] == "smooth"
+    assert story.steady_start({**clip, "camera": "DJI Mavic 3", "metrics": {"moves": nudge}}, 4.8, 2.0)["moved"]
+
+
 def test_words_on_the_picture(tmp_path, home):
     import pytest
     from conftest import ff
@@ -785,6 +820,9 @@ def test_a_story_is_touched_up(home, cards, tmp_path):
     assert top_and_middle(first["path"])[0] > 40
     keep = story.touch_up(made["id"])                   # nothing asked: everything stays as it was
     assert keep["render"]["look"] == "moody" and keep["render"]["bars"]
+    calm = story.touch_up(first["id"], steady=True)     # smoother starts: shots that already start steady stay
+    assert [(s["clip_id"], s["start"]) for sc in calm["scenes"] for s in sc["segments"]] == [(ids[0], 0), (ids[2], 0.5)]
+    assert any("start" in n and "steady" in n for n in calm["notes"]), calm["notes"]
     off = story.touch_up(made["id"], "", False, False)
     assert off["render"]["look"] is None and not off["render"]["bars"] and not off["render"]["even"]
     with pytest.raises(ValueError):
@@ -792,6 +830,9 @@ def test_a_story_is_touched_up(home, cards, tmp_path):
     c = TestClient(server.app)
     assert c.post(f"/api/stories/{first['id']}/touchup", json={"mood": "nope"}).status_code == 400
     assert c.post("/api/stories/99999/touchup", json={}).status_code == 404
+    got = c.post("/api/clips/steady-starts", json={"shots": [{"clip_id": ids[0], "start": 0, "length": 2}], "taken": [{"clip_id": ids[2], "start": 0.5, "length": 1.5}]}).json()
+    assert len(got["parts"]) == 1 and got["parts"][0]["start"] == 0
+    assert isinstance(c.get(f"/api/clips/{ids[0]}/moments").json()["shake_curve"], list)
     assert {"key": "golden", "name": story.MOODS["golden"]} in c.get("/api/moods").json()
 
 
