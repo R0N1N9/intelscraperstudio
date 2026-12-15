@@ -987,3 +987,12 @@ a.ed-pick:hover,a.ed-pick:focus-visible{border-color:var(--accent)}
 
 .ed-grp{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center;padding-left:10px;border-left:1px solid var(--line)}
 .ed-grp-n{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+
+/* tiers: a solid badge is your call, a dashed one the app's suggestion */
+.badge.b-tier{top:40px;right:7px;background:rgba(0,0,0,.55);border:1px dashed rgba(242,240,234,.55)}
+.badge.b-tier.mine{border-style:solid}
+.badge.b-tier.t-portfolio{color:var(--accent)}.badge.b-tier.t-portfolio.mine{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.badge.b-tier.t-stock{color:var(--good)}.badge.b-tier.t-stock.mine{background:var(--good);color:#0d2617;border-color:var(--good)}
+.tier-box{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px}
+.tier-seg button kbd{margin-left:4px;opacity:.6}
+.tier-box .btn.ghost{align-self:flex-start}

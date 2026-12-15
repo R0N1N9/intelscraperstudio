@@ -311,6 +311,15 @@ Listening uses Whisper "base" through faster-whisper (MIT, one 145 MB download, 
 - While the app is open it reminds you when a post is due, with a desktop notification if you allow it.
 - *Download calendar file* saves an `.ics` file. Open it in Google Calendar, Outlook or Apple Calendar and each post becomes an event with its caption, hashtags, file location and a 10-minute alarm, so the reminder reaches your phone without the app needing any account.
 
+**Portfolio, stock and social.** Every analyzed photo and clip gets a suggested tier, shown as a dashed badge on its tile; confirm it or choose your own (<kbd>1</kbd> Portfolio, <kbd>2</kbd> Stock, <kbd>3</kbd> Social, <kbd>0</kbd> back to the suggestion, or the buttons in the detail panel and the bar for a selection). Your call is a solid badge and always wins.
+- **Portfolio** is your best work: Standout 70 or more, Looks 60 or more, composition 55 or more and a sharpness-and-light score of a keeper (clips: score 82 and composition 70). It is never exported to stock, so it stays off microstock and can be sold or licensed for more.
+- **Stock** is good, generic work: sharp and well lit (60 or more), at least 4 megapixels for a photo, HD and 5 seconds or more for a clip, and no people in it.
+- **Social** is the rest: a near-duplicate of a better frame, a shot with people (stock needs a signed model release), or one that is fine but too soft for a stock review. Rejected files are not tiered.
+- *Portfolio and stock…* on the Photos screen counts what is in view by tier, confirms every suggestion at once, and runs the two exports. The *Tier* chips filter the grid.
+- *Export stock* writes full-size JPEGs with your edits (and clips as they are; a clip over 60 seconds is cut to 30 around its best moment, without re-encoding) into `Stock` inside your Photos folder, with `adobe_stock.csv` (Filename, Title, Keywords, Category, Releases: Adobe Stock's layout, file names of at most 30 characters, titles of at most 70, up to 49 keywords most important first, no brand names) and `metadata.csv` with the scores. Upload the files and then the CSV in the Adobe Stock contributor portal. Files already exported are left out unless you tick *Include ones exported before*.
+- *Export portfolio* writes a full-size master of each into `Portfolio` inside your Photos folder (clips into `Portfolio/Film`). Name a site folder, your local copy of the RoninRecon site, and each photo is also saved about 2000 px wide and under 1 MB into its `media/images/` and added as a tile to `content/work.json` (title, category, gear, location, tile size). A photo already on the site is not added twice. The app never commits, pushes or publishes: review the tiles and push the site yourself.
+- Titles and keywords come from what the catalog knows (genre, what content search sees, the national park or nearest town, aerial or not, time of day). Edit them in the CSV before you submit.
+
 **Blog & portfolio.** Builds a plain static website from the posts you switch on:
 - a home page with a card per post, and a page for each with its video or photo, your write-up, hashtags and a link to the original post;
 - *Write a draft* fills in the write-up from the shoot's facts (date, time of day, cameras, scenes), written by the local language model when Ollama is running, otherwise by a template; edit it freely;
@@ -1010,6 +1019,7 @@ engine/iss/
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)
   posts.py     post queue, schedule, calendar file
   site.py      static blog & portfolio site
+  tiers.py     portfolio / stock / social tiers, the stock export (Adobe Stock CSV) and the portfolio-site export
   server.py    local API (FastAPI) + serves the UI
 web/           the interface (no build step); posting.js holds the editor, approval, schedule and blog screens
 docs/design/   clickable mockup of the full app

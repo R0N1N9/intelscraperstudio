@@ -82,6 +82,8 @@ def _defaults() -> dict:
         # The blog & portfolio site: a folder of plain web pages built from posts you choose.
         "site_root": str(Path.home() / "Documents" / "intelscraperstudio site"),
         "site_title": "Portfolio",
+        # A local copy of the RoninRecon portfolio site (content/work.json): Portfolio-tier photos are added to it.
+        "portfolio_site": "",
         "site_intro": "",
         # When an external drive is plugged in: index it in place and build stories, no clicks.
         "auto_drive_stories": False,

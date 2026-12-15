@@ -1260,7 +1260,7 @@ function drawClips() {
     return `<button class="clip ${i === state.sel ? 'sel' : ''} ${c.final === 'reject' ? 'rejected' : ''}" data-i="${i}">
       ${c.status === 'analyzed' ? `<span class="verdict ${c.final} ${c.user_verdict ? 'mine' : ''}" title="${c.user_verdict ? 'Your call' : 'Engine call'}">${mark}</span>` : ''}
       <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Could not analyze' : 'Analyzing…'}</div>`}
-        <span class="badge b-bl">${fmtDur(c.duration)}</span><span class="badge b-tl">${esc((c.camera || '').replace('Sony ', '').replace('DJI ', ''))}</span></div>
+        <span class="badge b-bl">${fmtDur(c.duration)}</span><span class="badge b-tl">${esc((c.camera || '').replace('Sony ', '').replace('DJI ', ''))}</span>${tierBadge(c)}</div>
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
       <div class="why">${state.shootId === 'all' && c.shoot_name ? `<span class="dim">${esc(c.shoot_name)} · </span>` : ''}${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
   }).join('') + (all.length > list.length ? `<button class="btn" id="moreClips" style="grid-column:1/-1">Show ${Math.min(PAGE, all.length - list.length)} more (${all.length - list.length} not shown)</button>` : '') || '<p class="muted">No clips in this group.</p>';
@@ -1269,7 +1269,7 @@ function drawClips() {
   bulkBar($('#clipGrid'), state.marked, 'clips', [
     ['✓ Keep all', () => bulkVerdict(state.marked, all, 'keep', drawClips), 'primary'], ['✕ Reject all', () => bulkVerdict(state.marked, all, 'reject', drawClips)],
     ['Engine’s call', () => bulkVerdict(state.marked, all, null, drawClips), 'ghost'], ['Make a video from these', () => bulkVideo(state.marked, 'Selected clips')], ['Export as a zip', () => bulkZip(state.marked, 'clip', 'zip')], ['Export the files', () => bulkZip(state.marked, 'clip', 'files')],
-    ['Clear', () => { state.marked.clear(); drawClips(); }, 'ghost']]);
+    ...tierBulk(state.marked, all, drawClips), ['Clear', () => { state.marked.clear(); drawClips(); }, 'ghost']]);
   if ($('#moreClips')) $('#moreClips').onclick = () => { state.shown += PAGE; drawClips(); };
   drawDetail();
 }
@@ -1300,6 +1300,7 @@ function drawDetail() {
       <dt>Length</dt><dd>${fmtDur(c.duration)}</dd>
       ${c.similar_to ? `<dt>Duplicate of</dt><dd>${esc(state.clips.find((x) => x.id === c.similar_to)?.src_name || '#' + c.similar_to)}</dd>` : ''}
     </dl>
+    ${tierBlock(c)}
     <div style="display:flex;gap:8px"><button class="btn" style="flex:1;justify-content:center" id="dX">✕ Reject <kbd>X</kbd></button><button class="btn primary" style="flex:1;justify-content:center" id="dK">✓ Keep <kbd>K</kbd></button></div>
     <div class="row-sw"><button class="btn ghost sm" id="dU" ${c.user_verdict ? '' : 'disabled'}>Use the engine's call</button><button class="btn ghost sm" id="reveal">Show file</button></div>
     <div class="stack" style="gap:6px;border-top:1px solid var(--line);padding-top:10px"><span class="eyebrow">Export this clip</span>
@@ -1325,6 +1326,7 @@ function drawDetail() {
       if (here()) { cxShown(j.result); $('#cxGo').disabled = false; }
     } catch (err) { delete state.cxBusy[c.id]; toast(err.message); if (btn.isConnected) btn.disabled = false; }
   };
+  $$('#clipDetail [data-tier]').forEach((b) => (b.onclick = () => setTier(state.clips, [c.id], b.dataset.tier, drawClips)));
   $('#dK').onclick = () => setVerdict('keep');
   $('#dX').onclick = () => setVerdict('reject');
   $('#dU').onclick = () => setVerdict(null);
@@ -1356,6 +1358,7 @@ async function setVerdict(verdict) {
 addEventListener('keydown', (e) => {
   if (current() !== 'review' || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || $('.modal-bg')) return;
   const k = e.key.toLowerCase();
+  if (tierKey(e, state.clips, visible()[state.sel], drawClips)) return;
   if (k === 'k') setVerdict('keep');
   else if (k === 'x') setVerdict('reject');
   else if (k === 'u') setVerdict(null);
@@ -1363,6 +1366,47 @@ addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowLeft') { state.sel = Math.max(0, state.sel - 1); drawClips(); }
   else if (e.code === 'Space' && e.target.tagName !== 'VIDEO') { e.preventDefault(); const c = visible()[state.sel]; if (c) playBest(c); }
 });
+
+// ------------------------------------------------------------ tiers: portfolio, stock, social
+// The app suggests a tier from its scores; your call (a solid badge) wins over the suggestion (a dashed one).
+const TIERS = [['portfolio', 'Portfolio', 'Your best work. Kept off microstock and added to your portfolio site.'],
+  ['stock', 'Stock', 'Good and generic. Exported with a title, keywords and an Adobe Stock CSV, ready to upload.'],
+  ['social', 'Social', 'For posting, or a one-off: near-duplicates, shots with people, the rest.']];
+const TIER_NAME = Object.fromEntries(TIERS.map(([k, l]) => [k, l]));
+const tierBadge = (c) => c.tier ? `<span class="badge b-tier t-${c.tier} ${c.user_tier ? 'mine' : ''}" title="${c.user_tier ? 'Your call' : esc('Suggested. ' + ((c.tier_why || [])[0] || ''))}">${TIER_NAME[c.tier]}</span>` : '';
+function tierBlock(c) {
+  if (c.status !== 'analyzed') return '';
+  const sug = c.tier_suggested;
+  return `<div class="tier-box"><div class="row-sw"><span class="eyebrow">Tier</span><span class="dim" style="font-size:12px">${c.user_tier ? 'Your call' : sug ? 'Suggested, not confirmed' : ''}</span></div>
+    <div class="seg tier-seg">${TIERS.map(([k, l, t], i) => `<button data-tier="${k}" class="${c.tier === k ? 'on' : ''}" title="${esc(t)}">${l} <kbd>${i + 1}</kbd></button>`).join('')}</div>
+    <span class="dim" style="font-size:12px">${sug ? `Suggested: <b style="font-weight:500">${TIER_NAME[sug]}</b>. ${esc((c.tier_why || []).join(' '))}` : esc((c.tier_why || [])[0] || '')}</span>
+    ${c.user_tier ? `<button class="btn ghost sm" data-tier="">Back to the suggestion <kbd>0</kbd></button>` : sug ? `<button class="btn ghost sm" data-tier="${sug}">Confirm ${TIER_NAME[sug]}</button>` : ''}
+    ${c.tier_out?.stock ? `<span class="dim" style="font-size:12px">Exported to stock ${esc(fmtTime(c.tier_out.stock.at))}</span>` : ''}${c.tier_out?.portfolio ? `<span class="dim" style="font-size:12px">Exported to Portfolio ${esc(fmtTime(c.tier_out.portfolio.at))}${c.tier_out.portfolio.image ? ' and added to the site' : ''}</span>` : ''}</div>`;
+}
+async function setTier(list, ids, tier, redraw) {
+  try { await api('/tiers/set', { method: 'POST', body: { ids, tier: tier || null } }); } catch (e) { toast(e.message); return; }
+  for (const c of list) if (ids.includes(c.id)) { c.user_tier = tier || null; c.tier = tier || c.tier_suggested; }
+  if (ids.length > 1) toast(`${ids.length} ${tier ? `set to ${TIER_NAME[tier]}` : 'back to the suggested tier'}`);
+  redraw();
+}
+async function confirmTiers(list, ids, redraw) {
+  try { const r = await api('/tiers/confirm', { method: 'POST', body: { ids } }); toast(`${r.confirmed} suggested ${r.confirmed === 1 ? 'tier' : 'tiers'} confirmed`); } catch (e) { toast(e.message); return; }
+  for (const c of list) if (ids.includes(c.id) && !c.user_tier && c.tier_suggested) c.user_tier = c.tier_suggested;
+  redraw();
+}
+async function tierExport(kind, ids, extra = {}) {
+  try { await api(`/tiers/export-${kind}`, { method: 'POST', body: { ids, ...extra } }); toast(kind === 'stock' ? 'Exporting for stock. The folder is named in Activity when it is done. Nothing is uploaded.' : 'Exporting to Portfolio. Nothing is committed or published.'); pollJobs(true); return true; }
+  catch (e) { toast(e.message); return false; }
+}
+const tierBulk = (marks, list, redraw) => [
+  ...TIERS.map(([k, l]) => [l, () => setTier(list, [...marks], k, redraw)]), ['Confirm suggested tiers', () => confirmTiers(list, [...marks], redraw), 'ghost'],
+  ['Export the Stock ones', () => tierExport('stock', [...marks])], ['Export the Portfolio ones', () => tierExport('portfolio', [...marks], { site: null })]];
+function tierKey(e, list, c, redraw) {
+  if (!c || !/^[0-3]$/.test(e.key) || c.status !== 'analyzed') return false;
+  const tier = e.key === '0' ? null : TIERS[+e.key - 1][0];
+  setTier(list, [c.id], tier, redraw);
+  return true;
+}
 
 // ------------------------------------------------------------ photos
 const EDIT0 = { auto: true, exposure: 0, contrast: 0, saturation: 0, warmth: 0, bw: false, crop: 'original', straighten: 0, denoise: 0, grade: 'none', grade_amount: 0.8 };
@@ -1422,6 +1466,7 @@ render.photos = async () => {
   if (state.ppeople) q.set('people', 'true');
   const picked = Object.fromEntries(q);   // what an export of "the photos in view" covers
   if (state.ppicks) q.set('picks', 'true');
+  if (state.ptier) q.set('tier', state.ptier);
   if (state.psort && state.psort !== 'date') q.set('sort', state.psort);
   const [lib, sum, tl] = await Promise.all([api('/photos?' + q), api('/photos/summary?' + sumQ), api('/photos/times?' + timesQ)]);
   state.photos = lib.photos; state.psum = sum;
@@ -1446,6 +1491,7 @@ render.photos = async () => {
         <div class="seg" id="pFilters">${[['all', 'All', state.photos.length], ['keep', 'Keepers', n('keep')], ['review', 'Close calls', n('review')], ['reject', 'Rejected', n('reject')]].map(([k, l, c]) => `<button data-f="${k}" class="${state.pfilter === k ? 'on' : ''}">${l} <span class="mono dim">${c}</span></button>`).join('')}</div>
         <button class="btn" id="pTouchAll" ${n('keep') ? '' : 'disabled'} title="Automatic touch-up for every kept photo you have not edited yourself. Originals are not changed.">Touch up ${plural(n('keep'), 'keeper')}</button>
         <a class="btn" href="#cleanup/${all ? 'all' : shoot.id}" title="Review the rejected photos and the weaker frames of each set, move them to a To delete folder, and delete them when you are sure">Clean up weak photos…</a>
+        <button class="btn" id="pTiers" aria-expanded="${!!state.ptiers}" title="Portfolio, stock or social: confirm the suggested tiers, export stock with titles and keywords, add portfolio work to your site">Portfolio and stock…</button>
         <button class="btn" id="pExport" aria-expanded="${!!state.pexport}" title="Copy the photos in view, the keepers, the best of each set or the standouts into one new folder, with a list of what the app knows about each">Export…</button>
       </div>
     </div>
@@ -1457,7 +1503,9 @@ render.photos = async () => {
         <label>Size<select class="input" id="exSize">${[['small', 'Small, 1280 px long edge (quick to upload to an AI)'], ['web', '2048 px wide'], ['full', 'Full size'], ['instagram', '1080 px wide']].map(([k, l]) => `<option value="${k}" ${(state.pexSize || 'small') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <button class="btn primary" id="exGo">Export</button><button class="btn ghost" id="exClose">Close</button>
       </div></div>` : ''}
+    ${state.ptiers ? tierPanel(lib.tiers) : ''}
     <div class="stack" style="gap:8px">
+      <div class="scenes" id="pTierRow"><span class="dim" style="font-size:12px;min-width:64px">Tier</span><button class="chip ${state.ptier ? '' : 'on'}" data-ptier="">All</button>${TIERS.map(([k, l, t]) => `<button class="chip ${state.ptier === k ? 'on' : ''}" data-ptier="${k}" title="${esc(t)}">${l} <b>${lib.tiers[k].count}</b>${lib.tiers[k].count ? `<span class="dim" style="font-weight:400"> · ${lib.tiers[k].confirmed} confirmed</span>` : ''}</button>`).join('')}<button class="chip ${state.ptier === 'none' ? 'on' : ''}" data-ptier="none" title="Rejected photos, and photos not analyzed yet">Not tiered</button></div>
       <div class="scenes" id="pGenres"><span class="dim" style="font-size:12px;min-width:64px">Genre</span><button class="chip ${state.pgenre ? '' : 'on'}" data-genre="">All</button>${genreChips.map(([k, l, c]) => `<button class="chip ${state.pgenre === k ? 'on' : ''}" data-genre="${k}">${esc(l)} <b>${c}</b></button>`).join('')}
         ${sum.people ? `<button class="chip ${state.ppeople ? 'on' : ''}" id="pPeople" aria-pressed="${!!state.ppeople}" title="Photos with people in them, whatever their genre: portraits, street scenes, a friend in front of a view">With people <b>${sum.people}</b></button>` : ''}
         <span class="row-sw" style="gap:8px;margin-left:auto"><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center">Order<select class="input sm" id="pSortBy" style="width:auto">${[['date', 'When taken'], ['standout', 'Standouts first'], ['composition', 'Best composition'], ['interest', 'Most interesting subject'], ['looks', 'Best looking'], ['score', 'Sharpest and best lit']].map(([k, l]) => `<option value="${k}" ${(state.psort || 'date') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><span class="dim" style="font-size:12.5px">Best of each set only</span><button class="switch" role="switch" id="pPicks" aria-checked="${!!state.ppicks}" aria-label="Best of each set only"></button></span></div>
@@ -1477,7 +1525,7 @@ render.photos = async () => {
     </div>
     <div data-jobs="sort vision photos analyze" hidden></div>
     <div class="ai-note">${ICON.spark}<span>Each photo is scored on focus and light, and sorted by genre and by the national park it was taken in, using its GPS or, without GPS, a drone or phone shot from the same shoot taken within an hour. Similar shots (bursts, and the same view recomposed) form a set, and the most pleasing sharp frame is picked. Edits are saved as settings and your original files are never changed: exporting writes a new JPEG to <span class="mono">${esc(state.status?.config?.photos_root || '')}</span>.
-      <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span>${sorterNote ? `<br>${sorterNote}` : ''}</span></div>
+      <span class="keys" style="margin-left:6px"><span><kbd>K</kbd> keep</span><span><kbd>X</kbd> reject</span><span><kbd>U</kbd> undo</span><span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> portfolio, stock, social</span><span><kbd>←</kbd><kbd>→</kbd> move</span></span>${sorterNote ? `<br>${sorterNote}` : ''}</span></div>
     <div class="split photo-split"><div class="clips" id="photoGrid"></div><aside class="panel pad detail" id="photoDetail"></aside></div>`;
   shootMenu($('#pShoot'), shoots, 'photos', { id: all ? 'all' : shoot.id, ranged: !!state.prange, label: !all ? shoot.name : sameRange(state.prange, state.plabel) ? state.plabel.text : state.prange ? 'All photos · chosen time' : 'All photos' }, (p) => {
     state.psel = 0; state.pset = null;
@@ -1502,6 +1550,9 @@ render.photos = async () => {
   if ($('#pPeople')) $('#pPeople').onclick = () => { state.ppeople = !state.ppeople; state.psel = 0; render.photos(); };
   $('#pSortBy').onchange = (e) => { state.psort = e.target.value; state.psel = 0; render.photos(); };
   $('#pExport').onclick = () => { state.pexport = !state.pexport; render.photos(); };
+  $('#pTiers').onclick = () => { state.ptiers = !state.ptiers; render.photos(); };
+  $$('[data-ptier]', v).forEach((b) => (b.onclick = () => { state.ptier = b.dataset.ptier || null; state.psel = 0; render.photos(); }));
+  if ($('#tierBox')) wireTierPanel();
   if ($('#pExportBox')) {
     $('#exWhich').onchange = (e) => { state.pexWhich = e.target.value; $('#exTopWrap').hidden = e.target.value !== 'top'; };
     $('#exSize').onchange = (e) => { state.pexSize = e.target.value; };
@@ -1520,6 +1571,38 @@ render.photos = async () => {
   drawPhotos();
 };
 
+// Portfolio and stock: what is in view, by tier, and the two exports. Nothing is uploaded, posted or committed.
+function tierPanel(counts) {
+  const inView = pVisible();
+  const by = (k) => inView.filter((c) => c.tier === k);
+  const unconfirmed = inView.filter((c) => c.tier_suggested && !c.user_tier).length;
+  const site = state.ptierSite ?? state.status?.config?.portfolio_site ?? '';
+  return `<div class="panel pad ex-box" id="tierBox">
+    <div><b>Portfolio and stock</b><p class="muted" style="font-size:12.5px;margin:4px 0 0">Each photo gets a suggested tier from its sharpness and light, Standout, Looks and composition scores. Confirm it or press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> to choose. Nothing here uploads, posts or logs in anywhere: the exports are folders on this PC that you send yourself.</p></div>
+    <div class="ex-row"><span>${plural(inView.length, 'photo')} in view: ${TIERS.map(([k, l]) => `${l} <b>${by(k).length}</b>`).join(' · ')}</span>
+      <button class="btn" id="tcConfirm" ${unconfirmed ? '' : 'disabled'}>Confirm ${plural(unconfirmed, 'suggested tier')}</button></div>
+    <div class="ex-row"><span style="min-width:120px"><b style="font-weight:500">Stock</b></span><span class="dim" style="font-size:12.5px;flex:1">Full-size JPEGs with your edits in <span class="mono">Stock</span> inside your Photos folder, with <span class="mono">adobe_stock.csv</span> (file name, title, keywords, category) for the Adobe Stock contributor portal. Portfolio photos are never included.</span>
+      <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="tcAgain"> Include ones exported before</label>
+      <button class="btn primary" id="tcStock" ${by('stock').length ? '' : 'disabled'}>Export ${plural(by('stock').length, 'stock photo')}</button></div>
+    <div class="ex-row"><span style="min-width:120px"><b style="font-weight:500">Portfolio</b></span><span class="dim" style="font-size:12.5px;flex:1">A full-size master of each in <span class="mono">Portfolio</span> inside your Photos folder. With a site folder (your copy of the RoninRecon site), each photo is also saved about 2000 px and under 1 MB into <span class="mono">media/images</span> and added to <span class="mono">content/work.json</span>. Review it and push it yourself.</span></div>
+    <div class="ex-row"><label style="flex:1">Site folder<input class="input mono" id="tcSite" value="${esc(site)}" placeholder="Leave empty for masters only"></label><button class="btn" id="tcPick">Choose…</button>
+      <button class="btn primary" id="tcPortfolio" ${by('portfolio').length ? '' : 'disabled'}>Export ${plural(by('portfolio').length, 'portfolio photo')}</button><button class="btn ghost" id="tcClose">Close</button></div>
+  </div>`;
+}
+function wireTierPanel() {
+  const ids = (k) => pVisible().filter((c) => !k || c.tier === k).map((c) => c.id);
+  $('#tcClose').onclick = () => { state.ptiers = false; render.photos(); };
+  $('#tcConfirm').onclick = () => confirmTiers(state.photos, ids(), () => render.photos());
+  $('#tcSite').onchange = (e) => { state.ptierSite = e.target.value.trim(); };
+  $('#tcPick').onclick = async () => { const f = await pickFolder('Your copy of the portfolio site', 'The folder you cloned the roninrecon repository into: it holds content/work.json.', $('#tcSite').value); if (f) { state.ptierSite = f; $('#tcSite').value = f; } };
+  $('#tcStock').onclick = async (e) => { e.target.disabled = true; if (!await tierExport('stock', ids('stock'), { again: $('#tcAgain').checked })) e.target.disabled = false; };
+  $('#tcPortfolio').onclick = async (e) => {
+    e.target.disabled = true;
+    const site = $('#tcSite').value.trim();
+    if (await tierExport('portfolio', ids('portfolio'), { site })) { if (state.status?.config && site) state.status.config.portfolio_site = site; } else e.target.disabled = false;
+  };
+}
+
 function drawPhotos() {
   const list = pVisible();
   state.pshown = Math.max(state.pshown || PAGE, Math.ceil(((state.psel || 0) + 1) / PAGE) * PAGE);
@@ -1528,7 +1611,7 @@ function drawPhotos() {
     const mark = c.final === 'keep' ? '✓' : c.final === 'reject' ? '✕' : '?';
     return `<button class="clip ${i === state.psel ? 'sel' : ''} ${c.final === 'reject' ? 'rejected' : ''}" data-i="${i}">
       ${c.status === 'analyzed' ? `<span class="verdict ${c.final} ${c.user_verdict ? 'mine' : ''}">${mark}</span>` : ''}
-      <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Cannot be read' : 'Analyzing…'}</div>`}${c.metrics?.damaged ? '<span class="badge b-tr b-bad" title="The file is cut short: part of the picture is missing. Copy it again from the card if you still have it.">Damaged file</span>' : ''}${c.exported ? '<span class="badge b-bl2">Exported</span>' : ''}${c.set_size > 1 ? `<span class="badge b-tl">${c.pick ? `★ Best of ${c.set_size}` : `Set of ${c.set_size}`}</span>` : ''}${c.genre_final && c.genre_final !== 'other' ? `<span class="badge b-bl">${esc(state.psum?.genre_names?.[c.genre_final] || c.genre_final)}</span>` : ''}${c.place ? `<span class="badge b-br" title="${esc(c.place)}">⛰ ${esc(c.place.replace(/ National (Park|Monument|Preserve|Seashore|Lakeshore|Recreation Area|Reserve)$/, ''))}</span>` : ''}</div>
+      <div class="frame">${c.thumb ? `<img src="/api/clips/${c.id}/thumb" alt="" loading="lazy">` : `<div class="ph">${c.status === 'error' ? 'Cannot be read' : 'Analyzing…'}</div>`}${c.metrics?.damaged ? '<span class="badge b-tr b-bad" title="The file is cut short: part of the picture is missing. Copy it again from the card if you still have it.">Damaged file</span>' : ''}${c.exported ? '<span class="badge b-bl2">Exported</span>' : ''}${tierBadge(c)}${c.set_size > 1 ? `<span class="badge b-tl">${c.pick ? `★ Best of ${c.set_size}` : `Set of ${c.set_size}`}</span>` : ''}${c.genre_final && c.genre_final !== 'other' ? `<span class="badge b-bl">${esc(state.psum?.genre_names?.[c.genre_final] || c.genre_final)}</span>` : ''}${c.place ? `<span class="badge b-br" title="${esc(c.place)}">⛰ ${esc(c.place.replace(/ National (Park|Monument|Preserve|Seashore|Lakeshore|Recreation Area|Reserve)$/, ''))}</span>` : ''}</div>
       <div class="ln"><span class="mono" style="font-size:11.5px">${esc(c.src_name)}</span>${c.score != null ? `<span class="score ${scoreCls(c.score)}">${c.score}</span>` : ''}</div>
       <div class="why">${esc((c.reasons || [])[0] || c.error || '')}</div></button>`;
   }).join('') + (left ? `<button class="btn" id="morePhotos" style="grid-column:1/-1">Show ${Math.min(PAGE, left)} more (${left} not shown)</button>` : '') || '<p class="muted">No photos in this group.</p>';
@@ -1538,7 +1621,7 @@ function drawPhotos() {
   bulkBar($('#photoGrid'), state.pmarked, 'photos', [
     ['✓ Keep all', () => bulkVerdict(state.pmarked, list, 'keep', drawPhotos), 'primary'], ['✕ Reject all', () => bulkVerdict(state.pmarked, list, 'reject', drawPhotos)],
     ['Engine’s call', () => bulkVerdict(state.pmarked, list, null, drawPhotos), 'ghost'], ['Make a photo video from these', () => bulkVideo(state.pmarked, 'Selected photos')], ['Export as a zip', () => bulkZip(state.pmarked, 'photo', 'zip')], ['Export the files', () => bulkZip(state.pmarked, 'photo', 'files')],
-    ['Clear', () => { state.pmarked.clear(); drawPhotos(); }, 'ghost']]);
+    ...tierBulk(state.pmarked, list, drawPhotos), ['Clear', () => { state.pmarked.clear(); drawPhotos(); }, 'ghost']]);
   drawPhotoDetail();
 }
 
@@ -1563,6 +1646,7 @@ function drawPhotoDetail() {
       <span>${c.place ? `⛰ <b style="font-weight:500">${esc(c.place)}</b> <span class="dim">${c.place_from === 'gps' ? 'from this photo’s GPS' : `estimated from ${esc((c.place_from || '').slice(5))}, shot nearby in time`}</span>` : `<span class="dim">${c.lat != null ? 'Not in a national park or NPS site' : 'No GPS, and no GPS-tagged shot within an hour of it'}</span>`}</span>
       ${c.set_size > 1 ? `<span>${c.pick ? `★ Picked as the best of ${c.set_size} similar shots` : `One of ${c.set_size} similar shots`} <button class="btn ghost sm" id="pShowSet">${state.pset ? 'Show all photos' : 'Show the set'}</button></span>` : ''}
     </div>
+    ${tierBlock(c)}
     <div style="display:flex;gap:8px"><button class="btn" style="flex:1;justify-content:center" id="pX">✕ Reject <kbd>X</kbd></button><button class="btn primary" style="flex:1;justify-content:center" id="pK">✓ Keep <kbd>K</kbd></button></div>
     <button class="btn" id="pQuick" style="justify-content:center" ${c.status === 'analyzed' ? '' : 'disabled'} title="Save this photo, with its edits, as a new full-size JPEG in your Photos folder. More sizes are further down.">Export this photo</button>
     <div class="sep"></div>
@@ -1585,6 +1669,7 @@ function drawPhotoDetail() {
       + '<span class="dim" style="font-size:12px">A guide to what reviewers check. Each library makes its own decision, and releases and trademarks are yours to judge.</span>';
   };
   stock();
+  $$('#photoDetail [data-tier]').forEach((b) => (b.onclick = () => setTier(state.photos, [c.id], b.dataset.tier, drawPhotos)));
   const read = () => ({ auto: $('#pAuto').getAttribute('aria-checked') === 'true', bw: $('#pBw').getAttribute('aria-checked') === 'true', crop: $('#pCrop').value, ...Object.fromEntries($$('#photoDetail [data-k]').map((i) => [i.dataset.k, +i.value])) });
   const show = (ed) => { $('#pImg').src = `/api/photos/${c.id}/preview?` + new URLSearchParams(ed); };
   const changed = () => {
@@ -1674,6 +1759,7 @@ async function setPhotoVerdict(verdict) {
 addEventListener('keydown', (e) => {
   if (current() !== 'photos' || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || $('.modal-bg')) return;
   const k = e.key.toLowerCase();
+  if (tierKey(e, state.photos, pVisible()[state.psel], drawPhotos)) return;
   if (k === 'k') setPhotoVerdict('keep');
   else if (k === 'x') setPhotoVerdict('reject');
   else if (k === 'u') setPhotoVerdict(null);
