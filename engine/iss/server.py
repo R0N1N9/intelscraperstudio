@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import cuts as cuts_lib
-from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, tiers, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, tiers, timeline, upload, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -3697,8 +3697,11 @@ def tier_set(body: TierIn):
 
 
 class TierIdsIn(BaseModel):
-    ids: list[int]
+    ids: list[int] = []
     again: bool = False         # stock: export files already exported once
+    library: bool = False       # stock: every Stock file in the library not exported yet, instead of ids
+    suggested: bool = False     # with library: also the ones the app suggests that you have not confirmed
+    touch: bool = True          # stock: automatic touch-up first for photos you have not edited yourself
     site: str | None = None     # portfolio: the local copy of the portfolio site; None = the one in Settings, "" = none
 
 
@@ -3724,12 +3727,87 @@ def tier_describe(cid: int):
 
 @app.post("/api/tiers/export-stock")
 def tier_export_stock(body: TierIdsIn):
-    """The Stock files among these, in one new folder with an Adobe Stock CSV. Nothing is uploaded."""
-    if not body.ids:
-        raise HTTPException(400, "Choose at least one file")
-    if not any(c["tier"] == "stock" for c in tiers._rows(body.ids)):
+    """The Stock files among these (or every new one in the library), in one new folder with a metadata file for each
+    agency. It is uploaded only to the agencies you switched on under Stock accounts."""
+    ids = tiers.library_stock(body.suggested, body.again)["ids"] if body.library else body.ids
+    if not ids:
+        raise HTTPException(400, "Nothing new in Stock to export" if body.library else "Choose at least one file")
+    if not any(c["tier"] == "stock" for c in tiers._rows(ids)):
         raise HTTPException(400, "None of these are in Stock")
-    return jobs.submit("photos", f"Exporting {len(body.ids)} for stock", lambda p: tiers.export_stock(body.ids, body.again, p))
+
+    def run(p):
+        res = tiers.export_stock(ids, body.again, p, body.touch)
+        sent = upload.send_all(res["folder"], p)
+        if sent:
+            res["uploads"] = sent
+        return res
+    return jobs.submit("photos", f"Exporting {len(ids)} for stock", run)
+
+
+@app.get("/api/tiers/library-stock")
+def tier_library_stock():
+    """How much in the whole library is Stock and not exported yet."""
+    r = tiers.library_stock(True)
+    r.pop("ids")
+    return r
+
+
+class StockAccountIn(BaseModel):
+    enabled: bool | None = None
+    host: str | None = None
+    port: int | None = None
+    user: str | None = None
+    password: str | None = None     # None keeps the stored one; "" forgets it. Never returned.
+    joined: bool | None = None      # your own note that you have an account there
+
+
+@app.get("/api/stock-accounts")
+def stock_accounts():
+    """Each stock agency: how to join, what it takes, your connection settings (never the password), and how many of
+    your exported files have been sent there."""
+    return {"accounts": upload.accounts()}
+
+
+@app.put("/api/stock-accounts/{key}")
+def stock_account_save(key: str, body: StockAccountIn):
+    try:
+        return upload.save(key, body.enabled, body.host, body.port, body.user, body.password, body.joined)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/stock-accounts/{key}/test")
+def stock_account_test(key: str):
+    """Sign in to the agency's server and out again, sending nothing."""
+    try:
+        upload.status(key)
+        return upload.test(key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class StockSendIn(BaseModel):
+    folder: str | None = None       # None = the newest stock export
+    again: bool = False
+
+
+@app.post("/api/stock-accounts/{key}/send")
+def stock_account_send(key: str, body: StockSendIn):
+    """Upload one stock export to this agency now, because you asked: works with its automatic switch off too."""
+    try:
+        s = upload.status(key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not s["set_up"]:
+        raise HTTPException(400, f"Set up the server, ID and password for {s['name']} first")
+    folder = body.folder
+    if not folder:
+        root = Path(config.load()["photos_root"]) / "Stock"
+        made = sorted((d for d in root.iterdir() if (d / "adobe_stock.csv").is_file()), key=lambda d: d.stat().st_mtime) if root.is_dir() else []
+        if not made:
+            raise HTTPException(400, "There is no stock export yet")
+        folder = str(made[-1])
+    return jobs.submit("photos", f"Uploading a stock export to {s['name']}", lambda p: upload.send(folder, key, body.again, p, manual=True))
 
 
 @app.post("/api/tiers/export-portfolio")

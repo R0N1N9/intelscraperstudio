@@ -49,6 +49,8 @@ rem The offline voice for voiceovers is optional too: Windows' own voice is used
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-voice.txt >nul 2>nul
 rem So is listening for speech ^(A-roll and B-roll^).
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-speech.txt >nul 2>nul
+rem And uploading stock exports by SFTP, which stays off until you switch it on.
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements-upload.txt >nul 2>nul
 
 set "PYTHONPATH=%~dp0engine"
 ".venv\Scripts\python.exe" -m iss serve %* %ISS_AGAIN%

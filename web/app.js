@@ -1584,6 +1584,12 @@ function tierPanel(counts) {
     <div class="ex-row"><span style="min-width:120px"><b style="font-weight:500">Stock</b></span><span class="dim" style="font-size:12.5px;flex:1">Full-size JPEGs with your edits in <span class="mono">Stock</span> inside your Photos folder, with <span class="mono">adobe_stock.csv</span> (file name, title, keywords, category) for the Adobe Stock contributor portal. Portfolio photos are never included.</span>
       <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="tcAgain"> Include ones exported before</label>
       <button class="btn primary" id="tcStock" ${by('stock').length ? '' : 'disabled'}>Export ${plural(by('stock').length, 'stock photo')}</button></div>
+    <div class="ex-row"><span style="min-width:120px"></span><label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="White balance, tone, a level horizon and grain reduction, worked out per photo and saved as its edit. Photos you edited yourself are left as you made them."><input type="checkbox" id="tcTouch" ${state.ptierTouch === false ? '' : 'checked'}> Touch up photos I have not edited, so they are ready for review</label></div>
+    <div class="ex-row"><span style="min-width:120px"><b style="font-weight:500">Whole library</b></span><span class="dim" style="font-size:12.5px;flex:1" id="tcLib">Counting the stock photos and clips across every shoot and drive…</span>
+      <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center" title="Off: only the ones you confirmed as Stock. On: also the ones the app suggests as Stock that you have not ruled on."><input type="checkbox" id="tcSug" ${state.ptierSug ? 'checked' : ''}> Include suggested ones I have not confirmed</label>
+      <button class="btn" id="tcLibGo" disabled>Export all new stock</button></div>
+    <div class="ex-row"><span style="min-width:120px"><b style="font-weight:500">Stock accounts</b></span><span class="dim" style="font-size:12.5px;flex:1" id="tcAcc">Every export has a metadata file for Adobe Stock, Shutterstock and Pond5. Uploading is off until you switch an agency on.</span>
+      <button class="btn" id="tcAccGo">Stock accounts…</button></div>
     <div class="ex-row"><span style="min-width:120px"><b style="font-weight:500">Portfolio</b></span><span class="dim" style="font-size:12.5px;flex:1">A full-size master of each in <span class="mono">Portfolio</span> inside your Photos folder. With a site folder (your copy of the RoninRecon site), each photo is also saved about 2000 px and under 1 MB into <span class="mono">media/images</span> and added to <span class="mono">content/work.json</span>. Review it and push it yourself.</span></div>
     <div class="ex-row"><label style="flex:1">Site folder<input class="input mono" id="tcSite" value="${esc(site)}" placeholder="Leave empty for masters only"></label><button class="btn" id="tcPick">Choose…</button>
       <button class="btn primary" id="tcPortfolio" ${by('portfolio').length ? '' : 'disabled'}>Export ${plural(by('portfolio').length, 'portfolio photo')}</button><button class="btn ghost" id="tcClose">Close</button></div>
@@ -1595,12 +1601,69 @@ function wireTierPanel() {
   $('#tcConfirm').onclick = () => confirmTiers(state.photos, ids(), () => render.photos());
   $('#tcSite').onchange = (e) => { state.ptierSite = e.target.value.trim(); };
   $('#tcPick').onclick = async () => { const f = await pickFolder('Your copy of the portfolio site', 'The folder you cloned the roninrecon repository into: it holds content/work.json.', $('#tcSite').value); if (f) { state.ptierSite = f; $('#tcSite').value = f; } };
-  $('#tcStock').onclick = async (e) => { e.target.disabled = true; if (!await tierExport('stock', ids('stock'), { again: $('#tcAgain').checked })) e.target.disabled = false; };
+  $('#tcStock').onclick = async (e) => { e.target.disabled = true; if (!await tierExport('stock', ids('stock'), { again: $('#tcAgain').checked, touch: $('#tcTouch').checked })) e.target.disabled = false; };
+  $('#tcTouch').onchange = (e) => { state.ptierTouch = e.target.checked; };
+  $('#tcAccGo').onclick = stockAccountsDialog;
+  let libStock = null;
+  const libSay = () => {
+    if (!libStock || !$('#tcLib')) return;
+    const n = $('#tcSug').checked ? libStock.confirmed + libStock.suggested : libStock.confirmed;
+    $('#tcLib').textContent = `${plural(libStock.photos, 'photo')} and ${plural(libStock.clips, 'clip')} in Stock are not exported yet: ${libStock.confirmed} confirmed, ${libStock.suggested} suggested.${libStock.offline ? ` ${libStock.offline} are on a drive that is not connected and will be skipped.` : ''}${libStock.exported_before ? ` ${libStock.exported_before} went out before.` : ''}`;
+    $('#tcLibGo').disabled = !n; $('#tcLibGo').textContent = `Export all ${n} new stock ${n === 1 ? 'file' : 'files'}`;
+  };
+  api('/tiers/library-stock').then((r) => { libStock = r; libSay(); }).catch(() => {});
+  api('/stock-accounts').then((r) => { const on = r.accounts.filter((a) => a.ready); if ($('#tcAcc') && on.length) $('#tcAcc').innerHTML = `Uploading is <b style="font-weight:500">on</b> for ${esc(on.map((a) => a.name).join(', '))}: each stock export is sent there when it finishes. You still apply the CSV and press Submit in each portal.`; }).catch(() => {});
+  $('#tcSug').onchange = (e) => { state.ptierSug = e.target.checked; libSay(); };
+  $('#tcLibGo').onclick = async (e) => { e.target.disabled = true; if (!await tierExport('stock', [], { library: true, suggested: $('#tcSug').checked, touch: $('#tcTouch').checked })) e.target.disabled = false; };
   $('#tcPortfolio').onclick = async (e) => {
     e.target.disabled = true;
     const site = $('#tcSite').value.trim();
     if (await tierExport('portfolio', ids('portfolio'), { site })) { if (state.status?.config && site) state.status.config.portfolio_site = site; } else e.target.disabled = false;
   };
+}
+
+// Stock accounts: each agency's sign-up link and steps, its connection (off until switched on), and what has been sent.
+async function stockAccountsDialog() {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = '<div class="panel modal" role="dialog" aria-modal="true" aria-label="Stock accounts" style="max-width:1100px;width:94vw;max-height:90vh;overflow:auto"><div class="head"><div class="t"><h2>Stock accounts</h2><span class="dim" style="font-size:12.5px">Creating an account, tax forms and pressing Submit are yours to do on each agency’s site: none of them offers an interface for that, and sales figures are on their own pages. This app prepares the files and metadata, and uploads them where you switch that on. All four are non-exclusive, so one file can go to each.</span></div><button class="btn ghost" data-x>Close</button></div><div data-body class="acc-grid"><span class="dim">Loading…</span></div></div>';
+  document.body.append(bg);
+  $('[data-x]', bg).onclick = () => bg.remove();
+  bg.onclick = (e) => { if (e.target === bg) bg.remove(); };
+  const takes = { all: 'Photos and clips', video: 'Clips only', drone: 'Drone photos and clips' };
+  const draw = async () => {
+    const { accounts } = await api('/stock-accounts');
+    $('[data-body]', bg).innerHTML = accounts.map((a) => `<section class="panel pad acc" data-acc="${a.key}">
+      <div class="row-sw"><b>${esc(a.name)}</b><span class="chip ${a.ready ? 'amber' : ''}">${a.ready ? 'Uploading on' : a.can_upload ? 'Uploading off' : 'Upload on their site'}</span></div>
+      <span class="dim" style="font-size:12.5px">${takes[a.takes]} · ${esc(a.pays)}</span>
+      <ol class="acc-steps">${a.steps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn sm" href="${a.signup}" target="_blank" rel="noopener">${a.joined ? 'Sign in ↗' : 'Create an account ↗'}</a><a class="btn sm ghost" href="${a.portal}" target="_blank" rel="noopener">Uploads ↗</a><a class="btn sm ghost" href="${a.stats}" target="_blank" rel="noopener">Sales and stats ↗</a>
+        <label class="dim" style="font-size:12.5px;display:flex;gap:6px;align-items:center"><input type="checkbox" data-joined ${a.joined ? 'checked' : ''}> I have an account</label></div>
+      <span style="font-size:12.5px">${a.exported ? `${a.exported} exported for it · <b style="font-weight:500">${a.uploaded} sent</b> · ${a.waiting} waiting` : 'Nothing exported for it yet'}${a.csv ? ` · metadata file <span class="mono">${a.csv}</span>` : ''}</span>
+      ${a.can_upload ? `<div class="sep"></div><span class="dim" style="font-size:12.5px">${esc(a.login)}</span>
+      ${a.available ? '' : '<span class="chip amber">Needs the optional paramiko package: run the launcher again, or pip install paramiko</span>'}
+      <div class="acc-form"><label>Server<input class="input mono" data-f="host" value="${esc(a.host)}" placeholder="from the portal"></label><label>${a.protocol === 'sftp' ? 'ID' : 'Username'}<input class="input mono" data-f="user" value="${esc(a.user)}" autocomplete="off"></label>
+        <label>Password<input class="input" type="password" data-f="password" placeholder="${a.has_password ? 'Saved. Type to replace it' : 'Not saved yet'}" autocomplete="new-password"></label></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><button class="btn sm primary" data-save>Save</button><button class="btn sm" data-test ${a.set_up ? '' : 'disabled'}>Test the connection</button><button class="btn sm" data-send ${a.set_up && a.waiting ? '' : 'disabled'} title="Send the newest stock export to ${esc(a.name)} now">Upload the newest export</button>${a.has_password ? '<button class="btn sm ghost" data-forget>Forget the password</button>' : ''}
+        <span class="row-sw" style="gap:8px;margin-left:auto"><span class="dim" style="font-size:12.5px">Upload each export automatically</span><button class="switch" role="switch" data-auto aria-checked="${a.enabled}" aria-label="Upload each stock export to ${esc(a.name)} automatically"></button></span></div>` : `<div class="sep"></div><span class="dim" style="font-size:12.5px">${esc(a.login)}</span>`}
+    </section>`).join('');
+    $$('[data-acc]', bg).forEach((el) => {
+      const key = el.dataset.acc;
+      const put = async (body, ok) => { try { await api('/stock-accounts/' + key, { method: 'PUT', body }); if (ok) toast(ok); await draw(); } catch (e) { toast(e.message); } };
+      $('[data-joined]', el).onchange = (e) => put({ joined: e.target.checked });
+      if (!$('[data-save]', el)) return;
+      $('[data-save]', el).onclick = () => { const pw = $('[data-f="password"]', el).value; put({ host: $('[data-f="host"]', el).value, user: $('[data-f="user"]', el).value, ...(pw ? { password: pw } : {}) }, 'Saved on this PC'); };
+      $('[data-test]', el).onclick = async (e) => { e.target.disabled = true; try { const r = await api(`/stock-accounts/${key}/test`, { method: 'POST' }); toast(`Signed in to ${r.agency}${r.encrypted ? '' : ' (this server has no encryption)'}. Nothing was sent.`); } catch (err) { toast(err.message); } e.target.disabled = false; };
+      $('[data-send]', el).onclick = async (e) => { e.target.disabled = true; try { await api(`/stock-accounts/${key}/send`, { method: 'POST', body: {} }); toast('Uploading. Activity shows it when it is done.'); pollJobs(true); } catch (err) { toast(err.message); e.target.disabled = false; } };
+      if ($('[data-forget]', el)) $('[data-forget]', el).onclick = () => put({ password: '', enabled: false }, 'Password forgotten');
+      $('[data-auto]', el).onclick = (e) => {
+        const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+        if (on && !confirm(`Turn on automatic uploads to ${$('b', el).textContent}?\n\nFrom now on every stock export is sent there as soon as it is made. Portfolio files are never included. You still submit them for review yourself.`)) return;
+        put({ enabled: on }, on ? 'Automatic uploads are on' : 'Automatic uploads are off');
+      };
+    });
+  };
+  draw().catch((e) => { $('[data-body]', bg).innerHTML = `<p class="muted">${esc(e.message)}</p>`; });
 }
 
 function drawPhotos() {

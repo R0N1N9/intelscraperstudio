@@ -2,5 +2,6 @@
 -r requirements-search.txt
 -r requirements-voice.txt
 -r requirements-speech.txt
+-r requirements-upload.txt
 pytest>=8
 httpx>=0.27

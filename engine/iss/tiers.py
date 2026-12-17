@@ -45,6 +45,16 @@ STOCK_VIDEO_EXT = {".mp4", ".mov", ".mpg"}
 # Adobe Stock's categories, by the number its CSV uses.
 ADOBE_CATEGORY = {"landscape": 11, "aerial": 11, "night sky": 11, "wildlife": 1, "floral": 14, "macro": 5,
                   "architecture": 2, "street": 21, "portrait": 13, "food": 7, "still life": 12, "other": 21}
+# Shutterstock's category names, as its CSV wants them: (photo, video). Video has a shorter list.
+SHUTTERSTOCK_CATEGORY = {"landscape": ("Nature,Parks/Outdoor", "Nature"), "aerial": ("Nature,Parks/Outdoor", "Nature"),
+                         "night sky": ("Nature", "Nature"), "wildlife": ("Animals/Wildlife,Nature", "Animals/Wildlife"),
+                         "floral": ("Nature", "Nature"), "macro": ("Nature", "Nature"),
+                         "architecture": ("Buildings/Landmarks", "Buildings/Landmarks"), "street": ("Buildings/Landmarks", "Buildings/Landmarks"),
+                         "portrait": ("People", "People"), "food": ("Food and drink", "Food and drink"),
+                         "still life": ("Objects", "Objects"), "other": ("Miscellaneous", "Nature")}
+POND5_FOOTAGE = ["originalfilename", "title", "description", "keywords", "city", "region", "country", "specifysource",
+                 "modelreleased", "propertyreleased", "containsaudio", "release", "copyright", "price", "pricelarge", "editorial", "datecreated"]
+
 # RoninRecon's portfolio filters (content/work.json "category").
 SITE_CATEGORY = {"aerial": "aerial", "landscape": "landscape", "night sky": "landscape", "wildlife": "wildlife",
                  "floral": "nature", "macro": "nature", "food": "art", "street": "art", "architecture": "art",
@@ -74,20 +84,23 @@ STATES = {"AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "C
           "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
           "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "DC": "Washington DC"}
 
-STOCK_README = """These files were exported from intelscraperstudio for a stock library. Nothing has been uploaded.
+STOCK_README = """These files were exported from intelscraperstudio for stock agencies.
+They are uploaded only to the agencies you switched on under Stock accounts; otherwise nothing has been sent.
 
-adobe_stock.csv    Filename, Title, Keywords, Category, Releases: the layout Adobe Stock's contributor portal reads.
-                   Upload the pictures and clips first, then upload this CSV on the portal's Upload page
-                   (the CSV button) and it fills in each file's title, keywords and category.
-                   The portal's SFTP upload, where your account has it, takes the same files; its address
-                   and password are on the portal's Upload page.
-metadata.csv       The same words with the scores the app gave each file, for other libraries or your own records.
+One metadata file per agency. Each agency reads its own after the pictures and clips have arrived there:
+adobe_stock.csv        Adobe Stock: Filename, Title, Keywords, Category, Releases. Upload page, CSV button.
+shutterstock.csv       Shutterstock: Filename, Description, Keywords, Categories, Illustration, Mature Content,
+                       Editorial. Submit page, CSV button.
+pond5_footage.csv      Pond5, clips only: its footage template. Uploads, Apply CSV, Footage.
+amazing_aerial.txt     The drone files in this export, for Amazing Aerial (you upload through their site).
+metadata.csv           The same words with the scores the app gave each file, for other agencies or your records.
 
-Before you submit, check each file yourself:
-  * Anyone recognizable needs a signed model release (name it in the Releases column), or the file is editorial only.
+Before you submit anywhere, check each file yourself:
+  * Anyone recognizable needs a signed model release, or the file is editorial only.
   * Logos, brand names, artwork and licence plates need removing or a property release.
-  * Titles are at most 70 characters and keywords are ordered by importance (the first ten count most). Edit freely.
-The scores are the app's estimates. Each library's reviewers make their own call.
+  * Titles and keywords are a first draft from what the app knows. The first ten keywords count most. Edit freely.
+All of these agencies are non-exclusive unless you opt in to exclusivity, so the same file can go to each.
+The scores are the app's estimates. Each agency's reviewers make their own call.
 """
 
 
@@ -325,11 +338,27 @@ def _cut_video(src: Path, dest: Path, c: dict) -> float:
     return STOCK_VIDEO_TRIM_S
 
 
-def export_stock(ids: list[int], again: bool = False, progress=lambda *a: None) -> dict:
+def library_stock(include_suggested: bool = False, again: bool = False) -> dict:
+    """Everything in the library that is Stock and not exported yet: photos and clips, from every shoot and drive.
+    ids holds the ones you confirmed; with include_suggested, also the ones the app suggests and you have not ruled on."""
+    with db.session() as con:
+        rs = [annotate(c) for c in db.rows(con.execute("SELECT * FROM clips WHERE status='analyzed' AND trashed_at IS NULL ORDER BY recorded_at"))]
+    stock = [c for c in rs if c["tier"] == "stock"]
+    new = [c for c in stock if not (c.get("tier_out") or {}).get("stock")]
+    take = [c for c in (stock if again else new) if include_suggested or c.get("user_tier")]
+    n = lambda cs, k: sum(1 for c in cs if c["kind"] == k)  # noqa: E731
+    return {"ids": [c["id"] for c in take], "photos": n(new, "photo"), "clips": n(new, "video"),
+            "confirmed": sum(1 for c in new if c.get("user_tier")), "suggested": sum(1 for c in new if not c.get("user_tier")),
+            "exported_before": len(stock) - len(new), "offline": sum(1 for c in new if not Path(c["path"]).exists())}
+
+
+def export_stock(ids: list[int], again: bool = False, progress=lambda *a: None, touch: bool = True) -> dict:
     """The stock-tier files among these ids, in one new folder with adobe_stock.csv and metadata.csv.
     Photos are written full size with their edits as high-quality JPEGs; clips are copied as they are (a clip
     over 60 s is cut to 30 s around its best moment). Anything you put in Portfolio is never exported here.
-    Files already exported to stock are left out unless again=True. Originals are only read."""
+    Files already exported to stock are left out unless again=True. With touch, a photo you have not edited yourself
+    gets the automatic touch-up first (white balance, tone, a level horizon, grain), saved as its edit like any other.
+    Originals are only read."""
     rows = _rows(ids)
     skipped = []
     chosen = []
@@ -354,7 +383,7 @@ def export_stock(ids: list[int], again: bool = False, progress=lambda *a: None) 
     out.mkdir(parents=True, exist_ok=True)
     near = _near({c["id"] for c in chosen})
     used: set[str] = set()
-    listed, errors = [], []
+    listed, errors, touched = [], [], 0
     for i, c in enumerate(chosen):
         progress(i, len(chosen), f"Exporting {c['src_name']} ({i + 1} of {len(chosen)})")
         try:
@@ -362,6 +391,12 @@ def export_stock(ids: list[int], again: bool = False, progress=lambda *a: None) 
                 raise ValueError("the original is not reachable (is its drive connected?)")
             if c["kind"] == "photo":
                 name = _short(Path(c["src_name"]).stem, ".jpg", used)
+                if touch and (not c.get("edit") or photo.clean_edit(c["edit"]) == photo.DEFAULT_EDIT):
+                    try:
+                        c["edit"] = photo.touch_up(c["id"])["edit"]
+                        touched += 1
+                    except Exception:  # noqa: BLE001 - a photo with no preview is exported as it is
+                        pass
                 img = photo._finished(c, "full")
                 if not cv2.imwrite(str(out / name), img, [cv2.IMWRITE_JPEG_QUALITY, 95]):
                     raise IOError("could not write the file")
@@ -384,6 +419,28 @@ def export_stock(ids: list[int], again: bool = False, progress=lambda *a: None) 
         wr = csv.DictWriter(fh, fieldnames=["Filename", "Title", "Keywords", "Category", "Releases"], extrasaction="ignore")
         wr.writeheader()
         wr.writerows(listed)
+    with open(out / "shutterstock.csv", "w", newline="", encoding="utf-8") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["Filename", "Description", "Keywords", "Categories", "Illustration", "Mature Content", "Editorial"])
+        for x in listed:
+            words = x["Title"] if len(x["Title"].split()) >= 5 else f"{x['Title']} outdoor travel scene"   # five words at least
+            wr.writerow([x["Filename"], words, x["Keywords"].replace(", ", ","),
+                         SHUTTERSTOCK_CATEGORY.get(x["_d"]["genre"], SHUTTERSTOCK_CATEGORY["other"])[x["_c"]["kind"] == "video"], "No", "No", "No"])
+    clips = [x for x in listed if x["_c"]["kind"] == "video"]
+    if clips:
+        with open(out / "pond5_footage.csv", "w", newline="", encoding="utf-8") as fh:
+            wr = csv.DictWriter(fh, fieldnames=POND5_FOOTAGE, restval="")
+            wr.writeheader()
+            for x in clips:
+                c = x["_c"]
+                town, _, st = (near.get(c["id"]) or "").partition(", ")
+                wr.writerow({"originalfilename": x["Filename"], "title": x["Title"][:80], "description": x["Title"], "keywords": x["Keywords"],
+                             "city": town, "region": STATES.get(st.strip(), st.strip()), "country": "United States" if st.strip() in STATES else "",
+                             "modelreleased": "no", "propertyreleased": "no", "editorial": "no",
+                             "datecreated": (c.get("recorded_at") or "")[:10]})
+    air = [x["Filename"] for x in listed if media.is_drone(x["_c"].get("camera"))]
+    if air:
+        (out / "amazing_aerial.txt").write_text("\n".join(air) + "\n", encoding="utf-8")
     with open(out / "metadata.csv", "w", newline="", encoding="utf-8-sig") as fh:
         wr = csv.writer(fh)
         wr.writerow(["file", "kind", "title", "keywords", "adobe_category", "genre", "original_name", "original_path", "taken",
@@ -395,7 +452,7 @@ def export_stock(ids: list[int], again: bool = False, progress=lambda *a: None) 
                          sorting.standout(c) if c["kind"] == "photo" else None, "; ".join(c.get("tier_why") or [])])
     (out / "About these files.txt").write_text(STOCK_README, encoding="utf-8")
     progress(len(chosen), len(chosen), f"Exported {len(listed)} files for stock")
-    return {"exported": len(listed), "skipped": skipped, "errors": errors, "folder": str(out)}
+    return {"exported": len(listed), "touched_up": touched, "skipped": skipped, "errors": errors, "folder": str(out)}
 
 
 def site_check(site: str | Path | None) -> Path | None:

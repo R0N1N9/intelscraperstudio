@@ -18,6 +18,8 @@ def _add(con, n, path, **kw):
            "score": 80, "verdict": "keep", "aesthetic": 70.0, "genre": "landscape",
            "metrics": json.dumps({"composition": 70, "interest": 70, "people": 0.02, "focus": 80, "light": 80})}
     row.update(kw)
+    if row["kind"] == "photo":
+        row.setdefault("proxy", str(path))    # the preview the touch-up reads
     cols = ", ".join(row)
     cur = con.execute(f"INSERT INTO clips ({cols}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
     return cur.lastrowid
@@ -148,3 +150,80 @@ def test_api_confirm_override_and_exports(lib):
         j = _wait(client.post("/api/tiers/export-portfolio", json={"ids": [ids["best"]]}).json())
         assert j["result"]["added_to_site"] == [] and len(json.loads((site / "content" / "work.json").read_text())) == 2
     assert {k: Path(f).read_bytes() for k, f in lib["files"].items()} == before   # originals only read
+
+
+
+class FakeLink:
+    sent: list = []
+
+    def __init__(self, key):
+        self.key = key
+
+    def put(self, local, remote):
+        if remote.startswith("tiny"):
+            raise IOError("disk full")
+        FakeLink.sent.append((self.key, Path(local).name, remote))
+
+    def look(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_accounts_and_uploads_are_off_until_switched_on(lib, monkeypatch):
+    from fastapi.testclient import TestClient
+    from iss import config, server, upload
+    ids = lib["ids"]
+    FakeLink.sent = []
+    monkeypatch.setattr(upload, "available", lambda protocol="sftp": True)
+    monkeypatch.setattr(upload, "_connect", lambda key: FakeLink(key))
+    with TestClient(server.app) as client:
+        acc = {a["key"]: a for a in client.get("/api/stock-accounts").json()["accounts"]}
+        assert set(acc) == {"adobe", "shutterstock", "pond5", "amazing_aerial"}
+        assert not any(a["enabled"] or a["ready"] or a["has_password"] for a in acc.values())
+        assert acc["shutterstock"]["host"] == "ftps.shutterstock.com" and not acc["amazing_aerial"]["can_upload"]
+        assert client.put("/api/stock-accounts/amazing_aerial", json={"enabled": True}).status_code == 400
+        assert client.put("/api/stock-accounts/getty", json={"enabled": True}).status_code == 400
+
+        lib_stock = client.get("/api/tiers/library-stock").json()
+        assert lib_stock["photos"] == 1 and lib_stock["clips"] == 1 and lib_stock["confirmed"] == 0 and "ids" not in lib_stock
+        # nothing confirmed yet: a library run takes nothing unless the suggested ones are asked for
+        assert client.post("/api/tiers/export-stock", json={"library": True}).status_code == 400
+        client.post("/api/tiers/set", json={"ids": [ids["tiny"]], "tier": "stock"})
+
+        # set up but switched off: an export uploads nothing
+        assert client.put("/api/stock-accounts/adobe", json={"host": "sftp://x/y"}).status_code == 400
+        s = client.put("/api/stock-accounts/adobe", json={"host": "sftp.example.test", "user": "123", "password": "s3cret-pw"}).json()
+        assert s["has_password"] and s["set_up"] and not s["enabled"] and not s["ready"] and "password" not in s
+        assert "s3cret-pw" not in json.dumps(client.get("/api/status").json()) and "s3cret-pw" not in config.config_path().read_text()
+        j = _wait(client.post("/api/tiers/export-stock", json={"library": True, "suggested": True}).json())
+        assert j["status"] == "done" and j["result"]["exported"] == 3 and "uploads" not in j["result"] and not FakeLink.sent
+        assert j["result"]["touched_up"] == 2    # the two photos had no edit of their own
+        out = Path(j["result"]["folder"])
+        with open(out / "shutterstock.csv", encoding="utf-8") as fh:
+            ss = {r["Filename"]: r for r in csv.DictReader(fh)}
+        assert ss["good.jpg"]["Categories"] == "Nature,Parks/Outdoor" and ss["C0001.mp4"]["Categories"] == "Nature"
+        assert all(len(r["Description"].split()) >= 5 and len(r["Keywords"].split(",")) >= 7 for r in ss.values())
+        with open(out / "pond5_footage.csv", encoding="utf-8") as fh:
+            p5 = list(csv.DictReader(fh))
+        assert [r["originalfilename"] for r in p5] == ["C0001.mp4"] and p5[0]["datecreated"] == "2026-07-04"
+        assert (out / "amazing_aerial.txt").read_text().split() == ["C0001.mp4"]
+
+        # switched on: Adobe gets every file, Pond5 only the clip; a failed file is reported and can be sent again
+        assert client.put("/api/stock-accounts/adobe", json={"enabled": True}).json()["ready"]
+        client.put("/api/stock-accounts/pond5", json={"user": "me", "password": "ftp-only-pw", "enabled": True})
+        j = _wait(client.post("/api/tiers/export-stock", json={"library": True, "suggested": True, "again": True}).json())
+        ups = {u["agency"]: u for u in j["result"]["uploads"]}
+        assert ups["Adobe Stock"]["uploaded"] == 2 and "tiny" in ups["Adobe Stock"]["errors"][0] and ups["Pond5"]["uploaded"] == 1
+        assert sorted(FakeLink.sent) == [("adobe", "C0001.mp4", "C0001.mp4"), ("adobe", "good.jpg", "good.jpg"), ("pond5", "C0001.mp4", "C0001.mp4")]
+        acc = {a["key"]: a for a in client.get("/api/stock-accounts").json()["accounts"]}
+        assert (acc["adobe"]["exported"], acc["adobe"]["uploaded"], acc["adobe"]["waiting"]) == (3, 2, 1)
+        assert (acc["pond5"]["exported"], acc["pond5"]["uploaded"]) == (1, 1) and acc["shutterstock"]["uploaded"] == 0
+        FakeLink.sent = []
+        j = _wait(client.post("/api/stock-accounts/adobe/send", json={}).json())      # the newest export, again
+        assert j["result"]["uploaded"] == 0 and j["result"]["already"] == 2 and not FakeLink.sent
+        assert client.post("/api/stock-accounts/shutterstock/send", json={}).status_code == 400   # not set up
+        j = _wait(client.post("/api/stock-accounts/adobe/send", json={"folder": str(lib["root"] / "Card")}).json())
+        assert j["status"] == "error" and "not a stock export" in j["error"]
+        assert not client.put("/api/stock-accounts/adobe", json={"password": ""}).json()["has_password"]

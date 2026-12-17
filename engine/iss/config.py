@@ -84,6 +84,9 @@ def _defaults() -> dict:
         "site_title": "Portfolio",
         # A local copy of the RoninRecon portfolio site (content/work.json): Portfolio-tier photos are added to it.
         "portfolio_site": "",
+        # Stock agencies: per agency {enabled, host, port, user, key, joined}. Uploads are off unless you switch one on;
+        # passwords are kept outside this file.
+        "stock_accounts": {},
         "site_intro": "",
         # When an external drive is plugged in: index it in place and build stories, no clicks.
         "auto_drive_stories": False,
