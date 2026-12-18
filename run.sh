@@ -18,6 +18,8 @@ while :; do
   .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-voice.txt >/dev/null 2>&1 || true
   # So is listening for speech (A-roll and B-roll).
   .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-speech.txt >/dev/null 2>&1 || true
+  # And uploading stock exports by SFTP, which stays off until you switch it on.
+  .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-upload.txt >/dev/null 2>&1 || true
   code=0
   PYTHONPATH="$PWD/engine" .venv/bin/python -m iss serve "$@" $again || code=$?
   [ "$code" -eq 3 ] || exit "$code"   # 3 = Restart was pressed in the app

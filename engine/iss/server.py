@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import cuts as cuts_lib
-from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, tiers, timeline, upload, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -342,6 +342,7 @@ class Settings(BaseModel):
     stories_root: str | None = None
     photos_root: str | None = None
     site_root: str | None = None
+    portfolio_site: str | None = None
     site_title: str | None = None
     site_intro: str | None = None
     auto_drive_stories: bool | None = None
@@ -1652,6 +1653,7 @@ def all_videos():
     for c in cs:
         c["final"] = _eff(c)
         c.pop("hash", None)
+        tiers.annotate(c)
     return cs
 
 
@@ -1662,6 +1664,7 @@ def shoot_clips(sid: int):
     for c in cs:
         c["final"] = _eff(c)
         c.pop("hash", None)
+        tiers.annotate(c)
     return cs
 
 
@@ -3464,7 +3467,7 @@ def cleanup_reveal():
 
 PHOTO_FIELDS = ("id, shoot_id, src_name, kind, camera, recorded_at, width, height, score, verdict, user_verdict, reasons, "
                 "metrics, status, error, thumb, similar_to, edit, exported, lat, lon, genre, genre_score, user_genre, "
-                "aesthetic, set_id, place, place_kind, place_from, meta, trashed_at")
+                "aesthetic, set_id, place, place_kind, place_from, meta, trashed_at, user_tier, tier_out")
 
 
 PHOTO_SORTS = {"date": None, "standout": sorting.standout,
@@ -3518,17 +3521,23 @@ def _photo_rows(where: str, args: tuple, fields: str = PHOTO_FIELDS) -> list[dic
         c["set_size"] = sizes.get(c["set_id"], 1) if c["set_id"] else 1
         c["pick"] = c["set_id"] is None or c["set_id"] == c["id"]
         c["standout"] = sorting.standout(c) if c["status"] == "analyzed" else None
+        tiers.annotate(c)
     return cs
 
 
 @app.get("/api/photos")
 def photo_library(shoot: int | None = None, genre: str | None = None, place: str | None = None,
                   picks: bool = False, limit: int = 3000, people: bool = False, since: str | None = None,
-                  until: str | None = None, sort: str = "date"):
-    """Photos from one shoot or the whole library, filtered by genre, place, people, time and best-of-set."""
+                  until: str | None = None, sort: str = "date", tier: str | None = None):
+    """Photos from one shoot or the whole library, filtered by genre, place, people, time, best-of-set and tier."""
     if sort not in PHOTO_SORTS:
         raise HTTPException(400, f"sort must be one of {sorted(PHOTO_SORTS)}")
+    if tier not in (None, "", "none", *tiers.TIERS):
+        raise HTTPException(400, f"tier must be one of {', '.join(tiers.TIERS)} or none")
     rows = _photo_rows(*_photo_where(shoot, genre, place, picks, people, since, until))
+    tier_counts = tiers.summary(rows)
+    if tier:
+        rows = [c for c in rows if (c["tier"] or "none") == tier]
     if PHOTO_SORTS[sort]:
         rows.sort(key=PHOTO_SORTS[sort], reverse=True)
     out = rows[:max(1, min(limit, 20000))]
@@ -3546,7 +3555,7 @@ def photo_library(shoot: int | None = None, genre: str | None = None, place: str
     for c in out:
         c["twin"] = pair.get(c["id"])
         c["fmt"] = "pair" if c["twin"] else series.fmt(c.get("src_name"))
-    return {"photos": out, "total": len(rows)}
+    return {"photos": out, "total": len(rows), "tiers": tier_counts}
 
 
 @app.get("/api/photos/times")
@@ -3667,6 +3676,156 @@ def photos_export(sid: int, body: ExportIn | None = None):
     if size not in photo.SIZES:
         raise HTTPException(400, f"size must be one of {sorted(photo.SIZES)}")
     return jobs.submit("photos", "Exporting kept photos", lambda p: photo.export_keepers(sid, size, p))
+
+
+# ---------------------------------------------------------------- tiers: portfolio, stock, social
+
+class TierIn(BaseModel):
+    ids: list[int]
+    tier: str | None = None     # portfolio | stock | social; None goes back to the app's suggestion
+
+
+@app.post("/api/tiers/set")
+def tier_set(body: TierIn):
+    """Your call on the tier of these photos or clips. It wins over the app's suggestion."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    try:
+        return tiers.set_tier(body.ids, body.tier)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class TierIdsIn(BaseModel):
+    ids: list[int] = []
+    again: bool = False         # stock: export files already exported once
+    library: bool = False       # stock: every Stock file in the library not exported yet, instead of ids
+    suggested: bool = False     # with library: also the ones the app suggests that you have not confirmed
+    touch: bool = True          # stock: automatic touch-up first for photos you have not edited yourself
+    site: str | None = None     # portfolio: the local copy of the portfolio site; None = the one in Settings, "" = none
+
+
+@app.post("/api/tiers/confirm")
+def tier_confirm(body: TierIdsIn):
+    """Accept the app's suggested tier for each of these that you have not set yourself."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    return tiers.confirm(body.ids)
+
+
+@app.get("/api/tiers/describe/{cid}")
+def tier_describe(cid: int):
+    """The title, keywords and category a stock export would give this file, and the tier and why."""
+    rows = tiers._rows([cid])
+    if not rows:
+        raise HTTPException(404, "No such file")
+    c = rows[0]
+    near = tiers._near({cid}).get(cid)
+    return {**tiers.describe(c, near, tiers._tags(c)), "tier": c["tier"], "suggested": c["tier_suggested"],
+            "why": c["tier_why"], "mine": bool(c.get("user_tier")), "out": c.get("tier_out") or {}}
+
+
+@app.post("/api/tiers/export-stock")
+def tier_export_stock(body: TierIdsIn):
+    """The Stock files among these (or every new one in the library), in one new folder with a metadata file for each
+    agency. It is uploaded only to the agencies you switched on under Stock accounts."""
+    ids = tiers.library_stock(body.suggested, body.again)["ids"] if body.library else body.ids
+    if not ids:
+        raise HTTPException(400, "Nothing new in Stock to export" if body.library else "Choose at least one file")
+    if not any(c["tier"] == "stock" for c in tiers._rows(ids)):
+        raise HTTPException(400, "None of these are in Stock")
+
+    def run(p):
+        res = tiers.export_stock(ids, body.again, p, body.touch)
+        sent = upload.send_all(res["folder"], p)
+        if sent:
+            res["uploads"] = sent
+        return res
+    return jobs.submit("photos", f"Exporting {len(ids)} for stock", run)
+
+
+@app.get("/api/tiers/library-stock")
+def tier_library_stock():
+    """How much in the whole library is Stock and not exported yet."""
+    r = tiers.library_stock(True)
+    r.pop("ids")
+    return r
+
+
+class StockAccountIn(BaseModel):
+    enabled: bool | None = None
+    host: str | None = None
+    port: int | None = None
+    user: str | None = None
+    password: str | None = None     # None keeps the stored one; "" forgets it. Never returned.
+    joined: bool | None = None      # your own note that you have an account there
+
+
+@app.get("/api/stock-accounts")
+def stock_accounts():
+    """Each stock agency: how to join, what it takes, your connection settings (never the password), and how many of
+    your exported files have been sent there."""
+    return {"accounts": upload.accounts()}
+
+
+@app.put("/api/stock-accounts/{key}")
+def stock_account_save(key: str, body: StockAccountIn):
+    try:
+        return upload.save(key, body.enabled, body.host, body.port, body.user, body.password, body.joined)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/stock-accounts/{key}/test")
+def stock_account_test(key: str):
+    """Sign in to the agency's server and out again, sending nothing."""
+    try:
+        upload.status(key)
+        return upload.test(key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class StockSendIn(BaseModel):
+    folder: str | None = None       # None = the newest stock export
+    again: bool = False
+
+
+@app.post("/api/stock-accounts/{key}/send")
+def stock_account_send(key: str, body: StockSendIn):
+    """Upload one stock export to this agency now, because you asked: works with its automatic switch off too."""
+    try:
+        s = upload.status(key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not s["set_up"]:
+        raise HTTPException(400, f"Set up the server, ID and password for {s['name']} first")
+    folder = body.folder
+    if not folder:
+        root = Path(config.load()["photos_root"]) / "Stock"
+        made = sorted((d for d in root.iterdir() if (d / "adobe_stock.csv").is_file()), key=lambda d: d.stat().st_mtime) if root.is_dir() else []
+        if not made:
+            raise HTTPException(400, "There is no stock export yet")
+        folder = str(made[-1])
+    return jobs.submit("photos", f"Uploading a stock export to {s['name']}", lambda p: upload.send(folder, key, body.again, p, manual=True))
+
+
+@app.post("/api/tiers/export-portfolio")
+def tier_export_portfolio(body: TierIdsIn):
+    """The Portfolio files among these: full-size masters, and photos added to your portfolio site folder.
+    The site folder is only written to; nothing is committed or published."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    site = config.load().get("portfolio_site") if body.site is None else body.site
+    try:
+        tiers.site_check(site)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if body.site:
+        config.save({"portfolio_site": body.site})
+    if not any(c["tier"] == "portfolio" for c in tiers._rows(body.ids)):
+        raise HTTPException(400, "None of these are in Portfolio")
+    return jobs.submit("photos", f"Exporting {len(body.ids)} to Portfolio", lambda p: tiers.export_portfolio(body.ids, site, p))
 
 
 # ---------------------------------------------------------------- music
