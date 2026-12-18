@@ -20,6 +20,13 @@ any camera that records MP4/MOV.
 
 ## What works today
 
+**Today: what to shoot for stock, then approve what goes out**
+- A shoot brief for the day ahead: three subjects plus an indoor one if the weather turns, each with angles, Sony A7C photo and video settings, the focal length on one of *your* lenses, and the orientation to shoot.
+- Every reason is something the app checked, never an invented figure: golden and blue hour worked out for where you are; the US National Weather Service forecast (free, no key); holidays against Adobe's advice to submit seasonal work two to three months ahead; how many Stock files you already have of each kind; and, with an optional free Adobe Stock API key, how many files Adobe has for a subject and how many of its 30 most downloaded were added in the last year. Fog, rain and snow subjects are only suggested when the forecast has them.
+- A morning alert to your phone through [ntfy](https://ntfy.sh) (free app; pick a long topic name).
+- Plug in the camera (A7C: USB Connection set to Mass Storage) or its card, and with *import on plug-in* switched on the card is copied, verified, scored and tiered, and your phone is told what is waiting. Nothing is exported or uploaded at that point.
+- *Waiting for your review* lists the Stock picks with their titles and keywords. Untick or move any to Social or Portfolio, then *Approve and send*: touch-up, titles, keywords, the agency CSVs, and upload to the agencies you switched on. Portfolio files are never sent to microstock, and you still press Submit in each agency's portal.
+
 **Import**
 - Detects camera cards when you plug them in (Sony `PRIVATE/M4ROOT`, DJI/any `DCIM`).
 - Copies footage into your library folder plus an optional backup folder on another drive.

@@ -75,6 +75,12 @@ def _defaults() -> dict:
         "music_folders": [],
         # Clips recorded more than this many hours apart start a new shoot.
         "shoot_gap_hours": 6,
+        # Today: the daily shoot brief, its phone alert and importing a camera the moment it is plugged in.
+        "shoot_lat": None, "shoot_lon": None, "shoot_place": "",   # where you shoot; empty = the GPS of your latest footage
+        "my_lenses": [],            # e.g. ["FE 28-60mm F4-5.6", "FE 85mm F1.8"]: the brief picks focal lengths from these
+        "ntfy_server": "https://ntfy.sh", "ntfy_topic": "",   # phone alerts through ntfy; no topic = no alerts
+        "brief_alert": False, "brief_hour": 6, "brief_sent_on": "",
+        "auto_import_cards": False,  # copy a camera card into the library as soon as it is plugged in, then score and tier it
         # Where finished story videos are written. Never on the drive the footage came from.
         "stories_root": str(videos / "Stories"),
         # Where edited photos are exported. Also never on the drive the photos came from.
