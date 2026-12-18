@@ -3,6 +3,7 @@ import { install as installPosting } from './posting.js';
 import { install as installFind } from './find.js';
 import { install as installPlan } from './plan.js';
 import { install as installTribute } from './tribute.js';
+import { install as installToday } from './today.js';
 import { install as installCleanup } from './cleanup.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -77,10 +78,10 @@ function navCount(view, total, what = 'item') {
 window.navCount = navCount;
 
 // ------------------------------------------------------------ router
-const VIEWS = ['studio', 'plan', 'find', 'tribute', 'review', 'photos', 'touchups', 'intervals', 'photoedit', 'cleanup', 'stories', 'recommended', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
+const VIEWS = ['studio', 'today', 'plan', 'find', 'tribute', 'review', 'photos', 'touchups', 'intervals', 'photoedit', 'cleanup', 'stories', 'recommended', 'editor', 'script', 'roll', 'approve', 'schedule', 'blog', 'music', 'settings'];
 // The new menu: five sections, each holding the screens it replaced as tabs. The classic menu lists every screen.
 const GROUPS = [
-  { name: 'Library', views: [['studio', 'Overview'], ['review', 'Review clips']] },
+  { name: 'Library', views: [['studio', 'Overview'], ['today', 'Today'], ['review', 'Review clips']] },
   { name: 'Music', views: [['music', 'Songs & playlists']] },
   { name: 'Make', views: [['find', 'Find & build'], ['plan', 'Plan with Claude'], ['tribute', 'A person'], ['roll', 'A-roll & B-roll']] },
   { name: 'Videos', views: [['stories', 'All videos'], ['recommended', 'Recommended'], ['editor', 'Editor']], also: ['script'] },
@@ -3568,6 +3569,7 @@ function drawTopo() {
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
 installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES, dictation });
 installTribute({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, songFinder });
+installToday({ $, $$, esc, api, toast, state, render, fmtDur, plural, pollJobs });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
 const posting = installPosting({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pickFolder, pollJobs, refreshStories, ICON, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, fontList, fontOptions, fontPicked, thumbMaker });
 

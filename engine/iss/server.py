@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import cuts as cuts_lib
-from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, tiers, timeline, upload, usage, vision
+from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, shootday, site, sorting, speech, story, style, tiers, timeline, upload, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -35,19 +35,34 @@ def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = 
     return jobs.submit("index", title, lambda p: story.drive_pipeline(root, p, stories, kinds, since, until, steps, span_days, seconds, use))
 
 
+def start_card_import(root: Path) -> dict:
+    """Copy a camera card into the library, score it, and tell the phone what is waiting for review.
+    Nothing is exported or uploaded: that waits for your approval on the Today screen."""
+    def work(progress):
+        res = ingest.import_source(root, progress)
+        res["analysis"] = analyze.analyze_many(res["clip_ids"], progress)
+        res["review"] = shootday.after_import(res["clip_ids"])
+        return res
+    return jobs.submit("import", f"Importing {root.name or root} (plugged in)", work)
+
+
 def drive_tick(seen: set[str]) -> list[dict]:
-    """One pass of the drive watcher: start the pipeline for drives that just appeared."""
-    now = {str(r) for r in ingest.external_drives()}
+    """One pass of the drive watcher: start the pipeline for drives and camera cards that just appeared."""
+    drives = {str(r) for r in ingest.external_drives()}
+    cards = {"card:" + str(r) for r in ingest.camera_cards()}
+    cfg = config.load()
     started = []
-    if config.load().get("auto_drive_stories"):
-        started = [start_drive_job(Path(r)) for r in sorted(now - seen)]
+    if cfg.get("auto_drive_stories"):
+        started = [start_drive_job(Path(r)) for r in sorted(drives - seen)]
+    if cfg.get("auto_import_cards"):
+        started += [start_card_import(Path(r[5:])) for r in sorted(cards - seen)]
     seen.clear()
-    seen.update(now)
+    seen.update(drives | cards)
     return started
 
 
 def _watch_drives(stop: threading.Event) -> None:
-    seen = {str(r) for r in ingest.external_drives()}  # drives present at start-up are left alone
+    seen = {str(r) for r in ingest.external_drives()} | {"card:" + str(r) for r in ingest.camera_cards()}  # present at start-up: left alone
     while not stop.wait(5):
         try:
             drive_tick(seen)
@@ -149,6 +164,7 @@ async def _lifespan(_app):
     threading.Thread(target=_self_check, daemon=True).start()
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
+    threading.Thread(target=shootday.daily_loop, args=(stop,), daemon=True).start()
     yield
     stop.set()
 
@@ -4000,6 +4016,112 @@ def _runtime(_, exc: RuntimeError):
     return JSONResponse({"detail": str(exc)}, status_code=500)
 
 
+# ---------------------------------------------------------------- Today: the shoot brief and the stock review
+@app.get("/api/today")
+def today_brief(rebuild: bool = False):
+    """The shoot brief for the day ahead (built once a day; rebuild=true builds it again)."""
+    return shootday.latest(rebuild)
+
+
+class TodaySettingsIn(BaseModel):
+    shoot_lat: float | None = None
+    shoot_lon: float | None = None
+    shoot_place: str | None = None
+    clear_place: bool = False           # go back to the GPS of your latest footage
+    my_lenses: list[str] | None = None
+    ntfy_server: str | None = None
+    ntfy_topic: str | None = None
+    brief_alert: bool | None = None
+    brief_hour: int | None = None
+    auto_import_cards: bool | None = None
+    adobe_key: str | None = None        # "" removes it; never sent back
+
+
+def _today_settings() -> dict:
+    cfg = config.load()
+    keys = ("shoot_lat", "shoot_lon", "shoot_place", "my_lenses", "ntfy_server", "ntfy_topic", "brief_alert", "brief_hour", "auto_import_cards")
+    return {**{k: cfg.get(k) for k in keys}, "adobe_key": bool(shootday._adobe_key())}
+
+
+@app.get("/api/today/settings")
+def today_settings():
+    return _today_settings()
+
+
+@app.put("/api/today/settings")
+def put_today_settings(body: TodaySettingsIn):
+    up: dict = {}
+    if body.clear_place:
+        up.update(shoot_lat=None, shoot_lon=None, shoot_place="")
+    elif body.shoot_lat is not None or body.shoot_lon is not None:
+        if body.shoot_lat is None or body.shoot_lon is None or not (-90 <= body.shoot_lat <= 90 and -180 <= body.shoot_lon <= 180):
+            raise HTTPException(400, "Give both a latitude (-90 to 90) and a longitude (-180 to 180), e.g. 36.6, -121.9")
+        up.update(shoot_lat=round(body.shoot_lat, 4), shoot_lon=round(body.shoot_lon, 4))
+    if body.shoot_place is not None:
+        up["shoot_place"] = body.shoot_place.strip()[:80]
+    if body.my_lenses is not None:
+        lens = [x.strip()[:60] for x in body.my_lenses if x.strip()][:12]
+        bad = [x for x in lens if not re.search(r"\d+\s*(-\s*\d+)?\s*mm", x, re.I)]
+        if bad:
+            raise HTTPException(400, f"Put the focal length in each lens name, like FE 28-60mm or 85mm: {bad[0]}")
+        up["my_lenses"] = lens
+    if body.ntfy_server is not None:
+        srv = body.ntfy_server.strip().rstrip("/") or "https://ntfy.sh"
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[\w.-]*)*", srv):
+            raise HTTPException(400, "The ntfy server must be an https:// address")
+        up["ntfy_server"] = srv
+    if body.ntfy_topic is not None:
+        t = body.ntfy_topic.strip()
+        if t and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", t):
+            raise HTTPException(400, "An ntfy topic is 6 to 64 letters, digits, - or _")
+        up["ntfy_topic"] = t
+    if body.brief_hour is not None:
+        if not 0 <= body.brief_hour <= 23:
+            raise HTTPException(400, "brief_hour is an hour of the day, 0 to 23")
+        up["brief_hour"] = body.brief_hour
+    for k in ("brief_alert", "auto_import_cards"):
+        if getattr(body, k) is not None:
+            up[k] = getattr(body, k)
+    if up:
+        config.save(up)
+    if body.adobe_key is not None:
+        shootday.set_adobe_key(body.adobe_key)
+    return _today_settings()
+
+
+@app.post("/api/today/test-alert")
+def today_test_alert():
+    """Send the current brief to the phone now."""
+    if not (config.load().get("ntfy_topic") or "").strip():
+        raise HTTPException(400, "Not sent: set an ntfy topic and press Save first")
+    title, msg = shootday.phone_text(shootday.latest())
+    res = shootday.notify(title, msg, "camera")
+    if not res["sent"]:
+        raise HTTPException(400, f"Not sent: {res['why']}")
+    return res
+
+
+@app.get("/api/today/review")
+def today_review():
+    """Stock files waiting for your approval, and Portfolio files kept off microstock."""
+    return shootday.waiting()
+
+
+@app.post("/api/today/send")
+def today_send(body: TierIdsIn):
+    """Your approval: these become Stock (where the app suggested Stock and you had not ruled), get the automatic
+    touch-up, titles and keywords, are exported, and go to the agencies you switched on. Portfolio is never sent."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    rows = tiers._rows(body.ids)
+    port = [c["id"] for c in rows if c["tier"] == "portfolio"]
+    ids = [c["id"] for c in rows if c["tier"] == "stock"]
+    if not ids:
+        raise HTTPException(400, "None of these are in Stock" + (": Portfolio files never go to microstock" if port else ""))
+    tiers.confirm(ids)
+    return tier_export_stock(TierIdsIn(ids=ids, touch=body.touch))
+
+
 class _Fresh(StaticFiles):
     """The app's own pages: the browser asks each time whether they changed, so an update never shows an old screen."""
 
@@ -4011,3 +4133,4 @@ class _Fresh(StaticFiles):
 
 if WEB.is_dir():
     app.mount("/", _Fresh(directory=WEB, html=True), name="web")
+

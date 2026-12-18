@@ -142,6 +142,18 @@ def external_drives() -> list[Path]:
     return out
 
 
+def camera_cards() -> list[Path]:
+    """Plugged-in camera cards (a Sony in USB mass storage mode shows up as one). Listing them reads nothing."""
+    out = []
+    for r in _volume_roots():
+        try:
+            if is_camera_card(r) and (sys.platform.startswith("win") or os.path.ismount(r)):
+                out.append(r)
+        except OSError:
+            continue
+    return out
+
+
 def describe_drive(root: Path) -> dict:
     with db.session() as con:
         n, size = con.execute("SELECT COUNT(*), COALESCE(SUM(src_size),0) FROM clips WHERE linked=1 AND source_root=?",
