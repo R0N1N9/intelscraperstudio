@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import cuts as cuts_lib
+from . import autopilot, autopilot_api
 from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
@@ -149,11 +150,14 @@ async def _lifespan(_app):
     threading.Thread(target=_self_check, daemon=True).start()
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
+    autopilot.start()     # the always-on work engine; it does nothing while its mode is off
     yield
+    autopilot.ENGINE.stop()
     stop.set()
 
 
 app = FastAPI(title="intelscraperstudio", version=__version__, lifespan=_lifespan)
+app.include_router(autopilot_api.router)
 
 
 _first = False

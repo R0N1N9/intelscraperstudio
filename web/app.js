@@ -4,6 +4,7 @@ import { install as installFind } from './find.js';
 import { install as installPlan } from './plan.js';
 import { install as installTribute } from './tribute.js';
 import { install as installCleanup } from './cleanup.js';
+import { install as installAutopilot } from './autopilot.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,7 +25,7 @@ const state = { status: null, shoots: [], tracks: [], stories: [], jobs: [], sou
 // ------------------------------------------------------------ helpers
 // A thin bar along the top while the app waits for an answer you asked for (not for its own background checks).
 const loading = { n: 0, t: 0 };
-const QUIET = ['/jobs', '/status', '/usage', '/sources'];
+const QUIET = ['/jobs', '/status', '/usage', '/sources', '/autopilot'];
 function waitBar(d) {
   loading.n = Math.max(0, loading.n + d);
   const bar = $('#loadbar');
@@ -3417,6 +3418,7 @@ function drawTopo() {
 }
 
 installCleanup({ $, $$, esc, api, toast, state, render, fmtDate, fmtBytes, plural, pollJobs, drawJobs });
+installAutopilot({ $, $$, esc, api, toast });
 installPlan({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, VIBES, dictation });
 installTribute({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, songFinder });
 installFind({ $, $$, esc, api, toast, state, render, fmtDur, fmtDate, plural, pollJobs, drawJobs, ICON, VIBES, SYNCS, MUSIC_IN, MUSIC_OUT, SONGS, mixHtml, mixRead, mixWire });
