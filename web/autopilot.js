@@ -3,10 +3,13 @@
 // for you; the panel has the mode, "How hard", what waits for approval, the queue, recent results and the log.
 export function install(ctx) {
   const { $, $$, esc, api, toast } = ctx;
-  const me = { st: null, box: null, pending: 0, logSince: 0 };
+  const me = { st: null, box: null, pending: 0, logSince: 0, open: new Set() };
 
   const css = document.createElement('style');
   css.textContent = `
+.ai-combo{border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden;margin-top:6px}
+.ai-combo>.ai-side,.ai-combo>.ap-side{border:0;border-radius:0;margin:0}
+.ai-combo>.ap-side{border-top:1px solid var(--line)}
 .ap-side{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:9px 10px;margin-top:6px;border:1px solid var(--line);border-radius:var(--r-sm);background:transparent;color:var(--mute);font:inherit;cursor:pointer}
 .ap-side:hover{background:var(--hover);color:var(--fg)}
 .ap-side-t{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -41,6 +44,12 @@ export function install(ctx) {
 .ap-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .ap-set label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--mute)}
 .ap-set input,.ap-set textarea,.ap-set select{background:var(--raise);border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 8px}
+.ap-rev{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:8px}
+.ap-rev dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0;font-size:13px}
+.ap-rev dt{color:var(--mute)} .ap-rev dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.ap-rev .ap-media{display:flex;gap:10px;flex-wrap:wrap}
+.ap-rev img,.ap-rev video{max-width:320px;max-height:200px;border-radius:var(--r-sm);background:var(--raise)}
+.ap-does{font-size:12.5px;color:var(--fg);background:var(--accent-soft);border-radius:var(--r-sm);padding:6px 9px}
 .ap-set .ap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}`;
   document.head.append(css);
 
@@ -61,8 +70,15 @@ export function install(ctx) {
       el = document.createElement('button');
       el.id = 'apSide'; el.type = 'button'; el.className = 'ap-side';
       el.title = 'Autopilot: the AI keeps working while the PC has room. Click for the queue and approvals.';
-      ($('#aiSide') || nav).after(el);
-      el.onclick = open;
+      nav.after(el);
+      el.onclick = () => open();
+    }
+    const ais = $('#aiSide');      // AI helpers and Autopilot share one card: the model on top, what it is doing below
+    if (el && ais && !ais.parentElement.classList.contains('ai-combo')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'ai-combo'; wrap.id = 'aiCombo';
+      ais.before(wrap);
+      wrap.append(ais, el);
     }
     const line = b.mode === 'off' ? 'Off' : b.paused ? `Resting: ${b.why || 'PC busy'}` : b.doing ? `Working: ${b.doing}` : `${b.mode[0].toUpperCase()}${b.mode.slice(1)} · idle`;
     if (el) el.innerHTML = `<span class="ap-dot ${b.pending ? 'wait' : b.mode !== 'off' ? 'on' : ''} ${b.doing ? 'pulse' : ''}"></span><span class="ap-side-t"><b>Autopilot</b><small>${esc(line)}</small></span>${b.pending ? `<span class="ap-count" title="Waiting for your approval">${b.pending}</span>` : ''}`;
@@ -70,7 +86,7 @@ export function install(ctx) {
     if (b.pending && !pill) {
       pill = document.createElement('button');
       pill.id = 'apPill'; pill.type = 'button'; pill.className = 'ap-pill';
-      pill.onclick = open;
+      pill.onclick = () => open();
       document.body.append(pill);
     }
     if (pill) {
@@ -82,8 +98,9 @@ export function install(ctx) {
   }
 
   // ---------------------------------------------------------- the panel
-  function open() {
-    if (me.box) return;
+  function open(focus) {
+    me.focus = focus ? +focus : null;
+    if (me.box) { draw(); return; }
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
     bg.innerHTML = `<div class="panel modal stack" role="dialog" aria-modal="true" aria-label="Autopilot" style="max-width:820px;max-height:90vh;overflow:auto">
@@ -91,7 +108,8 @@ export function install(ctx) {
     document.body.append(bg);
     me.box = $('[data-ap]', bg);
     me.logSince = 0;
-    const close = () => { me.box = null; bg.remove(); if (new URLSearchParams(location.search).has('autopilot')) history.replaceState(null, '', location.pathname + location.hash); side(); };
+    const close = () => { me.box = null; me.close = null; me.open.clear(); bg.remove(); if (new URLSearchParams(location.search).has('autopilot')) history.replaceState(null, '', location.pathname + location.hash); side(); };
+    me.close = close;
     $$('[data-close]', bg).forEach((x) => x.addEventListener('click', close));
     bg.onclick = (e) => { if (e.target === bg) close(); };
     addEventListener('keydown', function k(e) { if (e.key === 'Escape') { removeEventListener('keydown', k); if (bg.isConnected) close(); } });
@@ -100,16 +118,33 @@ export function install(ctx) {
 
   function card(t, acts) {
     const a = t.args || {};
-    const funds = t.kind === 'funds' ? `<small>Buys: ${esc(a.buys || '')}<br>Expected use: ${esc(a.expected_use || '')}${a.usd ? `<br>Raises today's cap by $${(+a.usd).toFixed(2)} (${(+a.tokens || 0).toLocaleString()} tokens). No money is moved.` : ''}</small>` : '';
     const res = t.result && t.result.summary ? `<small>${esc(t.result.summary)}</small>` : '';
     const cost = t.cost && (t.cost.seconds || t.cost.tokens) ? `est. ${t.cost.seconds ? `${t.cost.seconds}s` : ''}${t.cost.tokens ? ` · ${t.cost.tokens.toLocaleString()} tokens` : ''}${t.cost.gpu && t.cost.gpu !== 'none' ? ` · GPU ${t.cost.gpu}` : ''}` : '';
     return `<div class="ap-card ${t.status === 'waiting' ? 'wait' : ''}">
       <div class="ap-h"><b>${esc(t.title)}</b><span class="ap-row" style="gap:6px">${t.gate ? `<span class="ap-chip gate">${esc(GATE[t.gate] || t.gate)}</span>` : ''}<span class="ap-chip ${esc(t.status)}">${esc(t.status)}</span></span></div>
       <small>Why: ${esc(t.why || '')}${t.source === 'ai' ? ' · suggested by the AI' : t.source === 'you' ? ' · you asked' : ''}${t.model ? ` · model: ${esc(t.model)}` : ''}</small>
-      ${funds}${res}${t.error ? `<small>${esc(t.error)}</small>` : ''}
-      ${acts ? `<div class="ap-row" style="justify-content:space-between"><span class="ap-nums">${esc(cost)}</span><span class="ap-acts">${acts}</span></div>` : ''}</div>`;
+      ${res}${t.error ? `<small>${esc(t.error)}</small>` : ''}
+      ${acts ? `<div class="ap-row" style="justify-content:space-between"><span class="ap-nums">${esc(cost)}</span><span class="ap-acts">${acts}</span></div>` : ''}
+      <div class="ap-rev" data-rev="${t.id}" ${me.open.has(t.id) ? '' : 'hidden'}></div></div>`;
   }
-  const btns = (t, run = true) => `<button class="btn sm" data-act="approve" data-id="${t.id}">Approve</button>${run ? `<button class="btn sm" data-act="run" data-id="${t.id}">Run now</button>` : ''}<button class="btn sm ghost" data-act="dismiss" data-id="${t.id}">Dismiss</button>`;
+  const review = (t) => `<button class="btn sm ghost" data-review="${t.id}" aria-expanded="${me.open.has(t.id)}">${me.open.has(t.id) ? 'Hide' : 'Review'}</button>`;
+  const btns = (t) => `${review(t)}<button class="btn sm" data-act="approve" data-id="${t.id}" title="Do it now">Approve</button><button class="btn sm ghost" data-act="dismiss" data-id="${t.id}" title="Don't do it">Dismiss</button>`;
+  const qbtns = (t) => `${review(t)}<button class="btn sm" data-act="run" data-id="${t.id}" title="Start it now">Run now</button><button class="btn sm ghost" data-act="dismiss" data-id="${t.id}">Dismiss</button>`;
+
+  async function showReview(id) {
+    const el = me.box && $(`[data-rev="${id}"]`, me.box);
+    if (!el) return;
+    el.hidden = false;
+    el.innerHTML = '<p class="muted">Loading…</p>';
+    let r;
+    try { r = await api(`/autopilot/tasks/${id}`); } catch (e) { el.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    el.innerHTML = `${r.does ? `<p class="ap-does">${esc(r.does)}</p>` : ''}
+      ${r.image || r.video ? `<div class="ap-media">${r.video ? `<video src="${esc(r.video)}" controls preload="none" ${r.image ? `poster="${esc(r.image)}"` : ''}></video>` : `<img src="${esc(r.image)}" alt="">`}</div>` : ''}
+      ${r.fields.length ? `<dl>${r.fields.map((f) => `<dt>${esc(f.label)}</dt><dd>${esc(f.value)}</dd>`).join('')}</dl>` : ''}
+      ${r.link ? `<a class="btn sm ghost" href="${esc(r.link.href)}" data-close-ap>${esc(r.link.label)}</a>` : ''}`;
+    const go = $('[data-close-ap]', el);
+    if (go) go.onclick = () => me.close?.();
+  }
 
   async function draw() {
     const box = me.box;
@@ -130,10 +165,10 @@ export function install(ctx) {
         <span class="ap-nums">${p.paused ? 'paused' : `${p.workers || 0} at a time · rest ${p.rest ?? '–'}s`}</span></div>
       <p class="ap-nums">${esc(p.why || 'Sampling the PC…')} · CPU ${pct(sm.cpu)} (others ${pct(sm.others_cpu)}) · RAM ${pct(sm.ram)} · GPU ${sm.gpu_source ? pct(sm.gpu) : 'n/a'}${sm.busy_apps && sm.busy_apps.length ? ` · open: ${esc(sm.busy_apps.join(', '))}` : ''}</p>
 
-      ${s.waiting.length ? `<h3>Waiting for your approval <span class="ap-count">${s.waiting.length}</span></h3><div class="ap-list">${s.waiting.map((t) => card(t, btns(t))).join('')}</div>` : ''}
+      ${s.waiting.length ? `<h3>Waiting for your approval <span class="ap-count">${s.waiting.length}</span></h3><p class="muted" style="font-size:12.5px">Review shows exactly what it will do. Approve does it now. Dismiss drops it.</p><div class="ap-list">${s.waiting.map((t) => card(t, btns(t))).join('')}</div>` : ''}
       <h3>Doing now</h3><div class="ap-list">${s.now.length ? s.now.map((t) => card(t)).join('') : '<p class="muted">Nothing right now.</p>'}</div>
       <div class="ap-h"><h3>Queue</h3><button class="btn sm ghost" data-refill>Look for work now</button></div>
-      <div class="ap-list">${s.queue.length ? s.queue.map((t) => card(t, `${t.status === 'proposed' ? `<button class="btn sm" data-act="run" data-id="${t.id}">Run</button>` : `<button class="btn sm" data-act="run" data-id="${t.id}">Run now</button>`}<button class="btn sm ghost" data-act="dismiss" data-id="${t.id}">Dismiss</button>`)).join('') : '<p class="muted">Empty. It fills itself from your library when the mode is on.</p>'}</div>
+      <div class="ap-list">${s.queue.length ? s.queue.map((t) => card(t, qbtns(t))).join('') : '<p class="muted">Empty. It fills itself from your library when the mode is on.</p>'}</div>
       <form class="ap-row" data-ask><input name="text" placeholder="Ask it to look into something (it reports back, never changes or posts)" style="flex:1;min-width:240px"><button class="btn sm">Add to queue</button></form>
       <h3>Recent results</h3><div class="ap-list">${s.recent.length ? s.recent.map((t) => card(t)).join('') : '<p class="muted">None yet.</p>'}</div>
       <details class="ap-set"><summary>Models, budget and phone</summary><div class="stack" style="margin-top:10px">
@@ -158,6 +193,13 @@ export function install(ctx) {
       try { await api(`/autopilot/tasks/${b.dataset.id}/${b.dataset.act}`, { method: 'POST' }); } catch (e) { toast(e.message); }
       draw(); side();
     });
+    $$('[data-review]', box).forEach((b) => b.onclick = () => {
+      const id = +b.dataset.review;
+      if (me.open.has(id)) { me.open.delete(id); $(`[data-rev="${id}"]`, box).hidden = true; b.textContent = 'Review'; }
+      else { me.open.add(id); b.textContent = 'Hide'; showReview(id); }
+    });
+    me.open.forEach((id) => { if ($(`[data-rev="${id}"]`, box)) showReview(id); else me.open.delete(id); });
+    if (me.focus) { const id = me.focus; me.focus = null; const c = $(`[data-rev="${id}"]`, box); if (c) { me.open.add(id); showReview(id); c.closest('.ap-card').scrollIntoView({ block: 'center' }); } }
     $('[data-refill]', box).onclick = async () => { try { const r = await api('/autopilot/refill', { method: 'POST' }); toast(r.added.length ? `Found ${r.added.length} new task${r.added.length > 1 ? 's' : ''}` : 'Nothing new to do right now'); } catch (e) { toast(e.message); } draw(); };
     $('[data-ask]', box).onsubmit = async (e) => {
       e.preventDefault();
@@ -194,8 +236,8 @@ export function install(ctx) {
   }
 
   setInterval(() => { if (!document.hidden) side(); }, 8000);
-  setInterval(() => { if (!document.hidden && me.box && !me.box.contains(document.activeElement) && !$('details.ap-set[open]', me.box)) draw(); }, 5000);
-  const hash = () => { if (new URLSearchParams(location.search).has('autopilot')) open(); };   // the Open button of a phone push
+  setInterval(() => { if (!document.hidden && me.box && !me.box.contains(document.activeElement) && !$('details.ap-set[open]', me.box) && !me.open.size) draw(); }, 5000);
+  const hash = () => { const q = new URLSearchParams(location.search); if (q.has('autopilot')) open(q.get('task')); };   // the Open button of a phone push
   me.pending = null;
   side().then(hash);
   window.openAutopilot = open;

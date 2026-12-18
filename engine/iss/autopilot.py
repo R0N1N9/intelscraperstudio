@@ -955,14 +955,16 @@ def _route_questions(ctx: Ctx):
 
 # ---------------------------------------------------------------- approvals and phone pushes
 
-def approve(tid: int, run_now: bool = False, by: str = "you") -> dict:
+def approve(tid: int, run_now: bool = True, by: str = "you") -> dict:
+    """Your OK: the task starts right away (in any mode, still within capacity checks of its own job).
+    run_now=False only puts it back in line for the engine, which then runs it when its mode and capacity allow."""
     t = get(tid)
     if not t:
         raise KeyError(tid)
     if t["status"] not in ("waiting", "proposed"):
         raise ValueError(f"This task is {t['status']}")
     _set(tid, status="queued", approved_at=time.time(), priority=1 if run_now else t["priority"])
-    log("approved", f"{'Approved and started' if run_now else 'Approved'}: {t['title']}", f"{by} approved it", tid)
+    log("approved", f"{'Approved, starting now' if run_now else 'Approved'}: {t['title']}", f"{by} approved it", tid)
     if run_now:
         ENGINE.kick(tid)
     return get(tid)
@@ -977,6 +979,94 @@ def dismiss(tid: int, by: str = "you") -> dict:
     _set(tid, status="dismissed", finished_at=time.time())
     log("dismissed", f"Dismissed: {t['title']}", f"{by} dismissed it", tid)
     return get(tid)
+
+
+DOES = {   # what pressing Approve (or Run) does, in plain words
+    "post_approve": "Approve marks this post Approved in Publish, so it is due at its time. The app never posts by "
+                    "itself: you still post it from Approve posts.",
+    "funds": "Approve lets Autopilot use this much more of the online model today, billed to your Anthropic account "
+             "like any other use. It never moves money itself.",
+    "apply_review": "Run makes a new version of the video with these changes. The original is kept.",
+    "ai_review": "Run has the AI watch the video and suggest fixes. Nothing is changed; fixes come back as their own task.",
+    "ai_task": "Run has the AI look into this and report back. It can only look, never change or post anything.",
+    "post_pack": "Run writes a title, caption and tags for the video and adds a draft to Approve posts. Nothing is posted.",
+    "analyze": "Run analyzes these files (focus, steadiness, best moments). Nothing is moved or deleted.",
+}
+
+
+def _local(iso: str | None) -> str | None:
+    """A stored UTC time as this PC's local time, the way a person reads it."""
+    if not iso:
+        return None
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone().strftime("%a %d %b, %H:%M")
+    except ValueError:
+        return str(iso)
+
+
+def preview(tid: int) -> dict:
+    """Everything needed to judge a task before you approve or run it: what it will do, and the real data it
+    will act on (the post's caption, the changes to a video, the amounts in a request for funds)."""
+    t = get(tid)
+    if not t:
+        raise KeyError(tid)
+    a = t.get("args") or {}
+    out = {"task": t, "does": DOES.get(t["kind"], ""), "fields": [], "image": None, "video": None, "link": None}
+    f = out["fields"]
+    k = t["kind"]
+    try:
+        from . import db
+        if k == "post_approve":
+            pid = int(a["post_id"])
+            with db.session() as con:
+                p = db.row(con.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone())
+            if not p:
+                out["does"] = "This post is gone, so there is nothing to approve. Dismiss it."
+                return out
+            tags = p.get("hashtags") or []
+            f += [("Where", p.get("platform") or "not set"), ("Title", p.get("title") or ""), ("Caption", p.get("caption") or "(none)"),
+                  ("Hashtags", " ".join(f"#{str(x).lstrip('#')}" for x in tags) if isinstance(tags, list) else str(tags)),
+                  ("When", _local(p.get("scheduled_at")) or "not scheduled yet"), ("Status now", p.get("status") or "")]
+            out["image"] = f"/api/posts/{pid}/thumb" if p.get("thumb") else None
+            out["video"] = f"/api/posts/{pid}/media" if p.get("media") and p.get("kind") == "story" else None
+            out["link"] = {"href": "#approve", "label": "Open in Approve posts"}
+        elif k == "funds":
+            sp = spend_today()
+            f += [("Why", a.get("reason") or ""), ("What it buys", a.get("buys") or ""), ("Expected use", a.get("expected_use") or ""),
+                  ("Raises today's limit by", f"{int(a.get('tokens') or 0):,} tokens / ${float(a.get('usd') or 0):.2f}"),
+                  ("Used today", f"{sp['tokens']:,} of {sp['cap_tokens']:,} tokens · ${sp['usd']:.2f} of ${sp['cap_usd']:.2f}")]
+        elif k in ("apply_review", "ai_review", "post_pack"):
+            sid = int(a["story_id"])
+            with db.session() as con:
+                s = db.row(con.execute("SELECT id, title, duration, pack FROM stories WHERE id=?", (sid,)).fetchone())
+            if s:
+                f.append(("Video", f"{s['title'] or 'video ' + str(sid)} ({round(float(s['duration'] or 0))} s)"))
+                out["image"] = f"/api/stories/{sid}/thumbnail"
+                out["video"] = f"/api/stories/{sid}/video"
+                out["link"] = {"href": f"#editor/{sid}", "label": "Open in the editor"}
+            for c in a.get("changes") or []:
+                what = {"start": f"start at {c.get('value')} s", "length": f"make it {c.get('value')} s long",
+                        "speed": f"play at {c.get('value')}x", "drop": "leave it out"}.get(c.get("action"), str(c.get("action")))
+                f.append((f"Shot {c.get('shot')}", f"{what}" + (f" (was {c['was']})" if c.get("was") is not None else "") + (f": {c['why']}" if c.get("why") else "")))
+        elif k == "analyze":
+            ids = [int(i) for i in a.get("clip_ids") or []][:200]
+            with db.session() as con:
+                names = [r[0] for r in con.execute(f"SELECT src_name FROM clips WHERE id IN ({','.join('?' * len(ids))})", ids)] if ids else []
+            f.append((f"{len(ids)} file{'s' if len(ids) != 1 else ''}", ", ".join(names[:12]) + (" …" if len(names) > 12 else "")))
+        elif k == "ai_task":
+            f.append(("Question", a.get("text") or ""))
+            if a.get("video_id"):
+                f.append(("About video", str(a["video_id"])))
+    except Exception as e:
+        f.append(("Note", f"Could not read everything for this task: {e}"))
+    if isinstance(t.get("result"), dict):
+        r = t["result"]
+        if r.get("answer"):
+            f.append(("Answer", r["answer"]))
+        elif r.get("summary"):
+            f.append(("Result", r["summary"]))
+    out["fields"] = [{"label": a_, "value": str(b_)} for a_, b_ in f]
+    return out
 
 
 def by_token(tid: int, token: str) -> bool:
@@ -998,10 +1088,9 @@ def _push(t: dict) -> None:
     if base:
         a = f"{base}/api/autopilot/tasks/{t['id']}"
         headers["Actions"] = "; ".join([
+            f"view, Review, {base}/?autopilot=1&task={t['id']}",
             f"http, Approve, {a}/approve?token={token}, method=POST, clear=true",
-            f"http, Run, {a}/run?token={token}, method=POST, clear=true",
-            f"http, Dismiss, {a}/dismiss?token={token}, method=POST, clear=true",
-            f"view, Open, {base}/?autopilot=1"])
+            f"http, Dismiss, {a}/dismiss?token={token}, method=POST, clear=true"])
 
     def send():
         try:

@@ -319,3 +319,30 @@ def test_scan_finds_work_in_the_catalog(home, monkeypatch):
     assert kinds == ["ai_review", "analyze", "analyze", "post_approve", "post_pack"]
     assert next(m for m in made if m["kind"] == "post_approve")["status"] == "waiting"
     assert ap.scan(model_ready=True) == []      # nothing twice
+
+
+def test_review_shows_what_approving_does_and_the_real_data(home, monkeypatch):
+    from iss import db
+    monkeypatch.setattr(ap, "_push", lambda t: None)
+    with db.session() as con:
+        con.execute("INSERT INTO posts(id, kind, ref_id, platform, status, title, caption, hashtags, thumb) "
+                    "VALUES (3, 'story', 5, 'youtube', 'draft', 'Coast', 'Fog rolling in at Big Sur', '[\"bigsur\"]', 'x.jpg')")
+    t = ap.add("post_approve", "Approve the post", "a finished draft", {"post_id": 3}, target="post:3")
+    r = ap.preview(t["id"])
+    fields = {f["label"]: f["value"] for f in r["fields"]}
+    assert "never posts by itself" in r["does"]
+    assert fields["Caption"] == "Fog rolling in at Big Sur" and fields["Hashtags"] == "#bigsur" and fields["Where"] == "youtube"
+    assert r["image"] == "/api/posts/3/thumb" and r["link"]["href"] == "#approve"
+    f = ap.request_funds("Hit the cap", "50,000 more tokens", "reviews", tokens=50000, usd=0.5)
+    fields = {x["label"]: x["value"] for x in ap.preview(f["id"])["fields"]}
+    assert fields["Raises today's limit by"] == "50,000 tokens / $0.50" and "moves money" in ap.preview(f["id"])["does"]
+    fix = ap.add("apply_review", "Fix it", "review said so", {"story_id": 9, "changes": [{"shot": 2, "action": "drop", "why": "blurry"}]})
+    assert {"label": "Shot 2", "value": "leave it out: blurry"} in ap.preview(fix["id"])["fields"]
+
+
+def test_approve_means_do_it_now(eng):
+    ap.save_settings({"autopilot_mode": "off"})
+    t = ap.add("post", "publish it", "why")
+    ap.approve(t["id"])
+    eng.tick(sync=True)        # even with the mode off: approving is your own go-ahead
+    assert t["id"] in eng.ran and ap.get(t["id"])["status"] == "done"

@@ -80,11 +80,20 @@ def _act(tid: int, what: str, token: str | None):
     try:
         if what == "dismiss":
             return autopilot.dismiss(tid, by)
-        return autopilot.approve(tid, run_now=what == "run", by=by)
+        return autopilot.approve(tid, by=by)     # Approve and Run both mean: do it now
     except KeyError:
         raise HTTPException(404, "No such task")
     except ValueError as e:
         raise HTTPException(409, str(e))
+
+
+@router.get("/tasks/{tid}")
+def preview(tid: int):
+    """What a task will do and the real data it acts on, to look at before approving it."""
+    try:
+        return autopilot.preview(tid)
+    except KeyError:
+        raise HTTPException(404, "No such task")
 
 
 @router.post("/tasks/{tid}/approve")
@@ -93,7 +102,7 @@ def approve(tid: int, token: str | None = None):
 
 
 @router.post("/tasks/{tid}/run")
-def run(tid: int, token: str | None = None):
+def run(tid: int, token: str | None = None):     # the same as approve; kept for older phone pushes
     return _act(tid, "run", token)
 
 

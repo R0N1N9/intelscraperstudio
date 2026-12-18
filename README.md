@@ -917,7 +917,7 @@ shows the other.
 
 ### Autopilot: the AI keeps working, and asks before anything it can't take back
 
-The **Autopilot** card under the menu (and a pill at the top right when something waits for you) opens a panel:
+Autopilot shares the **AI helpers** card under the menu: the model on top, what Autopilot is doing below. Click the Autopilot half (or the pill at the top right when something waits for you) to open its panel:
 
 - **Mode**: *Off*; *Suggest* (finds work and lists it, runs only what you approve); *Safe* (runs low-risk work by
   itself, with a rest between tasks); *Nonstop* (starts the next task as soon as one finishes while the PC has room).
@@ -930,9 +930,11 @@ The **Autopilot** card under the menu (and a pill at the top right when somethin
   suggest tasks from the same facts and your notes; a suggestion that names an id it was not shown, or quotes a
   number that is not in the data, is thrown away. The same task is not suggested twice within two weeks.
 - **Waiting for your approval**: anything that publishes, deploys, spends money, messages people or deletes is a
-  draft with **Approve**, **Run now** and **Dismiss**. The check is made again right before a task runs. New
-  drafts stop at 20 waiting. A phone push (ntfy) is optional; with the app's address from your phone (Tailscale)
-  the push has Approve, Run and Dismiss buttons too, each carrying that task's own secret.
+  draft with **Review**, **Approve** and **Dismiss**. **Review** opens what it will do and the real data it acts on:
+  a post's picture, caption, tags and time; each change to a video; the amounts in a request for funds. **Approve**
+  does it right away; **Dismiss** drops it. The check is made again right before a task runs. New drafts stop at
+  20 waiting. A phone push (ntfy) is optional; with the app's address from your phone (Tailscale) the push has
+  Review, Approve and Dismiss buttons too, each carrying that task's own secret.
 - **Models**: per kind of task, the model on this PC, a helper PC's model over a private network (back to this PC
   when it does not answer), or Claude online. Online is off until you tick it, and then has a daily token and
   spend cap; at the cap the AI shows a **request funds** card (reason, what it buys, expected use). Approving it
