@@ -915,6 +915,31 @@ shows the other.
   day the song joined a playlist, and is left out for songs with none until footage comes in. Click anywhere on
   a song's row to open or close what is under it.
 
+### Autopilot: the AI keeps working, and asks before anything it can't take back
+
+The **Autopilot** card under the menu (and a pill at the top right when something waits for you) opens a panel:
+
+- **Mode**: *Off*; *Suggest* (finds work and lists it, runs only what you approve); *Safe* (runs low-risk work by
+  itself, with a rest between tasks); *Nonstop* (starts the next task as soon as one finishes while the PC has room).
+- **How hard**: 25%, 50%, 100% or *Auto*. Between tasks it samples the processor, memory and graphics card
+  (nvidia-smi when there is one). Auto backs off while you use the PC and ramps up when it is idle. Whatever the
+  setting, an open editor, game, OBS or render, a busy graphics card, or heavy load from other programs pauses it,
+  and the app jobs it started wait at their next step until the PC is free again.
+- **Where work comes from**: only the library as it is. Footage imported but never analyzed (or that failed),
+  finished videos with no post text, videos the AI has not reviewed, draft posts. In Nonstop the model may also
+  suggest tasks from the same facts and your notes; a suggestion that names an id it was not shown, or quotes a
+  number that is not in the data, is thrown away. The same task is not suggested twice within two weeks.
+- **Waiting for your approval**: anything that publishes, deploys, spends money, messages people or deletes is a
+  draft with **Approve**, **Run now** and **Dismiss**. The check is made again right before a task runs. New
+  drafts stop at 20 waiting. A phone push (ntfy) is optional; with the app's address from your phone (Tailscale)
+  the push has Approve, Run and Dismiss buttons too, each carrying that task's own secret.
+- **Models**: per kind of task, the model on this PC, a helper PC's model over a private network (back to this PC
+  when it does not answer), or Claude online. Online is off until you tick it, and then has a daily token and
+  spend cap; at the cap the AI shows a **request funds** card (reason, what it buys, expected use). Approving it
+  raises today's cap. It never moves money.
+- **Quality**: every result is checked; empty, thin or duplicate results are dropped, and written answers get a
+  second scoring pass from the model. **Log** lists every action with its cause.
+
 ## Screenshots
 
 | | |
@@ -983,6 +1008,7 @@ The first run creates `.venv` and installs `requirements.txt`. The app then serv
 | Blog & portfolio site | Site folder (default `Documents/intelscraperstudio site`) |
 | Catalog, thumbnails, preview files | `%USERPROFILE%\.intelscraperstudio\` (`~/.intelscraperstudio/` on macOS/Linux; override with `ISS_HOME`) |
 | Settings | `%USERPROFILE%\.intelscraperstudio\config.json` |
+| Autopilot queue, log and settings | `autopilot.db` and `autopilot.json` in the same folder |
 
 The catalog is a database on disk, so everything indexed, analyzed, sorted and edited is still there after the app is closed, restarted or updated. Updating the app (`git pull`) changes only the program; a newer version adds what it needs to the catalog when it starts. Only the list of recent jobs starts empty each time.
 
@@ -1019,6 +1045,7 @@ engine/iss/
   publish.py   post packs: thumbnail, title, caption, hashtags
   style.py     editing style learned from finished videos
   narrate.py   scripts, subtitles (.srt), captions and voiceover
+  autopilot.py the always-on work engine: queue, modes, capacity, model routing, approval gates
   compose.py   composition: horizon tilt, subject placement
   speech.py    listening to clips: A-roll or B-roll, transcripts, footage for a topic
   timeline.py  timeline export for DaVinci Resolve (FCP7 XML), rough cuts from A-roll and B-roll
