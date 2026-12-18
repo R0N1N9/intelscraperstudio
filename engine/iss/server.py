@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from . import cuts as cuts_lib
 from . import autopilot, autopilot_api
-from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, site, sorting, speech, story, style, timeline, usage, vision
+from . import __version__, analyze, brief, cleanup, compose, series, config, db, drone, find, fonts, ingest, jobs, lifecycle, media, music, narrate, photo, places, posts, prompt, publish, resolve, sfx, shootday, site, sorting, speech, story, style, tiers, timeline, upload, usage, vision
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 
@@ -36,19 +36,34 @@ def start_drive_job(root: Path, stories: bool = True, kinds: list[str] | None = 
     return jobs.submit("index", title, lambda p: story.drive_pipeline(root, p, stories, kinds, since, until, steps, span_days, seconds, use))
 
 
+def start_card_import(root: Path) -> dict:
+    """Copy a camera card into the library, score it, and tell the phone what is waiting for review.
+    Nothing is exported or uploaded: that waits for your approval on the Today screen."""
+    def work(progress):
+        res = ingest.import_source(root, progress)
+        res["analysis"] = analyze.analyze_many(res["clip_ids"], progress)
+        res["review"] = shootday.after_import(res["clip_ids"])
+        return res
+    return jobs.submit("import", f"Importing {root.name or root} (plugged in)", work)
+
+
 def drive_tick(seen: set[str]) -> list[dict]:
-    """One pass of the drive watcher: start the pipeline for drives that just appeared."""
-    now = {str(r) for r in ingest.external_drives()}
+    """One pass of the drive watcher: start the pipeline for drives and camera cards that just appeared."""
+    drives = {str(r) for r in ingest.external_drives()}
+    cards = {"card:" + str(r) for r in ingest.camera_cards()}
+    cfg = config.load()
     started = []
-    if config.load().get("auto_drive_stories"):
-        started = [start_drive_job(Path(r)) for r in sorted(now - seen)]
+    if cfg.get("auto_drive_stories"):
+        started = [start_drive_job(Path(r)) for r in sorted(drives - seen)]
+    if cfg.get("auto_import_cards"):
+        started += [start_card_import(Path(r[5:])) for r in sorted(cards - seen)]
     seen.clear()
-    seen.update(now)
+    seen.update(drives | cards)
     return started
 
 
 def _watch_drives(stop: threading.Event) -> None:
-    seen = {str(r) for r in ingest.external_drives()}  # drives present at start-up are left alone
+    seen = {str(r) for r in ingest.external_drives()} | {"card:" + str(r) for r in ingest.camera_cards()}  # present at start-up: left alone
     while not stop.wait(5):
         try:
             drive_tick(seen)
@@ -150,6 +165,7 @@ async def _lifespan(_app):
     threading.Thread(target=_self_check, daemon=True).start()
     stop = threading.Event()
     threading.Thread(target=_watch_drives, args=(stop,), daemon=True).start()
+    threading.Thread(target=shootday.daily_loop, args=(stop,), daemon=True).start()
     autopilot.start()     # the always-on work engine; it does nothing while its mode is off
     yield
     autopilot.ENGINE.stop()
@@ -346,6 +362,7 @@ class Settings(BaseModel):
     stories_root: str | None = None
     photos_root: str | None = None
     site_root: str | None = None
+    portfolio_site: str | None = None
     site_title: str | None = None
     site_intro: str | None = None
     auto_drive_stories: bool | None = None
@@ -1656,6 +1673,7 @@ def all_videos():
     for c in cs:
         c["final"] = _eff(c)
         c.pop("hash", None)
+        tiers.annotate(c)
     return cs
 
 
@@ -1666,6 +1684,7 @@ def shoot_clips(sid: int):
     for c in cs:
         c["final"] = _eff(c)
         c.pop("hash", None)
+        tiers.annotate(c)
     return cs
 
 
@@ -3468,7 +3487,7 @@ def cleanup_reveal():
 
 PHOTO_FIELDS = ("id, shoot_id, src_name, kind, camera, recorded_at, width, height, score, verdict, user_verdict, reasons, "
                 "metrics, status, error, thumb, similar_to, edit, exported, lat, lon, genre, genre_score, user_genre, "
-                "aesthetic, set_id, place, place_kind, place_from, meta, trashed_at")
+                "aesthetic, set_id, place, place_kind, place_from, meta, trashed_at, user_tier, tier_out")
 
 
 PHOTO_SORTS = {"date": None, "standout": sorting.standout,
@@ -3522,17 +3541,23 @@ def _photo_rows(where: str, args: tuple, fields: str = PHOTO_FIELDS) -> list[dic
         c["set_size"] = sizes.get(c["set_id"], 1) if c["set_id"] else 1
         c["pick"] = c["set_id"] is None or c["set_id"] == c["id"]
         c["standout"] = sorting.standout(c) if c["status"] == "analyzed" else None
+        tiers.annotate(c)
     return cs
 
 
 @app.get("/api/photos")
 def photo_library(shoot: int | None = None, genre: str | None = None, place: str | None = None,
                   picks: bool = False, limit: int = 3000, people: bool = False, since: str | None = None,
-                  until: str | None = None, sort: str = "date"):
-    """Photos from one shoot or the whole library, filtered by genre, place, people, time and best-of-set."""
+                  until: str | None = None, sort: str = "date", tier: str | None = None):
+    """Photos from one shoot or the whole library, filtered by genre, place, people, time, best-of-set and tier."""
     if sort not in PHOTO_SORTS:
         raise HTTPException(400, f"sort must be one of {sorted(PHOTO_SORTS)}")
+    if tier not in (None, "", "none", *tiers.TIERS):
+        raise HTTPException(400, f"tier must be one of {', '.join(tiers.TIERS)} or none")
     rows = _photo_rows(*_photo_where(shoot, genre, place, picks, people, since, until))
+    tier_counts = tiers.summary(rows)
+    if tier:
+        rows = [c for c in rows if (c["tier"] or "none") == tier]
     if PHOTO_SORTS[sort]:
         rows.sort(key=PHOTO_SORTS[sort], reverse=True)
     out = rows[:max(1, min(limit, 20000))]
@@ -3550,7 +3575,7 @@ def photo_library(shoot: int | None = None, genre: str | None = None, place: str
     for c in out:
         c["twin"] = pair.get(c["id"])
         c["fmt"] = "pair" if c["twin"] else series.fmt(c.get("src_name"))
-    return {"photos": out, "total": len(rows)}
+    return {"photos": out, "total": len(rows), "tiers": tier_counts}
 
 
 @app.get("/api/photos/times")
@@ -3671,6 +3696,156 @@ def photos_export(sid: int, body: ExportIn | None = None):
     if size not in photo.SIZES:
         raise HTTPException(400, f"size must be one of {sorted(photo.SIZES)}")
     return jobs.submit("photos", "Exporting kept photos", lambda p: photo.export_keepers(sid, size, p))
+
+
+# ---------------------------------------------------------------- tiers: portfolio, stock, social
+
+class TierIn(BaseModel):
+    ids: list[int]
+    tier: str | None = None     # portfolio | stock | social; None goes back to the app's suggestion
+
+
+@app.post("/api/tiers/set")
+def tier_set(body: TierIn):
+    """Your call on the tier of these photos or clips. It wins over the app's suggestion."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    try:
+        return tiers.set_tier(body.ids, body.tier)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class TierIdsIn(BaseModel):
+    ids: list[int] = []
+    again: bool = False         # stock: export files already exported once
+    library: bool = False       # stock: every Stock file in the library not exported yet, instead of ids
+    suggested: bool = False     # with library: also the ones the app suggests that you have not confirmed
+    touch: bool = True          # stock: automatic touch-up first for photos you have not edited yourself
+    site: str | None = None     # portfolio: the local copy of the portfolio site; None = the one in Settings, "" = none
+
+
+@app.post("/api/tiers/confirm")
+def tier_confirm(body: TierIdsIn):
+    """Accept the app's suggested tier for each of these that you have not set yourself."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    return tiers.confirm(body.ids)
+
+
+@app.get("/api/tiers/describe/{cid}")
+def tier_describe(cid: int):
+    """The title, keywords and category a stock export would give this file, and the tier and why."""
+    rows = tiers._rows([cid])
+    if not rows:
+        raise HTTPException(404, "No such file")
+    c = rows[0]
+    near = tiers._near({cid}).get(cid)
+    return {**tiers.describe(c, near, tiers._tags(c)), "tier": c["tier"], "suggested": c["tier_suggested"],
+            "why": c["tier_why"], "mine": bool(c.get("user_tier")), "out": c.get("tier_out") or {}}
+
+
+@app.post("/api/tiers/export-stock")
+def tier_export_stock(body: TierIdsIn):
+    """The Stock files among these (or every new one in the library), in one new folder with a metadata file for each
+    agency. It is uploaded only to the agencies you switched on under Stock accounts."""
+    ids = tiers.library_stock(body.suggested, body.again)["ids"] if body.library else body.ids
+    if not ids:
+        raise HTTPException(400, "Nothing new in Stock to export" if body.library else "Choose at least one file")
+    if not any(c["tier"] == "stock" for c in tiers._rows(ids)):
+        raise HTTPException(400, "None of these are in Stock")
+
+    def run(p):
+        res = tiers.export_stock(ids, body.again, p, body.touch)
+        sent = upload.send_all(res["folder"], p)
+        if sent:
+            res["uploads"] = sent
+        return res
+    return jobs.submit("photos", f"Exporting {len(ids)} for stock", run)
+
+
+@app.get("/api/tiers/library-stock")
+def tier_library_stock():
+    """How much in the whole library is Stock and not exported yet."""
+    r = tiers.library_stock(True)
+    r.pop("ids")
+    return r
+
+
+class StockAccountIn(BaseModel):
+    enabled: bool | None = None
+    host: str | None = None
+    port: int | None = None
+    user: str | None = None
+    password: str | None = None     # None keeps the stored one; "" forgets it. Never returned.
+    joined: bool | None = None      # your own note that you have an account there
+
+
+@app.get("/api/stock-accounts")
+def stock_accounts():
+    """Each stock agency: how to join, what it takes, your connection settings (never the password), and how many of
+    your exported files have been sent there."""
+    return {"accounts": upload.accounts()}
+
+
+@app.put("/api/stock-accounts/{key}")
+def stock_account_save(key: str, body: StockAccountIn):
+    try:
+        return upload.save(key, body.enabled, body.host, body.port, body.user, body.password, body.joined)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/stock-accounts/{key}/test")
+def stock_account_test(key: str):
+    """Sign in to the agency's server and out again, sending nothing."""
+    try:
+        upload.status(key)
+        return upload.test(key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class StockSendIn(BaseModel):
+    folder: str | None = None       # None = the newest stock export
+    again: bool = False
+
+
+@app.post("/api/stock-accounts/{key}/send")
+def stock_account_send(key: str, body: StockSendIn):
+    """Upload one stock export to this agency now, because you asked: works with its automatic switch off too."""
+    try:
+        s = upload.status(key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not s["set_up"]:
+        raise HTTPException(400, f"Set up the server, ID and password for {s['name']} first")
+    folder = body.folder
+    if not folder:
+        root = Path(config.load()["photos_root"]) / "Stock"
+        made = sorted((d for d in root.iterdir() if (d / "adobe_stock.csv").is_file()), key=lambda d: d.stat().st_mtime) if root.is_dir() else []
+        if not made:
+            raise HTTPException(400, "There is no stock export yet")
+        folder = str(made[-1])
+    return jobs.submit("photos", f"Uploading a stock export to {s['name']}", lambda p: upload.send(folder, key, body.again, p, manual=True))
+
+
+@app.post("/api/tiers/export-portfolio")
+def tier_export_portfolio(body: TierIdsIn):
+    """The Portfolio files among these: full-size masters, and photos added to your portfolio site folder.
+    The site folder is only written to; nothing is committed or published."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    site = config.load().get("portfolio_site") if body.site is None else body.site
+    try:
+        tiers.site_check(site)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if body.site:
+        config.save({"portfolio_site": body.site})
+    if not any(c["tier"] == "portfolio" for c in tiers._rows(body.ids)):
+        raise HTTPException(400, "None of these are in Portfolio")
+    return jobs.submit("photos", f"Exporting {len(body.ids)} to Portfolio", lambda p: tiers.export_portfolio(body.ids, site, p))
 
 
 # ---------------------------------------------------------------- music
@@ -3845,6 +4020,112 @@ def _runtime(_, exc: RuntimeError):
     return JSONResponse({"detail": str(exc)}, status_code=500)
 
 
+# ---------------------------------------------------------------- Today: the shoot brief and the stock review
+@app.get("/api/today")
+def today_brief(rebuild: bool = False):
+    """The shoot brief for the day ahead (built once a day; rebuild=true builds it again)."""
+    return shootday.latest(rebuild)
+
+
+class TodaySettingsIn(BaseModel):
+    shoot_lat: float | None = None
+    shoot_lon: float | None = None
+    shoot_place: str | None = None
+    clear_place: bool = False           # go back to the GPS of your latest footage
+    my_lenses: list[str] | None = None
+    ntfy_server: str | None = None
+    ntfy_topic: str | None = None
+    brief_alert: bool | None = None
+    brief_hour: int | None = None
+    auto_import_cards: bool | None = None
+    adobe_key: str | None = None        # "" removes it; never sent back
+
+
+def _today_settings() -> dict:
+    cfg = config.load()
+    keys = ("shoot_lat", "shoot_lon", "shoot_place", "my_lenses", "ntfy_server", "ntfy_topic", "brief_alert", "brief_hour", "auto_import_cards")
+    return {**{k: cfg.get(k) for k in keys}, "adobe_key": bool(shootday._adobe_key())}
+
+
+@app.get("/api/today/settings")
+def today_settings():
+    return _today_settings()
+
+
+@app.put("/api/today/settings")
+def put_today_settings(body: TodaySettingsIn):
+    up: dict = {}
+    if body.clear_place:
+        up.update(shoot_lat=None, shoot_lon=None, shoot_place="")
+    elif body.shoot_lat is not None or body.shoot_lon is not None:
+        if body.shoot_lat is None or body.shoot_lon is None or not (-90 <= body.shoot_lat <= 90 and -180 <= body.shoot_lon <= 180):
+            raise HTTPException(400, "Give both a latitude (-90 to 90) and a longitude (-180 to 180), e.g. 36.6, -121.9")
+        up.update(shoot_lat=round(body.shoot_lat, 4), shoot_lon=round(body.shoot_lon, 4))
+    if body.shoot_place is not None:
+        up["shoot_place"] = body.shoot_place.strip()[:80]
+    if body.my_lenses is not None:
+        lens = [x.strip()[:60] for x in body.my_lenses if x.strip()][:12]
+        bad = [x for x in lens if not re.search(r"\d+\s*(-\s*\d+)?\s*mm", x, re.I)]
+        if bad:
+            raise HTTPException(400, f"Put the focal length in each lens name, like FE 28-60mm or 85mm: {bad[0]}")
+        up["my_lenses"] = lens
+    if body.ntfy_server is not None:
+        srv = body.ntfy_server.strip().rstrip("/") or "https://ntfy.sh"
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[\w.-]*)*", srv):
+            raise HTTPException(400, "The ntfy server must be an https:// address")
+        up["ntfy_server"] = srv
+    if body.ntfy_topic is not None:
+        t = body.ntfy_topic.strip()
+        if t and not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", t):
+            raise HTTPException(400, "An ntfy topic is 6 to 64 letters, digits, - or _")
+        up["ntfy_topic"] = t
+    if body.brief_hour is not None:
+        if not 0 <= body.brief_hour <= 23:
+            raise HTTPException(400, "brief_hour is an hour of the day, 0 to 23")
+        up["brief_hour"] = body.brief_hour
+    for k in ("brief_alert", "auto_import_cards"):
+        if getattr(body, k) is not None:
+            up[k] = getattr(body, k)
+    if up:
+        config.save(up)
+    if body.adobe_key is not None:
+        shootday.set_adobe_key(body.adobe_key)
+    return _today_settings()
+
+
+@app.post("/api/today/test-alert")
+def today_test_alert():
+    """Send the current brief to the phone now."""
+    if not (config.load().get("ntfy_topic") or "").strip():
+        raise HTTPException(400, "Not sent: set an ntfy topic and press Save first")
+    title, msg = shootday.phone_text(shootday.latest())
+    res = shootday.notify(title, msg, "camera")
+    if not res["sent"]:
+        raise HTTPException(400, f"Not sent: {res['why']}")
+    return res
+
+
+@app.get("/api/today/review")
+def today_review():
+    """Stock files waiting for your approval, and Portfolio files kept off microstock."""
+    return shootday.waiting()
+
+
+@app.post("/api/today/send")
+def today_send(body: TierIdsIn):
+    """Your approval: these become Stock (where the app suggested Stock and you had not ruled), get the automatic
+    touch-up, titles and keywords, are exported, and go to the agencies you switched on. Portfolio is never sent."""
+    if not body.ids:
+        raise HTTPException(400, "Choose at least one file")
+    rows = tiers._rows(body.ids)
+    port = [c["id"] for c in rows if c["tier"] == "portfolio"]
+    ids = [c["id"] for c in rows if c["tier"] == "stock"]
+    if not ids:
+        raise HTTPException(400, "None of these are in Stock" + (": Portfolio files never go to microstock" if port else ""))
+    tiers.confirm(ids)
+    return tier_export_stock(TierIdsIn(ids=ids, touch=body.touch))
+
+
 class _Fresh(StaticFiles):
     """The app's own pages: the browser asks each time whether they changed, so an update never shows an old screen."""
 
@@ -3856,3 +4137,4 @@ class _Fresh(StaticFiles):
 
 if WEB.is_dir():
     app.mount("/", _Fresh(directory=WEB, html=True), name="web")
+

@@ -20,6 +20,13 @@ any camera that records MP4/MOV.
 
 ## What works today
 
+**Today: what to shoot for stock, then approve what goes out**
+- A shoot brief for the day ahead: three subjects plus an indoor one if the weather turns, each with angles, Sony A7C photo and video settings, the focal length on one of *your* lenses, and the orientation to shoot.
+- Every reason is something the app checked, never an invented figure: golden and blue hour worked out for where you are; the US National Weather Service forecast (free, no key); holidays against Adobe's advice to submit seasonal work two to three months ahead; how many Stock files you already have of each kind; and, with an optional free Adobe Stock API key, how many files Adobe has for a subject and how many of its 30 most downloaded were added in the last year. Fog, rain and snow subjects are only suggested when the forecast has them.
+- A morning alert to your phone through [ntfy](https://ntfy.sh) (free app; pick a long topic name).
+- Plug in the camera (A7C: USB Connection set to Mass Storage) or its card, and with *import on plug-in* switched on the card is copied, verified, scored and tiered, and your phone is told what is waiting. Nothing is exported or uploaded at that point.
+- *Waiting for your review* lists the Stock picks with their titles and keywords. Untick or move any to Social or Portfolio, then *Approve and send*: touch-up, titles, keywords, the agency CSVs, and upload to the agencies you switched on. Portfolio files are never sent to microstock, and you still press Submit in each agency's portal.
+
 **Import**
 - Detects camera cards when you plug them in (Sony `PRIVATE/M4ROOT`, DJI/any `DCIM`).
 - Copies footage into your library folder plus an optional backup folder on another drive.
@@ -310,6 +317,20 @@ Listening uses Whisper "base" through faster-whisper (MIT, one 145 MB download, 
 - *Suggest times* fills in general rule-of-thumb slots (for example weekday lunchtime and evening for Reels, late-week afternoons for YouTube), at most one post per platform a day. They are not measured from your audience; change any of them.
 - While the app is open it reminds you when a post is due, with a desktop notification if you allow it.
 - *Download calendar file* saves an `.ics` file. Open it in Google Calendar, Outlook or Apple Calendar and each post becomes an event with its caption, hashtags, file location and a 10-minute alarm, so the reminder reaches your phone without the app needing any account.
+
+**Portfolio, stock and social.** The app never posts or logs in anywhere unless you switch on an upload to a stock agency (below). Every analyzed photo and clip gets a suggested tier, shown as a dashed badge on its tile; confirm it or choose your own (<kbd>1</kbd> Portfolio, <kbd>2</kbd> Stock, <kbd>3</kbd> Social, <kbd>0</kbd> back to the suggestion, or the buttons in the detail panel and the bar for a selection). Your call is a solid badge and always wins.
+- **Portfolio** is your best work: Standout 70 or more, Looks 60 or more, composition 55 or more and a sharpness-and-light score of a keeper (clips: score 82 and composition 70). It is never exported to stock, so it stays off microstock and can be sold or licensed for more.
+- **Stock** is good, generic work: sharp and well lit (60 or more), at least 4 megapixels for a photo, HD and 5 seconds or more for a clip, and no people in it.
+- **Social** is the rest: a near-duplicate of a better frame, a shot with people (stock needs a signed model release), or one that is fine but too soft for a stock review. Rejected files are not tiered.
+- *Portfolio and stock…* on the Photos screen counts what is in view by tier, confirms every suggestion at once, and runs the two exports. The *Tier* chips filter the grid.
+- *Export stock* writes full-size JPEGs with your edits (and clips as they are; a clip over 60 seconds is cut to 30 around its best moment, without re-encoding) into `Stock` inside your Photos folder, with `adobe_stock.csv` (Filename, Title, Keywords, Category, Releases: Adobe Stock's layout, file names of at most 30 characters, titles of at most 70, up to 49 keywords most important first, no brand names) and `metadata.csv` with the scores. Upload the files and then the CSV in the Adobe Stock contributor portal. Files already exported are left out unless you tick *Include ones exported before*.
+- *Export portfolio* writes a full-size master of each into `Portfolio` inside your Photos folder (clips into `Portfolio/Film`). Name a site folder, your local copy of the RoninRecon site, and each photo is also saved about 2000 px wide and under 1 MB into its `media/images/` and added as a tile to `content/work.json` (title, category, gear, location, tile size). A photo already on the site is not added twice. The app never commits, pushes or publishes: review the tiles and push the site yourself.
+- **Ready for review.** A stock export first gives every photo you have not edited yourself the automatic touch-up (white balance, tone, a level horizon, grain); untick it in the panel to export them as shot. Your own edits are never replaced.
+- **The whole library at once.** *Export all new stock* in the same panel takes every Stock photo and clip across all shoots and indexed drives that has not been exported yet: the ones you confirmed, or the suggested ones too if you tick that. Files on a drive that is not connected are skipped and named.
+- **One metadata file per agency** in every export: `adobe_stock.csv`, `shutterstock.csv` (Filename, Description, Keywords, Categories, Illustration, Mature Content, Editorial, with Shutterstock's own category names for photos and for video) and `pond5_footage.csv` (Pond5's footage template, clips only). `amazing_aerial.txt` lists the drone files.
+- **Stock accounts.** *Stock accounts…* has a card for Adobe Stock, Shutterstock, Pond5 and Amazing Aerial: the link to create an account, the steps on their side, what each takes and pays, how many of your exported files have been sent there, and links to each agency's uploads and sales pages. None of them offers contributors an interface for sign-up, submitting or sales figures, so those stay on their sites.
+- **Uploading is off until you switch it on, one agency at a time.** Enter the server, ID and password on the card (Adobe: SFTP, with the password its portal generates; Shutterstock: FTPS; Pond5: FTP with its FTP-only password), press *Test the connection*, then either *Upload the newest export* when you want, or turn on *Upload each export automatically*. Only the pictures and clips of a stock export are sent, each once per agency. Passwords are kept in their own files in the app folder, readable only by you, never in `config.json`, the log or anything the page is sent. An SFTP server's key is remembered and a changed key stops the upload; FTPS checks the certificate. In each portal you still apply the CSV, check releases and press Submit: Adobe does not allow automated submission.
+- Titles and keywords come from what the catalog knows (genre, what content search sees, the national park or nearest town, aerial or not, time of day). Edit them in the CSV before you submit.
 
 **Blog & portfolio.** Builds a plain static website from the posts you switch on:
 - a home page with a card per post, and a page for each with its video or photo, your write-up, hashtags and a link to the original post;
@@ -1037,6 +1058,8 @@ engine/iss/
   places.py    national park lookup (data/parks.json.gz, built by tools/build_parks.py)
   posts.py     post queue, schedule, calendar file
   site.py      static blog & portfolio site
+  tiers.py     portfolio / stock / social tiers, the stock export (a metadata file per agency) and the portfolio-site export
+  upload.py    stock accounts: each agency's rules, and the opt-in SFTP / FTPS upload of a stock export
   server.py    local API (FastAPI) + serves the UI
 web/           the interface (no build step); posting.js holds the editor, approval, schedule and blog screens
 docs/design/   clickable mockup of the full app

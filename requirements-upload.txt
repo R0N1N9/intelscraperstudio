@@ -1,0 +1,2 @@
+# Optional: upload stock exports by SFTP (off unless you switch it on in Portfolio and stock).
+paramiko>=3.4
